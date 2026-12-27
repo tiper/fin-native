@@ -77,6 +77,7 @@
   "widgets.hint.return": "Drücke {key}, um zurückzukehren",
   "widgets.hint.scroll": "Blättern",
   "widgets.hint.hold_options": "Halte {key} für Optionen",
+  "widgets.hint.controls": "Drücke {key} zum Ausblenden",
   "widgets.failure.no_pass": "Dieser Server hat keinen {subscription}",
   "widgets.tracks.playing": "läuft",
   "widgets.tracks.forced": "Erzwungen",
@@ -267,5 +268,11 @@
   "widgets.tracks.style_edge": "Rand",
   "widgets.tracks.style_background": "Hintergrund",
   "widgets.tracks.style_font_fallback": "Keine Zeichen für {language}, Anzeige in Noto",
-  "widgets.tracks.style_font_fallback_note": "Diese Schrift hat keine Zeichen für {language}, sie werden in Noto angezeigt."
+  "widgets.tracks.style_font_fallback_note": "Diese Schrift hat keine Zeichen für {language}, sie werden in Noto angezeigt.",
+  "widgets.tracks.sub_selected_note": "Die gewählten Untertitel können bei diesem Video nicht angezeigt werden.",
+  "widgets.player.refused_stream_limit": "Stream-Limit auf deinem Plex-Server erreicht.",
+  "widgets.player.refused_subtitles": "Dein Plex-Server konnte die Untertitel nicht wechseln.",
+  "widgets.player.refused_audio": "Dein Plex-Server konnte das Audio nicht wechseln.",
+  "widgets.player.refused_quality": "Dein Plex-Server konnte die Videoqualität nicht ändern.",
+  "widgets.player.refused_change": "Dein Plex-Server konnte diese Änderung nicht anwenden."
 }

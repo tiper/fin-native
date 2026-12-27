@@ -445,6 +445,8 @@ pub fn confirm_uri_audio_pick(ps: &mut PlaybackSession, audio: CarriedAudio, mem
     }
     ps.selection_known = true;
     ps.cur_memory_note = false;
+    ps.cur_preselected_sub_note = false;
+    ps.cur_sub_derived = false;
     commit_in_place_route_projection(ps, false);
     queue_session_selection(ps);
     if let Some(memo) = memo { remember_track_pick(ps, TrackPick::Audio(memo)); }
@@ -472,6 +474,8 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     // (`UriDriver::delivers_captions`) has the app draw the embedded track at `ordinal`.
     ps.cur_sub_client_drawable = app_draws && stream_id > 0 && ordinal >= 0;
     ps.cur_memory_note = false;
+    ps.cur_preselected_sub_note = false;
+    ps.cur_sub_derived = false;
     commit_in_place_route_projection(ps, false);
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
@@ -498,6 +502,8 @@ pub fn confirm_uri_sidecar_pick(ps: &mut PlaybackSession, stream_id: i64, memo: 
     ps.cur_sub_sidecar = true;
     ps.cur_sub_client_drawable = true;
     ps.cur_memory_note = false;
+    ps.cur_preselected_sub_note = false;
+    ps.cur_sub_derived = false;
     commit_in_place_route_projection(ps, false);
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
@@ -566,8 +572,16 @@ pub fn commit_forced_only_pick(
     let put = changed || !session_part_has_external(ps);
     // The same OK, on the subtitle of an audio pick still to be taken, records nothing either.
     let applied = changed || (!audio_pick_outstanding(ps) && !queued_behind_a_claim());
-    let rebuilds =
-        commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, SubMode::ForcedOnly, put, applied);
+    let rebuilds = commit_subtitle_selection_inner(
+        ps,
+        sub_idx,
+        stream_id,
+        client_renderable,
+        SubMode::ForcedOnly,
+        put,
+        applied,
+        !changed,
+    );
     if changed {
         if let Some(ctx) = ps.track_ctx.as_mut() {
             ctx.forced_lang = lang.to_string();
@@ -658,7 +672,7 @@ fn commit_derived_subtitle(ps: &mut PlaybackSession, picked: (i64, i32), forced_
     let (id, ordinal) = picked;
     let client_renderable = ordinal >= 0 || parked_sidecar(ps, id).is_some();
     let mode = if forced_only { SubMode::ForcedOnly } else { SubMode::of_stream(id) };
-    commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, mode, put, applied);
+    commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, mode, put, applied, true);
     draw_parked_sidecar(ps, id);
 }
 

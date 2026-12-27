@@ -146,6 +146,15 @@ const PLEX_PLATFORM: &str = "webOS";
 /// been shown.
 const PLEX_PLATFORM_VERSION_UNKNOWN: &str = "4.5";
 
+/// `X-Plex-Device` (and fallback `X-Plex-Model`) on LG webOS televisions.
+const PLEX_DEVICE: &str = "LG webOS TV";
+
+/// `X-Plex-Device-Vendor` on LG webOS televisions.
+const PLEX_VENDOR: &str = "LG";
+
+/// Fallback hardware label in `X-Plex-Device-Name` when nyx's model name is unavailable.
+const PLEX_DEVICE_FALLBACK_LABEL: &str = "LG TV";
+
 /// PURE: the platform webOS publishes to `tv::device` for a firmware `release`: the real release,
 /// or [`PLEX_PLATFORM_VERSION_UNKNOWN`] when the set did not name one. The values `plex::identity`
 /// reported before the platform published them, byte for byte.
@@ -153,6 +162,9 @@ fn plex_platform(release: &str) -> Platform {
     Platform {
         name: PLEX_PLATFORM,
         version: if release.is_empty() { PLEX_PLATFORM_VERSION_UNKNOWN.to_string() } else { release.to_string() },
+        device: PLEX_DEVICE,
+        vendor: PLEX_VENDOR,
+        device_fallback_label: PLEX_DEVICE_FALLBACK_LABEL,
     }
 }
 
@@ -1553,8 +1565,26 @@ mod tests {
     /// one and the old literal when it did not.
     #[test]
     fn the_published_platform_is_the_webos_the_headers_always_named() {
-        assert_eq!(plex_platform("6.5.2"), Platform { name: "webOS", version: "6.5.2".into() });
-        assert_eq!(plex_platform(""), Platform { name: "webOS", version: "4.5".into() });
+        assert_eq!(
+            plex_platform("6.5.2"),
+            Platform {
+                name: "webOS",
+                version: "6.5.2".into(),
+                device: "LG webOS TV",
+                vendor: "LG",
+                device_fallback_label: "LG TV",
+            }
+        );
+        assert_eq!(
+            plex_platform(""),
+            Platform {
+                name: "webOS",
+                version: "4.5".into(),
+                device: "LG webOS TV",
+                vendor: "LG",
+                device_fallback_label: "LG TV",
+            }
+        );
     }
 
     /// webOS's three answers on the neutral verdict, one per old one: a readable `/dev/rtkmem` on

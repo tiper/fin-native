@@ -144,7 +144,7 @@ or static TLS; every undefined symbol a versioned glibc/libgcc one; the exports 
 The thread rules, ownership, start/stop and the `launch_json` keys are the header's comment. What the host adds:
 
 - `OnCreate` builds `launch_json` from `DirectoryInfo.Resource` (`payload_dir`), `DirectoryInfo.Data` (`state_dir`), the UI culture
-  (`locale`), the Tizen platform version, `res/log-host.txt` (`log_udp`) and the members of `res/dev-boot.json` (`pms_host`, `pms_port`
+  (`locale`), the Tizen platform version (`platform_version`), the TV model name (`model_name`), `res/log-host.txt` (`log_udp`) and the members of `res/dev-boot.json` (`pms_host`, `pms_port`
   and the dev-only `dev` object), then calls `plx_host_start` once on the main thread. Without
   `res/dev-boot.json` the app starts the ordinary sign-in flow.
 - `OnPause` / `OnResume` call `plx_host_post`, and then `PlxPlayer.PauseForHome` / `ResumeAfterHome` (below). A locale change is logged and **not forwarded**: the header has no locale event.
@@ -282,7 +282,7 @@ native audio order, language codes and `player_select_track` in READY ("The audi
 
 An emulator playback run (the Windows session's, against the mock) has no audio device, so it must serve VIDEO-ONLY media: `python3 tests/mock_pms.py --extra-media clip.mp4 --extra-media-video-only` (the
 mock already serves byte ranges; a file with an audio stream is refused without the flag). By the source and its test (`identity::probe_device`, read per request by `plex::identity`; not observed on the wire, the mock's request log keeps no headers) the app sends
-`X-Plex-Platform: Tizen` and `X-Plex-Platform-Version: <version> (emulator)`.
+`X-Plex-Platform: Tizen`, `X-Plex-Platform-Version: <version> (emulator)`, `X-Plex-Device: Samsung Tizen TV`, `X-Plex-Device-Vendor: Samsung`, and `X-Plex-Model` / `X-Plex-Device-Name` from `model_name` (falling back to `Samsung Tizen TV` / `Plyn (Samsung TV)`).
 
 The application and package id is `plxntizen0` (ten alphanumerics): a neutral name for the emulator package. A retail package id is
 assigned by Samsung's seller process, not chosen here.

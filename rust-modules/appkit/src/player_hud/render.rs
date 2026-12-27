@@ -436,12 +436,13 @@ where
     let Some(state) = state_for(compiled, base, f) else { return DrawReceipt::default() };
     let layers = Layers::of(compiled, state, base, f, inline, row);
     let compact = state_for(compiled, 0, f);
+    let mut room = RoomLineTrack::default();
     if inline {
         let mut held: Vec<&str> = transport_ids(state).collect();
         for source in inline_sources(compiled, base, f).into_iter().filter(|source| source.key.open != base) {
             let fading = owed(source, &layers, |id| held.contains(&id));
             if !fading.is_empty() {
-                receipt.offer_drawn |= walk(compiled, source, f, df, row, p, &layers, Pick::Bands(&fading));
+                receipt.offer_drawn |= walk(compiled, source, f, df, row, p, &layers, Pick::Bands(&fading), &mut room);
                 held.extend(fading);
             }
         }
@@ -449,11 +450,11 @@ where
         if let Some(compact) = compact {
             let fading = owed(compact, &layers, |id| y_in(state, id).is_some());
             if !fading.is_empty() {
-                receipt.offer_drawn |= walk(compiled, compact, f, df, row, p, &layers, Pick::Bands(&fading));
+                receipt.offer_drawn |= walk(compiled, compact, f, df, row, p, &layers, Pick::Bands(&fading), &mut room);
             }
         }
     }
-    receipt.offer_drawn |= walk(compiled, state, f, df, row, p, &layers, Pick::All);
+    receipt.offer_drawn |= walk(compiled, state, f, df, row, p, &layers, Pick::All, &mut room);
     if !inline {
         let mut walked: Vec<&str> = Vec::new();
         for section in [Section::Chapters, Section::Info] {
@@ -465,11 +466,13 @@ where
                 let only_here = owed(leaving, &layers, |id| {
                     y_in(state, id).is_some() || compact.is_some_and(|c| y_in(c, id).is_some()) || walked.contains(&id)
                 });
-                receipt.offer_drawn |= walk(compiled, leaving, f, df, row, p, &layers, Pick::Leaving(bit, &only_here));
+                receipt.offer_drawn |=
+                    walk(compiled, leaving, f, df, row, p, &layers, Pick::Leaving(bit, &only_here), &mut room);
                 walked.extend(only_here);
             }
         }
     }
+    room.draw_fallback(f, p.alpha(row.preview.motion.chrome_alpha(f.now)));
     receipt
 }
 
@@ -493,7 +496,52 @@ pub fn draw_state<H: Host>(compiled: &Compiled, state: &CompiledState, f: &Frame
 where
     H::Elem: IndexElem,
 {
-    walk(compiled, state, f, df, row, p, &Layers::settled(), Pick::All);
+    let mut room = RoomLineTrack::default();
+    walk(compiled, state, f, df, row, p, &Layers::settled(), Pick::All, &mut room);
+    room.draw_fallback(f, p.alpha(row.preview.motion.chrome_alpha(f.now)));
+}
+
+/// Tracks whether any `walk` in this frame drew `Frame::room_line` in a visible `title.kicker`,
+/// plus the highest anchor rect seen across all walks, so the kickerless fallback draws at most
+/// once per frame after every walk finishes (never twice while a modal section is fading out).
+#[derive(Default)]
+struct RoomLineTrack {
+    drawn: bool,
+    eligible: bool,
+    anchor: Option<(Rect, Painter)>,
+}
+
+impl RoomLineTrack {
+    fn record_anchor(&mut self, rect: Rect, painter: Painter) {
+        if self.anchor.is_none_or(|(best, _)| rect.y < best.y) {
+            self.anchor = Some((rect, painter));
+        }
+    }
+
+    fn draw_fallback(&self, f: &Frame<'_>, pc: Painter) {
+        let Some(line) = f.room_line else { return };
+        if self.drawn || !self.eligible {
+            return;
+        }
+        let classic = TitleLook::default();
+        let (anchor, q) = self.anchor.unwrap_or((
+            Rect::new(classic.x, classic.title_y, plx_ui::consts::SCR_W - 2.0 * classic.x, 0.0),
+            pc,
+        ));
+        let line_h = 34.0;
+        let gap = if anchor.h <= 12.0 { 12.0 } else { 0.0 };
+        let y = (anchor.y - line_h - gap).max(plx_ui::theme::space::MD);
+        let rect = Rect::new(anchor.x, y, anchor.w, line_h);
+        TitleLine {
+            rect,
+            size: classic.kicker_size,
+            bold: true,
+            ink: plx_ui::theme::TEXT_PRIMARY,
+            max_lines: 1,
+            leading: line_h,
+        }
+        .draw(q, line, f.measure);
+    }
 }
 
 /// **Which spans a walk takes.**
@@ -531,6 +579,7 @@ fn walk<H: Host>(
     p: Painter,
     layers: &Layers<'_>,
     pick: Pick<'_>,
+    room: &mut RoomLineTrack,
 ) -> bool where
     H::Elem: IndexElem,
 {
@@ -544,6 +593,9 @@ fn walk<H: Host>(
     // the card has the room; the bar, the knob and both clocks stay. The same alpha restores them.
     let chrome_a = row.preview.motion.chrome_alpha(f.now);
     let chrome = chrome_a > 0.004;
+    if !hides_transport && chrome {
+        room.eligible = true;
+    }
     let pc = p.alpha(chrome_a);
     let walked = p;
     if (!f.transport && !layers.moving) || !chrome {
@@ -577,6 +629,7 @@ fn walk<H: Host>(
         // the end of the group being drawn: its children are drawn together, from their real heights
         let mut grouped_to = 0;
         let mut kicker_rect: Option<TitleLine> = None;
+        let mut tab_band: Option<(f32, f32)> = None;
         for (at, op) in state.ops[span.ops.clone()].iter().enumerate().map(|(k, op)| (span.ops.start + k, op)) {
             if at < grouped_to {
                 continue;
@@ -592,13 +645,33 @@ fn walk<H: Host>(
                 _ if hides_transport && !is_section_tab(op) => {}
                 DrawOp::Text { bind, rect, size, bold, ink, alpha, max_lines, leading } => match text_of(bind) {
                     Some(Text::Kicker) => {
-                        if let Some(previous) = kicker_rect.take() { draw_title(f, row, q, Some(previous), None); }
+                        if let Some(previous) = kicker_rect.take() {
+                            room.drawn |= draw_title(f, row, q, Some(previous), None);
+                        }
                         kicker_rect = Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading));
                     }
-                    Some(Text::Title) => draw_title(f, row, q, kicker_rect.take(), Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading))),
+                    Some(Text::Title) => {
+                        room.record_anchor(*rect, q);
+                        room.drawn |= draw_title(
+                            f,
+                            row,
+                            q,
+                            kicker_rect.take(),
+                            Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading)),
+                        );
+                    }
                     None => sections::text(f, q, *rect, bind, *size, bold, ink, *alpha, *max_lines, *leading),
                 },
-                DrawOp::Control(c) => draw_control(compiled, f, row, &e, q, state, c),
+                DrawOp::Control(c) => {
+                    draw_control(compiled, f, row, &e, q, state, c);
+                    if !c.is_action && c.widget == Widget::Pill && c.command == "toggle_section" {
+                        let right = c.rect.x + c.rect.w;
+                        tab_band = Some(match tab_band {
+                            Some((r, cy)) => (r.max(right), cy),
+                            None => (right, c.rect.cy()),
+                        });
+                    }
+                }
                 DrawOp::UpNext { rects, credits_rest, next_rest, credits_focus, next_focus, countdown } => {
                     if f.slot.is_up_next_pair() {
                         let layout = Layout {
@@ -650,6 +723,7 @@ fn walk<H: Host>(
                         end_time_lane: clock_rects.end_time,
                     };
                     draw_playbar_look(q, live, look, f.measure);
+                    room.record_anchor(*track, q);
                     bar = Some((live, *track));
                 }
                 DrawOp::Ground { rect, ink, radius } => sections::ground(q, *rect, *radius, ink, f),
@@ -662,7 +736,19 @@ fn walk<H: Host>(
                 DrawOp::Strip { .. } => sections::strip(f, df, row, q, op, moved, compiled),
             }
         }
-        if let Some(kicker) = kicker_rect.take() { draw_title(f, row, q, Some(kicker), None); }
+        if let Some(kicker) = kicker_rect.take() {
+            room.drawn |= draw_title(f, row, q, Some(kicker), None);
+        }
+        if let Some((tabs_right, cy)) = tab_band {
+            let shares_standin_band = !span.band.is_empty()
+                && state.spans.iter().any(|s| {
+                    s.band == span.band
+                        && state.ops[s.ops.clone()].iter().any(|op| matches!(op, DrawOp::SkipPill { .. } | DrawOp::UpNext { .. }))
+                });
+            if !shares_standin_band && !hides_transport && state.key.open == 0 && f.focus == GROUP_ROW && f.slot.marker().is_some() {
+                draw_standin_back_hint(q, tabs_right, cy, state.standin.anchor.right, state.standin.row, f.measure);
+            }
+        }
         // right after the bar's band, so the still floats over the title block and the row above it
         // and under the tabs below, as classic orders them
         if let Some((live, track)) = bar.take() {
@@ -684,6 +770,40 @@ fn walk<H: Host>(
         }
     }
     offer_drawn
+}
+
+/// The bottom-right `Press [BACK] to dismiss` hint while a stand-in (Skip Intro, Skip Credits,
+/// Up Next) replaces the transport discs and holds focus — the exact condition under which BACK
+/// dismisses the offer and restores the discs.
+fn draw_standin_back_hint(
+    p: Painter,
+    tabs_right: f32,
+    cy: f32,
+    right_edge: f32,
+    offer_rect: Rect,
+    measure: &dyn plx_machine::machine::Measure,
+) {
+    let hint = plx_ui::widgets::KeyHint::translated(
+        plx_os::i18n::msg::widgets_hint_controls("\u{fffc}"),
+        c"BACK",
+    );
+    let width = hint.width(measure);
+    let x = right_edge - width;
+    if x < tabs_right + theme::space::MD {
+        return;
+    }
+    let hint_rect = Rect::new(x, cy - plx_ui::widgets::KEYCAP_H * 0.5, width, plx_ui::widgets::KEYCAP_H);
+    let overlap = hint_rect.intersect(offer_rect);
+    if overlap.w > 0.0 && overlap.h > 0.0 {
+        return;
+    }
+    let cap = plx_ui::widgets::CapLook {
+        ring: theme::CONTROL_RIM_IDLE_UNKEYED,
+        label: theme::TEXT_PRIMARY,
+        fill: None,
+        metrics: plx_ui::widgets::CapMetrics::ALERT,
+    };
+    hint.draw_with(p, x, cy, theme::TEXT_SECONDARY, cap, measure);
 }
 
 /// A section tab: the one control that draws while a panel owns the middle.
@@ -736,8 +856,8 @@ impl TitleLine {
 
 /// The title pair, in the cell the compile placed it: the kicker's rect and size, and the main line's. The
 /// main line's right edge is the bound both lines fit before (the `w: fill` cell's, golden-pinned for classic in
-/// `classic-title-right.golden.tsv`).
-fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<TitleLine>, main: Option<TitleLine>) {
+/// `classic-title-right.golden.tsv`). Returns whether `f.room_line` was visibly drawn in the kicker.
+fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<TitleLine>, main: Option<TitleLine>) -> bool {
     let separate = main.is_none_or(|main| main.max_lines > 1 || kicker.is_some_and(|k| k.max_lines > 1 || k.rect.x != main.rect.x || k.rect.w != main.rect.w));
     if separate {
         let words = |ptr: *const std::os::raw::c_char| if ptr.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned() };
@@ -747,12 +867,13 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
             (words(plx_media::route::ctxline_cptr(f.ps)), words(plx_media::route::title_cptr(f.ps)))
         };
         let context = f.room_line.map_or(context, str::to_owned);
+        let drew_room = f.room_line.is_some() && kicker.is_some();
         if let Some(line) = kicker { line.draw(q, &context, f.measure); }
         if let Some(line) = main { line.draw(q, &title, f.measure); }
         row.reset_title();
-        return;
+        return drew_room;
     }
-    let Some(main) = main else { return };
+    let Some(main) = main else { return false };
     let classic = TitleLook::default();
     let look = TitleLook {
         x: main.rect.x,
@@ -769,10 +890,12 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
     let right = main.rect.x + main.rect.w;
     let paused = f.model.paused;
     let room_line = f.room_line.and_then(|line| CString::new(line).ok());
+    let mut drew_room = false;
     if let Some(line) = room_line {
         let episode = f.meta.now_playing().filter(|n| n.is_real_episode).and_then(|n| CString::new(n.title.clone()).ok());
         let title = episode.as_ref().map_or(plx_media::route::title_cptr(f.ps), |title| title.as_ptr());
         draw_player_title_at(q, look, Kicker::Context(line.as_ptr()), title, right, f.measure, paused, &row.title_clock);
+        drew_room = look.kicker_visible;
     } else if let Some(n) = f.meta.now_playing().filter(|n| n.is_real_episode) {
         let kicker = CString::new(plx_ui::fmt::episode_kicker(n.season, n.index, &n.ep_title)).unwrap_or_default();
         // an interior-NUL title drew nothing before the title was factored out: it still does
@@ -791,6 +914,7 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
             &row.title_clock,
         );
     }
+    drew_room
 }
 
 /// The glyph a disc draws: one of the app's, or a package asset's SVG.
@@ -1204,6 +1328,91 @@ mod tests {
         }
     }
 
+    /// The bottom-right `Press [BACK] to dismiss` hint stands on the tabs row whenever a stand-in
+    /// (Skip Intro, Skip Credits, Up Next — manual or automatic) owns focus on the bare transport,
+    /// and disappears when the discs are back, focus leaves the row, or a panel hides the transport.
+    #[test]
+    fn standin_back_controls_hint_draws_only_when_back_dismisses_the_offer() {
+        let _en = language_on_this_thread_for_test(Preference::En);
+        let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::current(), &FM);
+        let auto_intro = {
+            let mut pr = prompt_for(marker(MarkerKind::Intro, false));
+            pr.automatic = true;
+            ControlSlot::Skip(pr)
+        };
+        let standins = [
+            ("skip-intro", ControlSlot::Skip(prompt_for(marker(MarkerKind::Intro, false)))),
+            ("auto-skip-intro", auto_intro),
+            ("skip-credits", ControlSlot::Skip(prompt_for(marker(MarkerKind::Credits, false)))),
+            ("up-next", ControlSlot::UpNext(marker(MarkerKind::Credits, true))),
+            ("auto-up-next", ControlSlot::AutomaticUpNext(marker(MarkerKind::Credits, true))),
+        ];
+        for (name, slot) in standins {
+            let (census, drew) = drawn(&hud.compiled, Case {
+                name, slot, focus: GROUP_ROW, btn: slot.primary_btn(), tab: 0, paused: false, transport: true,
+            });
+            assert!(drew);
+            let back = census.1.iter().find(|r| r.text == "BACK").unwrap_or_else(|| panic!("{name}: BACK cap must draw"));
+            assert_eq!(back.ink, theme::TEXT_PRIMARY, "{name}: cap label is TEXT_PRIMARY");
+            let post = census.1.iter().find(|r| r.text == " to dismiss").unwrap_or_else(|| panic!("{name}: hint prose must draw"));
+            assert_eq!(post.ink, theme::TEXT_SECONDARY, "{name}: hint prose is TEXT_SECONDARY");
+            assert!((post.at.x + post.at.w - crate::player_hud::classic::CTRL_RIGHT).abs() < 0.5, "{name}: right-aligned to CTRL_RIGHT");
+            let cap_ring = census.0.iter().find(|(tag, r)| *tag == 3 && (r.h - plx_ui::widgets::KEYCAP_H).abs() < 0.5)
+                .unwrap_or_else(|| panic!("{name}: keycap ring must draw")).1;
+            assert!((cap_ring.cy() - 981.0).abs() < 0.5, "{name}: vertically centred on the tabs row");
+
+            for (label, focus, transport) in [("scrubber", GROUP_SCRUB, true), ("tabs", GROUP_TABS, true), ("panel", GROUP_ROW, false)] {
+                let (hidden, _) = drawn(&hud.compiled, Case {
+                    name, slot, focus, btn: 0, tab: 0, paused: false, transport,
+                });
+                assert!(hidden.1.iter().all(|r| r.text != "BACK"), "{name}/{label}: hint must hide");
+            }
+        }
+        let (discs, _) = drawn(&hud.compiled, Case {
+            name: "discs", slot: ControlSlot::Discs(PAIR), focus: GROUP_ROW, btn: 0, tab: 0, paused: false, transport: true,
+        });
+        assert!(discs.1.iter().all(|r| r.text != "BACK"), "discs: hint must not draw when controls are already shown");
+    }
+
+    /// In every shipped language, `Press [BACK] to dismiss` fits cleanly to the right of both
+    /// `Info` and `Chapters` tabs under the real shipped font advances.
+    #[test]
+    fn standin_back_controls_hint_fits_without_overlapping_tabs_in_every_language() {
+        let _serial = plx_base::testlock::serial();
+        let m = &plx_base::fontcov::advances::ShippedMeasure;
+        let mut store = plx_data::stores::metadata::MetadataStore::default();
+        plx_data::metadata::set_playing_chapters_for_test(
+            store.state_mut(),
+            vec![plx_data::metadata::Chapter { index: 1, start_ms: 0, title: "Opening".into(), thumb: String::new() }],
+        );
+        let ps = plx_media::route::PlaybackSession::IDLE;
+        let model = HudModel { playpos_ns: 90_000_000_000, duration_ns: 600_000_000_000, ..HudModel::default() };
+        let up = Countdown::default();
+        let slot = ControlSlot::Skip(prompt_for(marker(MarkerKind::Intro, false)));
+        for language in SHIPPED.iter().copied() {
+            let _language = language_on_this_thread_for_test(language);
+            let cx_i18n = plx_os::i18n::current();
+            let hud = crate::player_hud::loaded::load_classic("0.0.0-test", cx_i18n, m);
+            let mut row = HudMotion::new();
+            let frame = Frame {
+                press: Default::default(), entry: EntryId(0), ps: &ps, model: &model, up: &up, slot,
+                busy: Busy::None, focus: GROUP_ROW, btn: 0, tab: 0, open: 0, now: 1_000,
+                transport: true, measure: m, meta: store.view(), room_line: None,
+            };
+            let cx = plx_machine::machine::Cx {
+                views: (), tick: Tick::default(), measure: m, focus: FocusRead::default(),
+                press: PressRead::default(), owner: InputOwner::Entry(EntryId(0)),
+                modal: Default::default(), page_image: Default::default(), hold_hint: Default::default(),
+            };
+            let df = DrawFrame::<HostFixture>::new(&cx, Painter::root());
+            let mut drew = false;
+            let c = census(|| drew = draw(&hud.compiled, &frame, &df, &mut row, Painter::root()));
+            assert!(drew, "{}", language.tag());
+            assert!(c.1.iter().any(|r| r.text == plx_os::i18n::msg::widgets_player_chapters()), "{}: Chapters tab must be present", language.tag());
+            assert!(c.1.iter().any(|r| r.text == "BACK"), "{}: BACK hint must fit beside Info + Chapters", language.tag());
+        }
+    }
+
     /// A failure owns the frame: nothing of the transport draws, and the title's marquee resets.
     #[test]
     fn a_failure_read_out_owns_the_frame_in_the_renderer_too() {
@@ -1526,6 +1735,10 @@ mod tests {
         }
 
         fn scene(detail: Detail, appear: f32, closing: bool) -> Census {
+            scene_as(detail, appear, closing, true)
+        }
+
+        fn scene_as(detail: Detail, appear: f32, closing: bool, is_episode: bool) -> Census {
             let _serial = plx_base::testlock::serial();
             let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
             let mut store = plx_data::stores::metadata::MetadataStore::default();
@@ -1533,7 +1746,7 @@ mod tests {
             let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
             assert!(hud.compiled.lookup(OPEN_INFO, Slot::Discs, true, true, false).is_some(), "classic has an info state");
             let ps = plx_media::route::PlaybackSession::IDLE;
-            let model = HudModel::default();
+            let model = HudModel { is_episode, ..HudModel::default() };
             let up = Countdown::default();
             let mut row = HudMotion::new();
             row.set_section_appear_for_test(Section::Info, appear);
@@ -1550,6 +1763,79 @@ mod tests {
                 row.follow(0);
             }
             census(|| with_df(|df| assert!(draw(&hud.compiled, &frame, df, &mut row, Painter::root()))))
+        }
+
+        /// **A movie's Info card places a vertical 2:3 poster (120x180) and starts the text column
+        /// right beside it** (`x = 108 + 120 + 34 = 262`), rather than letterboxing a vertical poster
+        /// inside a 16:9 320x180 box.
+        #[test]
+        fn a_movie_info_card_uses_a_vertical_poster_and_shifts_the_text_column_beside_it() {
+            let movie = scene_as(playing(), 1.0, false, false);
+            let (card, pad) = card_geometry();
+            let poster = Rect::new(card.x + pad, card.y + (card.h - 180.0) * 0.5, 120.0, 180.0);
+            assert!(
+                movie.3.iter().any(|(_, r, a)| *r == poster && (*a - 1.0).abs() < 0.001),
+                "movie Info card paints its 120x180 vertical poster slot: {:?}",
+                movie.3
+            );
+            assert!(
+                !movie.3.iter().any(|(_, r, _)| r.w == 320.0 && r.h == 180.0),
+                "movie Info card must not paint a 320x180 landscape still slot: {:?}",
+                movie.3
+            );
+            let title = movie.1.iter().find(|r| r.text == "The Long Title").expect("title run");
+            assert_eq!(title.at.x, poster.x + poster.w + 34.0, "text column sits 34px right of the vertical poster");
+        }
+
+        /// **A portrait `info.still` slot resolves at `POSTER_RES` without blur derivation**, sharing
+        /// the Home/Library/Detail poster cache key and never generating blurred pillarboxes, whereas
+        /// a landscape slot (episode still or legacy 16:9 HUD) keeps `480x270` + `Derive::STILL`.
+        #[test]
+        fn portrait_info_poster_resolves_poster_res_without_blur_and_landscape_keeps_still_derive() {
+            use plx_machine::machine::PosterKey;
+            use plx_ui::art_fit::Derive;
+            use plx_ui::tex::{Source, Warm};
+            use std::sync::Mutex;
+            static PROBES: Mutex<Vec<(i32, i32, bool, Option<Derive>)>> = Mutex::new(Vec::new());
+            struct Spy;
+            impl Source for Spy {
+                fn probe(&self, _: u16, _: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> Option<PosterKey> {
+                    PROBES.lock().unwrap().push((w, h, png, derive));
+                    None
+                }
+                fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<Derive>) -> Warm { Warm::Known }
+                fn logo(&self, _: u16, _: &str) -> Option<PosterKey> { None }
+                fn logo_warm(&self, _: u16, _: &str) -> Warm { Warm::Known }
+                fn unresident(&self, _: PosterKey, _: bool) {}
+                fn idle(&self) -> bool { true }
+            }
+            static SPY: Spy = Spy;
+            let _serial = plx_base::testlock::serial();
+            let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+            plx_ui::tex::install(&SPY);
+
+            let mut store = plx_data::stores::metadata::MetadataStore::default();
+            plx_data::metadata::set_current_for_test(store.state_mut(), Some(playing()));
+            let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
+            let ps = plx_media::route::PlaybackSession::IDLE;
+            let up = Countdown::default();
+            let (pw, ph) = plx_ui::widgets::POSTER_RES;
+
+            for (is_episode, expect) in [(false, (pw, ph, false, None)), (true, (480, 270, false, Some(Derive::STILL)))] {
+                PROBES.lock().unwrap().clear();
+                let model = HudModel { is_episode, ..HudModel::default() };
+                let mut row = HudMotion::new();
+                row.set_section_appear_for_test(Section::Info, 1.0);
+                let frame = Frame {
+                    press: Default::default(),
+                    entry: EntryId(0), ps: &ps, model: &model, up: &up,
+                    slot: ControlSlot::Discs(Controls::NONE), busy: Busy::None,
+                    focus: GROUP_SCRUB, btn: 0, tab: 0, open: OPEN_INFO,
+                    now: 1_000, transport: false, measure: &FM, meta: store.view(), room_line: None,
+                };
+                with_df(|df| assert!(draw(&hud.compiled, &frame, df, &mut row, Painter::root())));
+                assert_eq!(*PROBES.lock().unwrap(), vec![expect], "is_episode={is_episode}");
+            }
         }
 
         /// **The card's appear is the card's**: at every point of the spring the section path draws what the

@@ -275,10 +275,10 @@ namespace PlxHost
             {
                 Log("WARNING: the main thread has no SynchronizationContext, so run_on_host will refuse every task and the window is freed only by the process exit");
             }
-            LogEnvironment(res);
+            string modelName = LogEnvironment(res);
             string platformVersion = SystemString("http://tizen.org/feature/platform.version");
 
-            string launch = BuildLaunchJson(res, data, platformVersion, logUdp);
+            string launch = BuildLaunchJson(res, data, platformVersion, modelName, logUdp);
             int rc = StartLibrary(launch);
             if (rc != Native.PLX_HOST_OK)
             {
@@ -609,7 +609,7 @@ namespace PlxHost
         // The launch string (plx_host.h, LAUNCH JSON). The host's own members first, then, when the package carries one, the dev-boot file's
         // members (pms_host, pms_port and the dev-only `dev` object: the placeholder identity of the mock server; tizen/package.py writes it
         // from TIZEN_MOCK_HOST). Without that file the launch names no Plex server and the library refuses it, which is logged.
-        private string BuildLaunchJson(string res, string data, string platformVersion, string logUdp)
+        private string BuildLaunchJson(string res, string data, string platformVersion, string modelName, string logUdp)
         {
             var sb = new StringBuilder("{");
             AppendMember(sb, "payload_dir", res);
@@ -622,6 +622,11 @@ namespace PlxHost
             {
                 sb.Append(',');
                 AppendMember(sb, "platform_version", platformVersion);
+            }
+            if (!string.IsNullOrWhiteSpace(modelName) && modelName.IndexOf('\0') < 0)
+            {
+                sb.Append(',');
+                AppendMember(sb, "model_name", modelName.Trim());
             }
             if (logUdp != null)
             {
@@ -740,23 +745,17 @@ namespace PlxHost
             return Path.GetFullPath(Path.Combine(res, "..", "lib", "libplx.so"));
         }
 
-        private static void LogEnvironment(string res)
+        private static string LogEnvironment(string res)
         {
             Log("runtime " + RuntimeInformation.FrameworkDescription
                 + " / os " + RuntimeInformation.OSDescription
                 + " / OSArchitecture " + RuntimeInformation.OSArchitecture
                 + " / ProcessArchitecture " + RuntimeInformation.ProcessArchitecture
                 + " / IntPtr.Size " + IntPtr.Size);
-            foreach (string key in new[]
-            {
-                "http://tizen.org/feature/platform.native.api.version",
-                "http://tizen.org/system/platform.name",
-                "http://tizen.org/system/model_name",
-                "http://tizen.org/system/build.string",
-            })
-            {
-                SystemString(key);
-            }
+            SystemString("http://tizen.org/feature/platform.native.api.version");
+            SystemString("http://tizen.org/system/platform.name");
+            string modelName = SystemString("http://tizen.org/system/model_name");
+            SystemString("http://tizen.org/system/build.string");
             string lib = LibraryPath(res);
             try
             {
@@ -767,6 +766,7 @@ namespace PlxHost
             {
                 Log("native library check failed: " + e.Message);
             }
+            return modelName;
         }
 
         // Log one Tizen system string and return it (null when the key is missing or the call threw).

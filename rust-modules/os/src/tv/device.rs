@@ -1,6 +1,6 @@
 //! Which television this is: the firmware ([`Info`]) and the set ([`Hardware`]), what the platform
 //! calls itself to a Plex server ([`Platform`]) and the files its capability probe reads
-//! ([`Files`]). The webOS port reads and publishes them at boot; everything else reads them from here.
+//! ([`Files`]). Each platform port reads and publishes them at boot; everything else reads them from here.
 use std::sync::OnceLock;
 
 /// What the set said about itself. Owned strings rather than borrows into the file, because the
@@ -191,15 +191,24 @@ pub fn publish_probe(probe: Probe) {
     let _ = PROBE.set(probe);
 }
 
-/// What the platform calls itself to a Plex server: the `X-Plex-Platform` and
-/// `X-Plex-Platform-Version` every request carries. The platform states them once at boot
-/// ([`publish_platform`]); `plex::identity` reports its own default until it does.
+/// What the platform calls itself to a Plex server: the `X-Plex-Platform`,
+/// `X-Plex-Platform-Version`, `X-Plex-Device`, `X-Plex-Device-Vendor` and fallback device label
+/// every request carries. The platform states them once at boot ([`publish_platform`]);
+/// `plex::identity` reports its own defaults until it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Platform {
-    /// e.g. "webOS"
+    /// `X-Plex-Platform`, e.g. `"webOS"`, `"Tizen"`.
     pub name: &'static str,
-    /// The platform's version as a Plex server should read it, e.g. "6.5.2".
+    /// `X-Plex-Platform-Version` as a Plex server should read it, e.g. `"6.5.2"`, `"9.0"`.
     pub version: String,
+    /// `X-Plex-Device` (and fallback `X-Plex-Model` when the hardware model is unknown),
+    /// e.g. `"LG webOS TV"`, `"Samsung Tizen TV"`.
+    pub device: &'static str,
+    /// `X-Plex-Device-Vendor`, e.g. `"LG"`, `"Samsung"`.
+    pub vendor: &'static str,
+    /// Fallback hardware label inside `X-Plex-Device-Name` (`"Plyn (<label>)"`) when the probed
+    /// hardware model is unknown or unsafe, e.g. `"LG TV"`, `"Samsung TV"`.
+    pub device_fallback_label: &'static str,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();

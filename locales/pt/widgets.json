@@ -77,6 +77,7 @@
   "widgets.hint.return": "Prima {key} para voltar",
   "widgets.hint.scroll": "Deslocar",
   "widgets.hint.hold_options": "Mantenha {key} para opções",
+  "widgets.hint.controls": "Prima {key} para ocultar",
   "widgets.failure.no_pass": "Este servidor não tem {subscription}",
   "widgets.tracks.playing": "em reprodução",
   "widgets.tracks.forced": "Forçadas",
@@ -271,5 +272,11 @@
   "widgets.tracks.style_edge": "Rebordo",
   "widgets.tracks.style_background": "Fundo",
   "widgets.tracks.style_font_fallback": "Sem letras para {language}: apresentado em Noto",
-  "widgets.tracks.style_font_fallback_note": "Este tipo de letra não tem letras para {language}, que são apresentadas em Noto."
+  "widgets.tracks.style_font_fallback_note": "Este tipo de letra não tem letras para {language}, que são apresentadas em Noto.",
+  "widgets.tracks.sub_selected_note": "As legendas que escolheu não podem ser mostradas com este vídeo.",
+  "widgets.player.refused_stream_limit": "Limite de transmissões atingido no seu servidor Plex.",
+  "widgets.player.refused_subtitles": "O seu servidor Plex não conseguiu mudar as legendas.",
+  "widgets.player.refused_audio": "O seu servidor Plex não conseguiu mudar o áudio.",
+  "widgets.player.refused_quality": "O seu servidor Plex não conseguiu mudar a qualidade do vídeo.",
+  "widgets.player.refused_change": "O seu servidor Plex não conseguiu aplicar esta alteração."
 }

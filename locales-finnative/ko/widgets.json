@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "서버가 이 동영상을 변환하는 동안에는 사용할 수 없습니다.",
   "widgets.tracks.enh_reason_not_copyable": "지금은 서버가 이 동영상에 이 기능을 적용할 수 없습니다.",
   "widgets.failure.no_backend": "재생 실패: FinNative는 이 TV에서 이 파일을 재생할 수 없습니다",
-  "widgets.reason.no_backend": "FinNative는 아직 이 TV에서 이 파일을 재생할 수 없습니다"
+  "widgets.reason.no_backend": "FinNative는 아직 이 TV에서 이 파일을 재생할 수 없습니다",
+  "widgets.player.refused_stream_limit": "Jellyfin 서버의 동시 스트림 한도에 도달했습니다.",
+  "widgets.player.refused_subtitles": "Jellyfin 서버가 자막을 전환하지 못했습니다.",
+  "widgets.player.refused_audio": "Jellyfin 서버가 오디오를 전환하지 못했습니다.",
+  "widgets.player.refused_quality": "Jellyfin 서버가 동영상 화질을 변경하지 못했습니다.",
+  "widgets.player.refused_change": "Jellyfin 서버가 해당 변경을 적용하지 못했습니다."
 }

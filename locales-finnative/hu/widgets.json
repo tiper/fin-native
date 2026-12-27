@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "Nem érhető el, amíg a szerver konvertálja ezt a videót.",
   "widgets.tracks.enh_reason_not_copyable": "A szerver most nem tudja ezt hozzáadni ehhez a videóhoz.",
   "widgets.failure.no_backend": "Sikertelen lejátszás – ez a TV nem tudja lejátszani ezt a fájlt a FinNative-ban",
-  "widgets.reason.no_backend": "A FinNative ezen a TV-n még nem tudja lejátszani ezt a fájlt"
+  "widgets.reason.no_backend": "A FinNative ezen a TV-n még nem tudja lejátszani ezt a fájlt",
+  "widgets.player.refused_stream_limit": "A Jellyfin-szerver elérte a párhuzamos lejátszások korlátját.",
+  "widgets.player.refused_subtitles": "A Jellyfin-szerver nem tudta átváltani a feliratot.",
+  "widgets.player.refused_audio": "A Jellyfin-szerver nem tudta átváltani a hangot.",
+  "widgets.player.refused_quality": "A Jellyfin-szerver nem tudta módosítani a videó minőségét.",
+  "widgets.player.refused_change": "A Jellyfin-szerver nem tudta alkalmazni ezt a módosítást."
 }

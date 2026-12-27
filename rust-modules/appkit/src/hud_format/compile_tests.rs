@@ -273,10 +273,10 @@ fn compiled_classic_band_is_the_classic_band() {
 
 #[test]
 fn compiled_classic_has_the_states_reach_counts() {
-    // classic: 18 (see `reach_tests`). The reference places `previous` and `next`, so it has the movie form
+    // classic: 36 (see `reach_tests`). The reference places `previous` and `next`, so it has the movie form
     // and the episode form, 2 valuations x 6 states = 12 (the compact state under three slots, plus the
     // three non-empty subsets of its two inline sections). Minimal places neither: 1 x 3.
-    for (name, text, states) in [("classic", CLASSIC, 18), ("reference", REFERENCE, 12), ("minimal", MINIMAL, 3)] {
+    for (name, text, states) in [("classic", CLASSIC, 36), ("reference", REFERENCE, 12), ("minimal", MINIMAL, 3)] {
         assert_eq!(build(text, &FM).states().len(), states, "{name}");
         assert_eq!(check(&package(text)).states, states, "{name}");
     }
@@ -334,15 +334,24 @@ fn compiled_classic_info_section_matches_the_info_panel() {
             _ => None,
         });
         assert_eq!(ground, Some(card), "{name}: the info card's ground");
-        // the still: 320 x 180 at the card's padding, centred in its height (as the hand-written card drew it)
+        // episode still: 320 x 180 (16:9), radius 16, centred in the card's height
         let still = state.ops.iter().find_map(|op| match op {
-            DrawOp::Image { rect, bind, .. } if bind == "info.still" => Some(*rect),
+            DrawOp::Image { rect, bind, radius } if bind == "info.still" => Some((*rect, *radius)),
             _ => None,
         });
-        assert_eq!(still, Some(Rect::new(card.x + pad, card.y + (card.h - 180.0) * 0.5, 320.0, 180.0)), "{name}: the still");
+        assert_eq!(still, Some((Rect::new(card.x + pad, card.y + (card.h - 180.0) * 0.5, 320.0, 180.0), 16.0)), "{name}: the episode still");
+        // movie poster: 120 x 180 (2:3 vertical), radius 12, centred in the card's height
+        let movie = compiled.lookup_content(OPEN_INFO, Slot::Discs, true, false, false, false).unwrap();
+        let poster = movie.ops.iter().find_map(|op| match op {
+            DrawOp::Image { rect, bind, radius } if bind == "info.still" => Some((*rect, *radius)),
+            _ => None,
+        });
+        assert_eq!(poster, Some((Rect::new(card.x + pad, card.y + (card.h - 180.0) * 0.5, 120.0, 180.0), 12.0)), "{name}: the movie poster");
         for (i, id) in ["from_beginning", "go_to_detail"].into_iter().enumerate() {
             let got = state.control(id).unwrap_or_else(|| panic!("{name}: no control {id}")).rect;
             assert_eq!(got, info_panel::button_rect(i, measure), "{name}: {id}");
+            let got_movie = movie.control(id).unwrap_or_else(|| panic!("{name}: no movie control {id}")).rect;
+            assert_eq!(got_movie, info_panel::button_rect(i, measure), "{name} movie: {id}");
         }
     }
 }
@@ -812,7 +821,7 @@ fn classic_names_no_paused_geometry_so_paused_is_no_axis_of_it() {
         assert_eq!(compiled.states().len(), check(&package(text)).states, "{name}: the state count is reach's");
         assert!(compiled.states().iter().all(|s| !s.key.paused), "{name}");
     }
-    assert_eq!(build(CLASSIC, &FM).states().len(), 18);
+    assert_eq!(build(CLASSIC, &FM).states().len(), 36);
 }
 
 #[test]

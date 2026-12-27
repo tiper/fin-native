@@ -102,6 +102,7 @@
  *                                  Omit both PMS keys to boot without a fixed server.
  *              "locale"            string, a BCP-47 tag, default "en-US"
  *              "platform_version"  string, the Tizen version ("10.0"), default "unknown"
+ *              "model_name"        string, the TV model name ("UA65CU7700RSHE"), optional
  *              "log_udp"           string "a.b.c.d:port", an IPv4 literal: one datagram per log line goes
  *                                  there. Absent or empty: the log channel is off.
  *              "dev"               object, honoured only by a build with dev triggers (never a release):
