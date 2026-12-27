@@ -1,0 +1,15 @@
+{
+  "sort_facts.title": "제목",
+  "sort_facts.date_added": "추가한 날짜",
+  "sort_facts.release_date": "공개일",
+  "sort_facts.rating": "평점",
+  "sort_facts.audience_rating": "관객 평점",
+  "sort_facts.last_viewed": "시청한 날짜",
+  "sort_facts.random": "무작위",
+  "sort_facts.a_to_z": "오름차순",
+  "sort_facts.z_to_a": "내림차순",
+  "sort_facts.oldest_first": "오래된 순",
+  "sort_facts.newest_first": "최신순",
+  "sort_facts.lowest_first": "낮은 순",
+  "sort_facts.highest_first": "높은 순"
+}

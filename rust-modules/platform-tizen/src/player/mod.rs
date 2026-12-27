@@ -1,4 +1,5 @@
-//! The Tizen URI playback driver and its composition (W10 part B), compiled only with this crate's `uri` feature.
+//! The Tizen playback backends (`uri` driver and `play-feed` `EsPlusSink`) and their composition (`compose::MEDIA`),
+//! compiled when either this crate's `uri` or `play-feed` feature is enabled.
 //!
 //! - [`port`]: [`port::HostPlayer`], what the driver may ask of the host's media player and read back, and
 //!   [`port::HostedPlayer`], its implementation over the hosted contract (`include/plx_host.h`, PLAYER);

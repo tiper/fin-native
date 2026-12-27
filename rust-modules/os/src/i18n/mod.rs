@@ -199,8 +199,8 @@ impl LocaleContext {
     }
     /// Month and year, the yMMM skeleton in the interface language with its abbreviated month and
     /// never a numeric one: "Oct 2024", "out. de 2024", "2024. okt.", "окт. 2024 г." (the unit
-    /// "г." after a no-break space), "2024年10月". Chinese is the one language whose month NAME is a
-    /// number ("10月"), so its skeleton is numeric in the month field only. Hand-written over the
+    /// "г." after a no-break space), "2024年10月", "2024년 10월". Chinese and Korean are the languages whose month
+    /// NAME is a number ("10月", "10월"), so their skeletons are numeric in the month field only. Hand-written over the
     /// same abbreviated month tables as
     /// [`month_day`](Self::month_day) (ICU's compiled yMMM data answers numerically, "10/2024",
     /// for the shipped German, Portuguese and Belarusian once the month names are ours), except
@@ -217,6 +217,7 @@ impl LocaleContext {
             Language::Ca | Language::Pt => format!("{name} de {year}"),
             Language::Ru | Language::Be => format!("{name} {year}\u{a0}г."),
             Language::Zh => format!("{year}年{name}"),
+            Language::Ko => format!("{year}년 {name}"),
             _ => format!("{name} {year}"),
         })
     }
@@ -251,6 +252,10 @@ impl LocaleContext {
         // "3月12日".
         if self.language == Language::Zh {
             return Some(format!("{}{day}日", ZH_MONTHS[i]));
+        }
+        // Korean has the same order and one numeric month name, with a space between: "3월 12일".
+        if self.language == Language::Ko {
+            return Some(format!("{} {day}일", KO_MONTHS[i]));
         }
         let (names, joiner) = month_names(self.language, width);
         Some(format!("{day}{joiner}{}", names[i]))
@@ -304,6 +309,7 @@ fn month_names(language: Language, width: MonthWidth) -> (&'static [&'static str
         (Language::Sq, MonthWidth::Medium) => (&SQ_MEDIUM, " "),
         (Language::Sq, MonthWidth::Long) => (&SQ_LONG, " "),
         (Language::Zh, MonthWidth::Medium | MonthWidth::Long) => (&ZH_MONTHS, ""),
+        (Language::Ko, MonthWidth::Medium | MonthWidth::Long) => (&KO_MONTHS, " "),
     }
 }
 
@@ -472,6 +478,10 @@ const EN_LONG: [&str; 12] = [
 /// "no digits in a month name" rule.
 const ZH_MONTHS: [&str; 12] = [
     "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
+];
+/// CLDR `ko` month names: the month number and 월 in both widths, numeric like [`ZH_MONTHS`].
+const KO_MONTHS: [&str; 12] = [
+    "1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월",
 ];
 const ES_MEDIUM: [&str; 12] =
     ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];

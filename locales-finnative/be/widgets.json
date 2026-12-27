@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "Недаступна, пакуль ваш сервер канвертуе гэта відэа.",
   "widgets.tracks.enh_reason_not_copyable": "Ваш сервер не можа зараз дадаць гэта да гэтага відэа.",
   "widgets.failure.no_backend": "Не ўдалося прайграць: тэлевізар не можа прайграць гэты файл у FinNative",
-  "widgets.reason.no_backend": "FinNative пакуль не можа прайграць гэты файл на гэтым тэлевізары"
+  "widgets.reason.no_backend": "FinNative пакуль не можа прайграць гэты файл на гэтым тэлевізары",
+  "widgets.player.refused_stream_limit": "На вашым серверы Jellyfin дасягнуты ліміт патокаў.",
+  "widgets.player.refused_subtitles": "Ваш сервер Jellyfin не змог пераключыць субцітры.",
+  "widgets.player.refused_audio": "Ваш сервер Jellyfin не змог пераключыць аўдыя.",
+  "widgets.player.refused_quality": "Ваш сервер Jellyfin не змог змяніць якасць відэа.",
+  "widgets.player.refused_change": "Ваш сервер Jellyfin не змог ужыць гэтую змену."
 }

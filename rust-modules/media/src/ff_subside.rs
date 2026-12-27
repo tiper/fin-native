@@ -1,6 +1,6 @@
 //! The **side reader**'s transport and presentation runner: a second demux of the film's ORIGINAL Part, reading only
-//! subtitle packets, while the player plays a server remux of that same film (PMS cannot put a
-//! subtitle in a remux, so the app draws it). The lower codec job owns all FFmpeg objects and
+//! subtitle packets, while the player plays a server remux of that same film without it (PMS
+//! carries only a SubRip track in a remux, docs/pms-api.md M11). The lower codec job owns all FFmpeg objects and
 //! returns owned raw or bitmap observations; this module owns transport, clock and delivery.
 //!
 //! Three pieces, from the bottom up:

@@ -75,6 +75,8 @@ pub struct FakeSinkScript {
     /// When `true` and `traits.release == ReleaseStyle::Async`, `finish_release` returns
     /// `Poll::Pending` until [`FakeSinkHandle::complete_release`] is called.
     pub async_release_pending: bool,
+    pub open_in_flight: bool,
+    pub open_completes_by_event: bool,
     pub display_facts: DisplayFacts,
 }
 
@@ -97,6 +99,8 @@ impl Default for FakeSinkScript {
             release_outcome: ReleaseOutcome::Released,
             release_tail: ReleaseTail::Done,
             async_release_pending: false,
+            open_in_flight: false,
+            open_completes_by_event: false,
             display_facts: DisplayFacts::NONE,
         }
     }
@@ -167,6 +171,36 @@ impl FakeSinkHandle {
     pub fn post_event(&self, epoch: SinkEpoch, event: SinkEvent) {
         let mut st = self.0.lock().unwrap();
         if st.current_epoch == Some(epoch) {
+            if st.phase == SinkPhase::Opening {
+                match &event {
+                    SinkEvent::Opened(Ok(_)) => {
+                        st.phase = match st.traits.configure {
+                            ConfigureTiming::AtOpen => SinkPhase::Priming,
+                            ConfigureTiming::AfterProbe => SinkPhase::Configuring,
+                        };
+                    }
+                    SinkEvent::Opened(Err(_)) => {
+                        st.phase = SinkPhase::Idle;
+                    }
+                    SinkEvent::ReadyForData { .. }
+                    | SinkEvent::Prepared { .. }
+                    | SinkEvent::PictureRouted
+                    | SinkEvent::FirstPicture
+                    | SinkEvent::Position { .. }
+                    | SinkEvent::Presented { .. }
+                    | SinkEvent::Dropped { .. }
+                    | SinkEvent::SeekReady { .. }
+                    | SinkEvent::SeekDone
+                    | SinkEvent::Underrun { .. }
+                    | SinkEvent::Eos
+                    | SinkEvent::DecoderRevoked
+                    | SinkEvent::AudioRefused
+                    | SinkEvent::SourceFacts { .. }
+                    | SinkEvent::SpeedAudioOk(_)
+                    | SinkEvent::Error { .. }
+                    | SinkEvent::Diagnostic(_, _) => {}
+                }
+            }
             st.mailbox.push_back((epoch, event));
         }
     }
@@ -224,6 +258,7 @@ impl FakePacketSink {
             rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
             audio_pts_offset: true,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: false,
         }
     }
 
@@ -247,6 +282,7 @@ impl FakePacketSink {
             rate: RateSupport::None,
             audio_pts_offset: false,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: true,
         }
     }
 
@@ -270,6 +306,7 @@ impl FakePacketSink {
             rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
             audio_pts_offset: false,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: false,
         }
     }
 }
@@ -292,9 +329,13 @@ impl PacketSink for FakePacketSink {
             // Drop any events left from an earlier epoch so they never reach drain_events.
             st.mailbox.retain(|(ev_epoch, _)| *ev_epoch == epoch);
             st.release_pending = false;
-            st.phase = match st.traits.configure {
-                ConfigureTiming::AtOpen => SinkPhase::Priming,
-                ConfigureTiming::AfterProbe => SinkPhase::Configuring,
+            st.phase = if st.script.open_in_flight {
+                SinkPhase::Opening
+            } else {
+                match st.traits.configure {
+                    ConfigureTiming::AtOpen => SinkPhase::Priming,
+                    ConfigureTiming::AfterProbe => SinkPhase::Configuring,
+                }
             };
         }
         ans
@@ -446,6 +487,18 @@ impl PacketSink for FakePacketSink {
         let mut st = self.state.lock().unwrap();
         st.calls.push(FakeSinkCall::DisplayFacts);
         st.script.display_facts
+    }
+
+    fn phase(&self) -> SinkPhase {
+        self.state.lock().unwrap().phase
+    }
+
+    fn open_worker_finished(&self) -> bool {
+        self.state.lock().unwrap().phase != SinkPhase::Opening
+    }
+
+    fn open_completes_by_event(&self) -> bool {
+        self.state.lock().unwrap().script.open_completes_by_event
     }
 }
 

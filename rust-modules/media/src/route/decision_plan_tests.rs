@@ -1772,7 +1772,7 @@ fn a_transcode_profile_names_the_codecs_of_the_attempts_own_caps() {
     let url = |caps: &Caps| {
         let contract = plx_plex::plex::EncodeContract::original(false, plx_plex::plex::AudioEnhancements::NONE);
         assert_eq!(contract.delivery, plx_plex::plex::TranscodeDelivery::ProgressiveMkv);
-        let spec = crate::route::plan::transcode_spec(caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 0, 0, contract);
+        let spec = crate::route::plan::transcode_spec(caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 0, 0, false, contract);
         client.transcode_start_url(&spec).to_url()
     };
     let (with_dts, without_dts) = (url(&a), url(&b));

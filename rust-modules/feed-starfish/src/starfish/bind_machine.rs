@@ -36,6 +36,7 @@ pub enum BindState {
 pub enum BindEvent {
     Reset,
     LoadCompleted { exported: bool, raster: (i32, i32) },
+    PlaneAbsent,
     AcbBound,
     VideoDataSent {
         accepted: bool,
@@ -142,6 +143,15 @@ impl StarfishAcbBindMachine {
                     }
                 }
                 BindState::Priming | BindState::Bound | BindState::Streaming { .. } => {}
+            },
+            BindEvent::PlaneAbsent => match self.state {
+                BindState::Opening | BindState::Priming => {
+                    self.state = BindState::Streaming {
+                        bound_at_frames: None,
+                        placed_src: (0, 0),
+                    };
+                }
+                BindState::Bound | BindState::Streaming { .. } => {}
             },
             BindEvent::AcbBound => match self.state {
                 BindState::Priming => {
@@ -277,5 +287,22 @@ mod tests {
         let fx = m.step(BindEvent::ExportedRasterUpdated { raster: (3840, 2160) });
         assert_eq!(fx, vec![BindEffect::PlaceExported { src: (3840, 2160) }]);
         assert_eq!(m.placed_src(), (3840, 2160));
+    }
+
+    #[test]
+    fn absent_plane_advances_to_presenting_without_window_or_acb_effects() {
+        let mut m = StarfishAcbBindMachine::new();
+        assert!(m.step(BindEvent::PlaneAbsent).is_empty());
+        assert_eq!(m.phase(), SinkPhase::Presenting);
+        assert_eq!(m.bound_at_frames(), None);
+        assert_eq!(m.placed_src(), (0, 0));
+        assert!(m.plane_shows(false, 0));
+
+        // Also recovers from Priming if PlaneAbsent arrives after LoadCompleted.
+        m.step(BindEvent::Reset);
+        assert!(m.step(BindEvent::LoadCompleted { exported: false, raster: (0, 0) }).is_empty());
+        assert_eq!(m.phase(), SinkPhase::Priming);
+        assert!(m.step(BindEvent::PlaneAbsent).is_empty());
+        assert_eq!(m.phase(), SinkPhase::Presenting);
     }
 }

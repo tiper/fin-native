@@ -95,7 +95,7 @@ mod tests {
         let hls = super::super::profile_for_delivery(&caps, TranscodeDelivery::FixedHls { seconds_per_segment: 2 });
         assert_eq!(list_of(&super::widened_with(hls, true), "audioCodec="), CONVERTED);
         // Host tests never have the converter: every profile reads the choice off.
-        assert_eq!(super::super::profile_for(&caps), super::super::profile_with(&caps, TranscodeDelivery::ProgressiveMkv, true));
+        assert_eq!(super::super::profile_for(&caps), super::super::profile_with(&caps, TranscodeDelivery::ProgressiveMkv, true, false));
     }
 
     /// A codec already listed is not listed twice (DTS is `dca` in a profile, FLAC is in both lists on

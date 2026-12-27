@@ -75,7 +75,8 @@
     "PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged",
     "UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations",
     "Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged",
-    "Simplified Chinese: catalog rows and month-name tables, plus the HUD measure's CJK fallback; generated enum template and include namespace unchanged"
+    "Simplified Chinese: catalog rows and month-name tables, plus the HUD measure's CJK fallback; generated enum template and include namespace unchanged",
+    "Korean: catalog rows and month-name tables, plus the Kore script tag; generated enum template and include namespace unchanged"
   ],
   "schema": "plx.readonly.generated-unit-enums.v1",
   "sources": {
@@ -97,7 +98,7 @@
     ],
     "os/Cargo.toml": "5277cc70ba105d97dbea8bdbeac04a3f56674b7cf80419c49bf0d7e0f1874624",
     "os/build.rs": "4c9f14a07f9a2e931d7e528f9e79da0609dcdeee3e2ca4c6dc3b68c28f8faa87",
-    "os/build_support/catalog.rs": "8ffde754083411ca7e4fe644f576e263645c5baa7aca8c2eb3f67502dd0bbb64",
+    "os/build_support/catalog.rs": "9074e4df4ec284785bce0434b60c0e979392949e189ba8e23c72d5d1a30cba81",
     "os/src/i18n/mod.rs": [
       "40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f45",
       "867bb41013e0016d186e699698c762685325aa02f01ebe92d39797c0a41a37e1",
@@ -107,7 +108,8 @@
       "9cfedcf1aa68bc126966a701a2616e4c3e63c96a1bbc2558db0969b29325a52a",
       "e2bf6873ecd8f95814780d6aadded307565d2be6b158d458fb9f240df9e2e5f7",
       "bfc9f05064533a745820ef658179be513a3f9366097fbbe3034f2aec9a76c31e",
-      "f4140ac31947a775ea386ee42ee74625cbbff517cec57915b8b55d60034d5d6a"
+      "89293a2ece7b5d609e9e5fe603d0de9b4f3813ae886b2758e9c9eb4ec7efd03e",
+      "be82801ac1069d6a14b28fe24858f52521a961f0e2068d97f87a1b5f8bc1e865"
     ],
     "os/src/lib.rs": "4f043004cd90fd9a4c4167b140869b558d60e98b8714f283dd394df2291bcb51"
   },

@@ -271,7 +271,7 @@ pub enum SubMode {
 
 impl SubMode {
     /// The mode an ORDINARY pick of `stream_id` (`0` = Off) puts the playback in. A derived pick
-    /// (the audio follow, the names re-match) puts it back to [`SubMode::ForcedOnly`] itself.
+    /// (the audio follow, the names re-match) keeps [`SubMode::ForcedOnly`] itself.
     pub fn of_stream(stream_id: i64) -> Self {
         if stream_id == 0 { SubMode::Off } else { SubMode::Track }
     }

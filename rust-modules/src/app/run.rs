@@ -6475,6 +6475,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             fn phase(&self) -> SinkPhase { self.inner.phase() }
             fn ctor_ready(&self, mt: &plx_base::task::MainThread) -> bool { self.inner.ctor_ready(mt) }
             fn open_worker_finished(&self) -> bool { self.inner.open_worker_finished() }
+            fn open_completes_by_event(&self) -> bool { self.inner.open_completes_by_event() }
             fn ensure_demux_ready(&self) -> bool { self.inner.ensure_demux_ready() }
             fn join_open_worker(&self, may_abandon: bool) -> bool {
                 self.inner.join_open_worker(may_abandon)
@@ -6483,7 +6484,9 @@ pub(in crate::app) mod lifecycle_regression_tests {
             fn reap_abandoned_open(&self, mt: &plx_base::task::MainThread) -> Option<plx_playback_contract::ReleaseStatus> {
                 self.inner.reap_abandoned_open(mt)
             }
-            fn prepare_release(&self, sync_only: bool) { self.inner.prepare_release(sync_only); }
+            fn prepare_release(&self, mt: &plx_base::task::MainThread, sync_only: bool) {
+                self.inner.prepare_release(mt, sync_only);
+            }
             fn release_pending(&self) -> bool { self.inner.release_pending() }
             fn release_worker_finished(&self) -> bool { self.inner.release_worker_finished() }
             fn join_release_worker(&self) { self.inner.join_release_worker(); }
@@ -9655,6 +9658,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 height: 0,
                 bitrate: 0,
                 video_kbps: 0,
+                video_bit_depth: None,
                 dovi: Default::default(),
                 markers: Vec::new(),
                 chapters: (1..=2).map(chapter).collect(),

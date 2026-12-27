@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "服务器转换此视频时不可用。",
   "widgets.tracks.enh_reason_not_copyable": "你的服务器目前无法将其添加到此视频。",
   "widgets.failure.no_backend": "播放失败 — 此电视无法在 FinNative 中播放此文件",
-  "widgets.reason.no_backend": "FinNative 暂时无法在此电视上播放此文件"
+  "widgets.reason.no_backend": "FinNative 暂时无法在此电视上播放此文件",
+  "widgets.player.refused_stream_limit": "你的 Jellyfin 服务器已达到播放流上限。",
+  "widgets.player.refused_subtitles": "你的 Jellyfin 服务器无法切换字幕。",
+  "widgets.player.refused_audio": "你的 Jellyfin 服务器无法切换音频。",
+  "widgets.player.refused_quality": "你的 Jellyfin 服务器无法更改视频画质。",
+  "widgets.player.refused_change": "你的 Jellyfin 服务器无法应用此更改。"
 }

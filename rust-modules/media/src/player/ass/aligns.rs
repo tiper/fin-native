@@ -4,7 +4,7 @@
 //! The screen lifts only the bottom-anchored regions while the transport HUD is up, and it cannot
 //! tell a bottom cue from a top or middle one by looking at pixels alone. The worker knows which
 //! cues are active, so it says so beside the frame it publishes.
-use super::{Content, Event, Source};
+use super::{Content, Events, Source};
 use crate::player::ass_script::ScriptIndex;
 use crate::player::text_ass::AlignClass;
 
@@ -67,10 +67,10 @@ fn dialogue_style(line: &[u8]) -> Option<&[u8]> {
 
 /// The classes of the events of an embedded track that are active at `now_ms`
 /// (`start <= now < start + duration`, libass's own test).
-pub fn of_events(events: &[Event], now_ms: i64) -> AlignSet {
+pub fn of_events(events: &Events, now_ms: i64) -> AlignSet {
     let mut set = AlignSet::default();
-    for event in events {
-        if event.start_ms <= now_ms && now_ms < event.start_ms.saturating_add(event.duration_ms) {
+    for event in events.iter() {
+        if event.start_ms <= now_ms && now_ms < event.end_ms() {
             if let Some(style) = packet_style(&event.payload) {
                 set.insert_style(style);
             }

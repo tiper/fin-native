@@ -58,10 +58,6 @@ import run  # noqa: E402  (path juggling above is the point)
 import serve_fixtures  # noqa: E402
 import focusfp_check  # noqa: E402
 
-# The install ids the Makefile derives (`make -s print-appid`), as `tests/run.py` asks for them.
-STABLE_APPID = run.make_query("print-appid", "stable")
-DEBUG_APPID = run.make_query("print-appid", "debug")
-
 _FIXTURE_GEN_SPEC = importlib.util.spec_from_file_location(
     "plx_make_fixtures", os.path.join(TESTS_DIR, "fixtures", "make_fixtures.py"))
 fixturegen = importlib.util.module_from_spec(_FIXTURE_GEN_SPEC)
@@ -1075,7 +1071,7 @@ class ReplayFixtures(unittest.TestCase):
 
 class TeardownProcessTable(unittest.TestCase):
     def test_non_utf8_argv_cannot_hide_or_crash_a_run_stream_pid(self):
-        marker = f"/tmp/{DEBUG_APPID}/plxnative-events.log"
+        marker = "/tmp/com.beb.plxnative.debug/plxnative-events.log"
         raw = b"431 ssh " + marker.encode("ascii") + b" \xdflegacy\n"
         fake = mock.Mock(return_value=subprocess.CompletedProcess([], 0, stdout=raw))
         with mock.patch.object(run, "RUN_STREAM_MARK", marker):
@@ -1285,7 +1281,7 @@ class StoredSessionGate(unittest.TestCase):
         cases = [{"name": "offline_play", "session": "stored"},
                  {"name": "normal_case"}]
         remaining, skipped = run.partition_stored_sessions(
-            cases, f"needs a signed-in session on {STABLE_APPID}")
+            cases, "needs a signed-in session on com.beb.plxnative")
         self.assertEqual([c["name"] for c in remaining], ["normal_case"])
         self.assertEqual([c["name"] for c in skipped], ["offline_play"])
 
@@ -2514,12 +2510,12 @@ class ResolutionSpike(unittest.TestCase):
 
     def test_apply_triggers_removes_a_stale_trace_before_arming(self):
         saved = run.RUNDIR
-        run.RUNDIR = f"/tmp/{DEBUG_APPID}"
+        run.RUNDIR = "/tmp/com.beb.plxnative.debug"
         try:
             with mock.patch.object(run, "ssh") as ssh:
                 run.apply_triggers("192.0.2.20", [("plxnative-gstlog", "GST_EVENT:6")])
             command = ssh.call_args.args[1]
-            self.assertIn(f"rm -f /tmp/{DEBUG_APPID}/plxnative-gst.log", command)
+            self.assertIn("rm -f /tmp/com.beb.plxnative.debug/plxnative-gst.log", command)
             self.assertIn("plxnative-gstlog", command)
         finally:
             run.RUNDIR = saved

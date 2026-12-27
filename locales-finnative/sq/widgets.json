@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "Nuk ofrohet ndërsa serveri yt e konverton këtë video.",
   "widgets.tracks.enh_reason_not_analyzed": "Ende jo gati për këtë video. Serveri yt duhet të skanojë më parë zërin e saj.",
   "widgets.tracks.enh_reason_not_copyable": "Serveri yt nuk mund ta shtojë këtë në këtë video tani.",
-  "widgets.tracks.enh_reason_refused": "Serveri yt nuk e aktivizoi dot këtë për këtë video."
+  "widgets.tracks.enh_reason_refused": "Serveri yt nuk e aktivizoi dot këtë për këtë video.",
+  "widgets.player.refused_stream_limit": "U arrit kufiri i transmetimeve në serverin tënd Jellyfin.",
+  "widgets.player.refused_subtitles": "Serveri yt Jellyfin nuk mundi t’i ndërronte titrat.",
+  "widgets.player.refused_audio": "Serveri yt Jellyfin nuk mundi ta ndërronte audion.",
+  "widgets.player.refused_quality": "Serveri yt Jellyfin nuk mundi ta ndryshonte cilësinë e videos.",
+  "widgets.player.refused_change": "Serveri yt Jellyfin nuk mundi ta zbatonte këtë ndryshim."
 }

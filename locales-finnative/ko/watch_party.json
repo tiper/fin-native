@@ -1,0 +1,31 @@
+{
+  "watch_party.gone_body": "FinNative가 백그라운드에 있는 동안 {code} 방이 종료되었습니다.",
+  "watch_party.jf.rooms_loading": "그룹을 찾는 중…",
+  "watch_party.jf.rooms_failed": "그룹을 불러오지 못했습니다",
+  "watch_party.jf.rooms_empty": "아직 서버에 그룹이 없습니다",
+  "watch_party.title": "SyncPlay",
+  "watch_party.copy": "다음에 볼 작품을 함께 볼 그룹을 만드세요. 사용자의 Jellyfin 서버에 로그인한 사람은 누구나 참여할 수 있습니다.",
+  "watch_party.fact_relay": "서버",
+  "watch_party.role_guest": "멤버",
+  "watch_party.join_copy": "Jellyfin 서버의 그룹을 선택해 그룹에 있는 사람들과 함께 시청하세요.",
+  "watch_party.refused_not_found": "서버에 해당 그룹이 더 이상 없습니다. 이미 종료되었을 수 있습니다.",
+  "watch_party.refused_unreachable": "서버에 연결할 수 없습니다. 연결을 확인한 후 다시 시도하세요.",
+  "watch_party.room_copy_guest": "그룹의 모든 사람이 볼 작품을 선택하고 재생을 제어할 수 있습니다.",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "그룹",
+  "watch_party.here_nothing_guest": "작품을 재생하면 그룹이 함께 시청합니다.",
+  "watch_party.room_section": "그룹",
+  "watch_party.create": "그룹 만들기",
+  "watch_party.join": "그룹 참여",
+  "watch_party.leave": "그룹 나가기",
+  "watch_party.connecting": "그룹에 연결하는 중…",
+  "watch_party.refused_create": "그룹을 만들지 못했습니다. 다시 시도하세요.",
+  "watch_party.join_title": "그룹 참여",
+  "watch_party.refused_join": "그룹에 참여하지 못했습니다. 다시 시도하세요.",
+  "watch_party.here_watching": "그룹과 함께 여기서 재생 중",
+  "watch_party.leave_sentence": "그룹에서 나갑니다. 다른 사람들은 그룹에 그대로 남습니다.",
+  "watch_party.watch_sentence": "그룹의 재생 위치에서 내 파일을 엽니다.",
+  "watch_party.people": {
+    "other": "그룹에 {count}명"
+  }
+}

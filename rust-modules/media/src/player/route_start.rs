@@ -1302,6 +1302,14 @@ pub fn finish_release_for_test(pa: &mut super::adapter::PlayerAdapter) {
     }
 }
 
+/// Has this Engine's session put a picture up? `frames` is zeroed by an in-place seek (it counts
+/// only post-seek frames, `feed_pump::apply_inplace_seek_post`), so a source that fails between a
+/// seek and its landing reads `frames == 0` although the pipeline was playing; the session's
+/// `seen_frame` survives the seek and is cleared only with the session (`Shared::reset_session`).
+fn engine_pictured(ps: &crate::route::PlaybackSession) -> bool {
+    ps.readout().raw().frames > 0 || super::seen_frame(ps) == Some(true)
+}
+
 /// **A terminal playback error lets go of the pipeline.** The failure read-out stands on the
 /// session, but an Engine left loaded behind it keeps the native pipeline and the video plane,
 /// which the television reads as playback still going: its screensaver never starts.
@@ -1324,12 +1332,12 @@ pub fn release_failed_engine(ps: &mut crate::route::PlaybackSession, pa: &mut su
         engine::clear_failed_engine_release_arm();
         return false;
     }
-    // Not this Engine's end: a preview, one a recovery is still flying for, or one that never put
-    // a picture up (a Load that failed, an open that never produced a frame) and so holds nothing
-    // the television mistakes for playback.
+    // Not this Engine's end: a preview, one a recovery is still flying for, or one that has shown
+    // no picture at all this session (never, not merely since a seek — a Load that failed or an
+    // open that never produced a frame) and so holds nothing the television mistakes for playback.
     if crate::route::is_preview(ps)
         || ps.readout().state() != plx_playback_contract::readout::PlaybackState::Error
-        || ps.readout().raw().frames == 0
+        || !engine_pictured(ps)
         || crate::route::recovery_flight_outstanding()
         || crate::route::engineless_flight_outstanding()
     {

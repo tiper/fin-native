@@ -77,6 +77,7 @@
   "widgets.hint.return": "按 {key} 返回",
   "widgets.hint.scroll": "滚动",
   "widgets.hint.hold_options": "长按 {key} 打开选项",
+  "widgets.hint.controls": "按 {key} 隐藏",
   "widgets.failure.no_pass": "此服务器没有 {subscription}",
   "widgets.tracks.playing": "播放中",
   "widgets.tracks.forced": "强制",
@@ -263,5 +264,11 @@
   "widgets.live.next_at": "下一节目 {time}",
   "widgets.live.entry_none": "没有频道 {number}",
   "widgets.live.entry_more": "另有 {count} 个 · ▲ ▼ 滚动",
-  "widgets.live.playing": "播放中"
+  "widgets.live.playing": "播放中",
+  "widgets.tracks.sub_selected_note": "所选字幕无法显示。",
+  "widgets.player.refused_stream_limit": "你的 Plex 服务器已达到播放流上限。",
+  "widgets.player.refused_subtitles": "你的 Plex 服务器无法切换字幕。",
+  "widgets.player.refused_audio": "你的 Plex 服务器无法切换音频。",
+  "widgets.player.refused_quality": "你的 Plex 服务器无法更改视频画质。",
+  "widgets.player.refused_change": "你的 Plex 服务器无法应用此更改。"
 }

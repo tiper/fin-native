@@ -221,5 +221,5 @@ HIGH-VALUE BONUS for our repo: modules/webos/smp/src/smp_resource_acb.c is the d
   <https://raw.githubusercontent.com/mariotaku/ss4s/main/modules/webos/smp/docs/load.json>
 - `modules/webos/smp/docs/BufferStream.json` — JSON-schema reference for the BUFFERSTREAM arg object (mediaTransportType const BUFFERSTREAM + option/codec/esInfo/contents fields).
   <https://raw.githubusercontent.com/mariotaku/ss4s/main/modules/webos/smp/docs/BufferStream.json>
-- `mocks/include/starfish-media-pipeline/StarfishMediaAPIs.h` — Mock/decl header of LG's C++ StarfishMediaAPIs class (host-build stand-in; mirrors the real class the wrapper calls into). Declares the full method surface incl
-  <https://raw.githubusercontent.com/mariotaku/ss4s/main/mocks/include/starfish-media-pipeline/StarfishMediaAPIs.h>
+- `mocks/include/starfish-media-pipeline/StarfishMediaAPIs.h` — Mock/decl header of LG's C++ StarfishMediaAPIs class (host-build stand-in; mirrors the real class the wrapper calls into). Declares the full method surface incl (pinned: upstream removed `mocks/include/` in `e7330e1` on 2026-08-11 in favour of fetching `webos-userland`)
+  <https://raw.githubusercontent.com/mariotaku/ss4s/38e00fb492259d2f47154d949355340fddfe407a/mocks/include/starfish-media-pipeline/StarfishMediaAPIs.h>

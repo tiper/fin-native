@@ -221,9 +221,11 @@ pub struct TranscodeSpec<'a> {
     /// `subtitles=none` (the client-rendered mode the MDE handshake already uses) instead of
     /// leaving PMS on `auto`. Only ever set with `subtitle_stream_id == 0`.
     pub client_subtitles: bool,
-    /// The subtitle a backend that can may carry inside a remux for the app to draw (0 = none).
-    /// PMS cannot, so its wire never reads this.
-    pub embedded_subtitle_stream_id: i64,
+    /// The selected EMBEDDED subtitle the server should carry as a text track inside this REMUX
+    /// (0 = none), so the app need not read the film a second time for it. Only ever set with
+    /// `client_subtitles`. A server that cannot (or a codec we do not ask for) leaves it out and
+    /// the video stays a copy; the demuxer sees which happened (`plx_play_feed::side_reader`).
+    pub embed_subtitle_id: i64,
     /// Restart at this exact content boundary, or omit `offset` for a fresh start.
     pub offset: TranscodeOffset,
 }
@@ -234,14 +236,6 @@ pub struct TranscodeSpec<'a> {
 pub enum TranscodeSource<'a> {
     Library(&'a str),
     Live(&'a str),
-}
-
-impl TranscodeSpec<'_> {
-    /// The same request, naming the subtitle a backend that can carries inside its remux
-    /// ([`Self::embedded_subtitle_stream_id`]).
-    pub fn carrying_subtitle(self, stream_id: i64) -> Self {
-        Self { embedded_subtitle_stream_id: stream_id, ..self }
-    }
 }
 
 /// A bound a playback must come in under, in the units PMS's own params use: `maxVideoBitrate` is
@@ -385,40 +379,5 @@ impl TimelineState {
     }
 }
 
-/// **An item's scrubbing thumbnails** (`Client::trickplay`): `count` pictures of `width`×`height`,
-/// one every `interval_ms` of the video from its start, laid out row by row on sheets of
-/// `tile_cols`×`tile_rows`. Sheet `n` holds pictures `n * per_sheet()` onward
-/// (`Client::trickplay_sheet` fetches one). A Plex server answers none: PMS keeps its own preview
-/// index (BIF), which this client does not read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Trickplay {
-    pub width: u32,
-    pub height: u32,
-    pub tile_cols: u32,
-    pub tile_rows: u32,
-    pub count: u32,
-    pub interval_ms: i64,
-}
-
-impl Trickplay {
-    /// Pictures on one sheet.
-    pub fn per_sheet(&self) -> u32 {
-        self.tile_cols * self.tile_rows
-    }
-
-    /// The picture shown at `pos_ms` (the last one at or before it), or `None` before the first
-    /// or for an index that describes nothing.
-    pub fn index_at(&self, pos_ms: i64) -> Option<u32> {
-        if self.interval_ms <= 0 || self.count == 0 || self.per_sheet() == 0 || pos_ms < 0 {
-            return None;
-        }
-        Some(((pos_ms / self.interval_ms).min(i64::from(self.count) - 1)) as u32)
-    }
-
-    /// Picture `index` as (sheet, column, row).
-    pub fn place(&self, index: u32) -> (u32, u32, u32) {
-        let per = self.per_sheet().max(1);
-        let at = index % per;
-        (index / per, at % self.tile_cols.max(1), at / self.tile_cols.max(1))
-    }
-}
+mod finnative; // FinNative: scrubbing thumbnails (`Trickplay`)
+pub use finnative::*;

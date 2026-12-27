@@ -52,7 +52,7 @@ pub struct Services {
 /// Where [`crate::devcaps::probe`] obtains this platform's codec capabilities.
 #[derive(Clone, Copy)]
 pub enum CapsSource {
-    /// Read webOS's device codec capability table and gstcool.conf via `tv::device::files()`.
+    /// Read webOS's device codec capability table, `gstcool.conf`, and `gstomx.conf` via `tv::device::files()`.
     WebosTable,
     /// Platform-supplied capabilities (`build` constructs `Caps`, `measured` states whether per-codec ceilings are verified).
     Computed { build: fn() -> crate::devcaps::Caps, measured: bool },

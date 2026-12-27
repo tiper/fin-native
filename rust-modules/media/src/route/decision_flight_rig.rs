@@ -61,6 +61,8 @@ pub struct FlightRig {
     log: RequestLog,
     /// How many of the next live `/decision` calls the server refuses.
     refusals: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// While set, every selection PUT is answered 500 ([`FlightRig::fail_selection_puts`]).
+    puts_fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// While set, the server logs a request but does not answer it ([`FlightRig::hold_answers`]).
     held: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// How many answers (to anything but an encoder stop) the server has written.
@@ -134,6 +136,8 @@ impl FlightRig {
         let shared = log.clone();
         let refusals: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let owed = refusals.clone();
+        let puts_fail: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
+        let fail_put = puts_fail.clone();
         let held: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
         let hold = held.clone();
         let answered: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
@@ -171,7 +175,12 @@ impl FlightRig {
                         if !stop {
                             std::thread::sleep(delay);
                         }
-                        write_json(&mut socket, EMPTY_MC);
+                        if line.starts_with("PUT ") && fail_put.load(Ordering::SeqCst) {
+                            use std::io::Write;
+                            let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        } else {
+                            write_json(&mut socket, EMPTY_MC);
+                        }
                     }
                     if !stop {
                         count_answers.fetch_add(1, Ordering::SeqCst);
@@ -190,7 +199,7 @@ impl FlightRig {
         plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
         plx_plex::plex::serverinfo::store_for_test(sid, Subscription::Yes, "1.43.4");
         install_plan(ps, shape, port, sid);
-        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, held, answered, attempt_begun: false, decision_body, shape, port, sid }
+        FlightRig { _serial: Some(serial), done, server: Some(server), log, refusals, puts_fail, held, answered, attempt_begun: false, decision_body, shape, port, sid }
     }
 
     /// A NEW play request for the rig's item, planned onto the same route again: what reopening the
@@ -289,6 +298,8 @@ impl FlightRig {
         ps.cur_part = part.into();
         ps.cur_transport_kbps = 7_400;
         ps.cur_side_link_kbps = None;
+        // The remux already plays with the track: a pick of ANOTHER one would rebuild it first.
+        set_subtitle(ps, 77);
         commit_subtitle_selection(ps, 2, 77, true);
     }
 
@@ -449,6 +460,11 @@ impl FlightRig {
     /// Refuse the next `n` live `/decision` calls (answered after the delay like any other).
     pub(crate) fn refuse_decisions(&self, n: usize) {
         self.refusals.store(n, Ordering::SeqCst);
+    }
+
+    /// Answer every later selection PUT with a 500, or (`false`) take them again.
+    pub(crate) fn fail_selection_puts(&self, fail: bool) {
+        self.puts_fail.store(fail, Ordering::SeqCst);
     }
 
     /// From now until [`FlightRig::release_answers`] the server LOGS each request (but an encoder

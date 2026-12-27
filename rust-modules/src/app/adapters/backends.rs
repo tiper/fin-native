@@ -208,8 +208,73 @@ impl plx_playback_contract::packet_sink::PacketSink for StaticPacketSink {
     fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
         self.0.display_facts()
     }
+    fn phase(&self) -> plx_playback_contract::packet_sink::SinkPhase {
+        self.0.phase()
+    }
+    fn ctor_ready(&self, mt: &MainThread) -> bool {
+        self.0.ctor_ready(mt)
+    }
+    fn open_worker_finished(&self) -> bool {
+        self.0.open_worker_finished()
+    }
+    fn open_completes_by_event(&self) -> bool {
+        self.0.open_completes_by_event()
+    }
     fn ensure_demux_ready(&self) -> bool {
         self.0.ensure_demux_ready()
+    }
+    fn join_open_worker(&self, may_abandon: bool) -> bool {
+        self.0.join_open_worker(may_abandon)
+    }
+    fn has_abandoned_open(&self) -> bool {
+        self.0.has_abandoned_open()
+    }
+    fn reap_abandoned_open(&self, mt: &MainThread) -> Option<plx_playback_contract::ReleaseStatus> {
+        self.0.reap_abandoned_open(mt)
+    }
+    fn prepare_release(&self, mt: &MainThread, sync_only: bool) {
+        self.0.prepare_release(mt, sync_only);
+    }
+    fn release_pending(&self) -> bool {
+        self.0.release_pending()
+    }
+    fn release_worker_finished(&self) -> bool {
+        self.0.release_worker_finished()
+    }
+    fn join_release_worker(&self) {
+        self.0.join_release_worker();
+    }
+    fn prepare_seek(&self, mt: &MainThread) -> plx_playback_contract::packet_sink::SeekPrepare {
+        self.0.prepare_seek(mt)
+    }
+    fn effective_seek_style(&self) -> plx_playback_contract::packet_sink::SeekStyle {
+        self.0.effective_seek_style()
+    }
+    fn on_begin_playback(&self, mt: &MainThread, paused: bool, seek_preroll: bool) {
+        self.0.on_begin_playback(mt, paused, seek_preroll);
+    }
+    fn mirror_display_playstate(
+        &self,
+        mt: &MainThread,
+        phase: plx_playback_contract::packet_sink::SinkPhase,
+        playing: bool,
+    ) {
+        self.0.mirror_display_playstate(mt, phase, playing);
+    }
+    fn display_plane_ready(&self) -> bool {
+        self.0.display_plane_ready()
+    }
+    fn plane_active(&self) -> bool {
+        self.0.plane_active()
+    }
+    fn open_refusal_is_demux(&self) -> bool {
+        self.0.open_refusal_is_demux()
+    }
+    fn on_new_playback(&self) {
+        self.0.on_new_playback();
+    }
+    fn leak_for_exit(&self) {
+        self.0.leak_for_exit();
     }
 }
 

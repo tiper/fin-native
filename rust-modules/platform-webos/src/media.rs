@@ -706,6 +706,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(),
             duration_ms: Some(60_000),
             video_codec: "h264".to_owned(),
+            video_bit_depth: None,
             dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false,

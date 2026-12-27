@@ -256,39 +256,44 @@ class TizenConfiguration(unittest.TestCase):
 
     def test_a_release_library_carries_no_dev_trigger_seam(self):
         """The webOS rule (`RELEASE=1` builds without `devtriggers`): a library that ships must not arm the dev boot."""
-        self.assertEqual(self.config()["TIZEN_FEATURES"], "tizen,uri,devtriggers")
-        self.assertEqual(self.config("RELEASE=1")["TIZEN_FEATURES"], "tizen,uri")
+        self.assertEqual(self.config()["TIZEN_FEATURES"], "tizen,uri,play-feed,devtriggers")
+        self.assertEqual(self.config("RELEASE=1")["TIZEN_FEATURES"], "tizen,uri,play-feed")
         self.assertEqual(self.config("RELEASE=1")["TIZEN_PROFILE"], "release")
-        self.assertEqual(self.config("RELEASE=")["TIZEN_FEATURES"], "tizen,uri,devtriggers")
+        self.assertEqual(self.config("RELEASE=")["TIZEN_FEATURES"], "tizen,uri,play-feed,devtriggers")
 
     def test_the_shipped_tizen_build_plays_and_a_no_driver_build_stays_possible(self):
-        """The default Tizen library is built WITH its own `uri` feature (and `TIZEN_FEED=0`, so no `play-feed`), never
-        `play-uri`; `TIZEN_URI=0` drops `uri`, and `TIZEN_FEED=1` adds `play-feed` while keeping `play-uri` absent."""
+        """W12b-3 (`O7`): the default Tizen library enables both `uri` and `play-feed` (`TIZEN_FEED=1`), never
+        `play-uri`; `TIZEN_URI=0` drops `uri` and `TIZEN_FEED=0` drops `play-feed` cleanly."""
         for args in ((), ("RELEASE=1",)):
             cfg = self.config(*args)
-            self.assertEqual(cfg["TIZEN_FEED"], "0")
+            self.assertEqual(cfg["TIZEN_FEED"], "1")
             features = cfg["TIZEN_FEATURES"].split(",")
             self.assertIn("uri", features)
-            self.assertFalse({"play-uri", "play-feed"} & set(features), features)
-        self.assertEqual(self.config("TIZEN_URI=0")["TIZEN_FEATURES"], "tizen,devtriggers")
-        self.assertEqual(self.config("TIZEN_URI=0", "RELEASE=1")["TIZEN_FEATURES"], "tizen")
+            self.assertIn("play-feed", features)
+            self.assertNotIn("play-uri", features, features)
+        self.assertEqual(self.config("TIZEN_URI=0")["TIZEN_FEATURES"], "tizen,play-feed,devtriggers")
+        self.assertEqual(self.config("TIZEN_URI=0", "RELEASE=1")["TIZEN_FEATURES"], "tizen,play-feed")
+        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=0")["TIZEN_FEATURES"], "tizen,devtriggers")
+        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=0", "RELEASE=1")["TIZEN_FEATURES"], "tizen")
 
     def test_tizen_feed_gate_enables_play_feed_without_play_uri_and_validates_values(self):
-        cfg = self.config("TIZEN_FEED=1")
-        self.assertEqual(cfg["TIZEN_FEED"], "1")
-        self.assertEqual(cfg["TIZEN_FEATURES"], "tizen,uri,play-feed,devtriggers")
+        cfg = self.config("TIZEN_FEED=0")
+        self.assertEqual(cfg["TIZEN_FEED"], "0")
+        self.assertEqual(cfg["TIZEN_FEATURES"], "tizen,uri,devtriggers")
         self.assertNotIn("play-uri", cfg["TIZEN_FEATURES"].split(","))
+
+        rel_off = self.config("TIZEN_FEED=0", "RELEASE=1")
+        self.assertEqual(rel_off["TIZEN_FEED"], "0")
+        self.assertEqual(rel_off["TIZEN_FEATURES"], "tizen,uri")
+        self.assertEqual(rel_off["TIZEN_PROFILE"], "release")
 
         rel = self.config("TIZEN_FEED=1", "RELEASE=1")
         self.assertEqual(rel["TIZEN_FEED"], "1")
         self.assertEqual(rel["TIZEN_FEATURES"], "tizen,uri,play-feed")
         self.assertEqual(rel["TIZEN_PROFILE"], "release")
 
-        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1")["TIZEN_FEATURES"], "tizen,play-feed,devtriggers")
-        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1", "RELEASE=1")["TIZEN_FEATURES"], "tizen,play-feed")
-
         nightly = self.config("FLAVOR=nightly", "RELEASE=1")
-        self.assertEqual(nightly["TIZEN_FEED"], "1", "W12b-2 O7: nightly enables TIZEN_FEED=1 by default")
+        self.assertEqual(nightly["TIZEN_FEED"], "1")
         self.assertEqual(nightly["TIZEN_FEATURES"], "tizen,uri,play-feed")
         self.assertNotIn("play-uri", nightly["TIZEN_FEATURES"].split(","))
 

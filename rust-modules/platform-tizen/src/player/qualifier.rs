@@ -6,9 +6,9 @@
 //! the driver's own capabilities and display). Four rules, each from the contract's own words:
 //!
 //! - **An original is certified only where Standard would direct-play it** (`OriginalRequest::standard`): the plan's
-//!   own verdicts, never re-derived here. That is what keeps DTS and TrueHD out (the planner's audio table has no
-//!   row for them on this platform) and every container Standard hands to the server to remux. The codec table
-//!   behind those verdicts is `Caps::assumed()` today, not a Tizen measurement (`docs/tizen.md`).
+//!   own verdicts, never re-derived here. That is what keeps DTS and TrueHD out of the URI driver (the planner's audio table has no
+//!   row for them on this platform) and every container Standard hands to the server or Feed to remux/transcode. The codec table
+//!   behind those verdicts is `TIZEN_CAPS` via `CapsSource::Computed { build: identity::tizen_caps, measured: true }` (`platform-tizen/src/lib.rs`).
 //! - **The selected audio stream is certified wherever it sits** (discussion #1460: the first retail set refused every
 //!   multi-audio title while this rule allowed only one stream). The offer's track map names it at its position among
 //!   the Part's audio streams (`audio_ordinal`), and states its identity check: [`NativeTrackCheck::Sole`] (settled by construction, no host call) for a Part
@@ -84,6 +84,18 @@ impl OriginalQualifier for TizenQualifier {
     fn qualify(&self, _: &OffFrame, request: OriginalRequest) -> Verdict {
         if let Some(gap) = request.standard.first_gap() {
             return Verdict::Unknown(gap);
+        }
+        if !plx_media::route::uri_preflight::vp9_bit_depth_allowed(
+            &request.video_codec,
+            request.video_bit_depth,
+            crate::identity::tizen_caps().vp9_bit_depth,
+        ) {
+            return Verdict::Unknown(UriDecline::StandardVideo);
+        }
+        // Lossless PCM-path codecs (FLAC, ALAC, LPCM) are decoded in the app to S16LE on Feed;
+        // never hand them to the URI player directly.
+        if plx_os::devcaps::is_pcm_codec(&request.audio_codec) {
+            return Verdict::Unknown(UriDecline::StandardAudio);
         }
         // `audio_ordinal` is the selected stream's position among the Part's audio streams: the native index the driver
         // asks the host player for (`player::machine::CAPS`). Without it there is nothing to ask.

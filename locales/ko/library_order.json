@@ -1,0 +1,19 @@
+{
+  "library_order.title": "라이브러리 순서",
+  "library_order.value_server": "서버 순서",
+  "library_order.value_first": "{title} 먼저",
+  "library_order.row_detail": "홈과 라이브러리 헤더에 표시할 즐겨찾는 라이브러리의 순서를 정합니다.",
+  "library_order.reset": "순서 초기화",
+  "library_order.state_idle": "확인 버튼을 누르면 {title} 항목을 위아래로 옮길 수 있습니다. 홈과 {kind} 헤더는 즐겨찾는 라이브러리를 이 순서로 표시합니다.",
+  "library_order.state_reset": "즐겨찾는 라이브러리를 서버가 제공하는 순서로 되돌립니다.",
+  "library_order.state_moving": "{title} 이동 중. 위/아래 버튼으로 옮기고, 확인 버튼으로 이 자리에 놓고, 뒤로 버튼으로 제자리에 되돌립니다.",
+  "library_order.state_unnamed": "{title} 항목은 아직 옮길 수 없습니다. 서버 연결이 끝나지 않았습니다.",
+  "library_order.state_dropped": "{title} 항목의 위치는 이제 홈에서 {home}, {kind} 헤더에서 {header}입니다.",
+  "library_order.state_confirm": "확인 버튼을 한 번 더 누르면 즐겨찾는 라이브러리가 서버가 제공하는 순서로 돌아갑니다. 다른 버튼을 누르면 지금 순서를 유지합니다.",
+  "library_order.state_reset_done": "즐겨찾는 라이브러리를 서버가 제공하는 순서로 되돌렸습니다.",
+  "library_order.state_unsaved": "이 순서를 저장하지 못했습니다. Plyn을 다시 시작하기 전까지만 적용됩니다.",
+  "library_order.preview_caption": "{kind} · 라이브러리 헤더",
+  "library_order.preview_more": "자리가 부족한 라이브러리는 … 버튼 안에 들어갑니다.",
+  "library_order.state_idle_livetv": "확인 버튼을 누르면 {title} 항목을 위아래로 옮길 수 있습니다. 홈은 최근 채널을 이 순서로 표시합니다.",
+  "library_order.state_dropped_livetv": "{title} 항목의 위치는 이제 홈에서 {home}입니다."
+}

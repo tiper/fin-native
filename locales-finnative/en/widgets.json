@@ -55,5 +55,25 @@
   "widgets.reason.no_backend": {
     "value": "FinNative can’t play this file on this TV yet",
     "description": "Explanation beneath the playback-failed heading when FinNative has no way to play this file on this TV. Device paths and project identifiers stay unchanged."
+  },
+  "widgets.player.refused_stream_limit": {
+    "value": "Stream limit reached on your Jellyfin server.",
+    "description": "Player HUD kicker notice shown when the Jellyfin server refuses a live track/subtitle/quality change: simultaneous stream limit reached."
+  },
+  "widgets.player.refused_subtitles": {
+    "value": "Your Jellyfin server couldn’t switch subtitles.",
+    "description": "Player HUD kicker notice shown when the Jellyfin server refuses a live subtitle change during playback and the current stream is retained. No jargon: never say burn/remux/transcode."
+  },
+  "widgets.player.refused_audio": {
+    "value": "Your Jellyfin server couldn’t switch audio.",
+    "description": "Player HUD kicker notice shown when the Jellyfin server refuses a live audio track change during playback and the current stream is retained."
+  },
+  "widgets.player.refused_quality": {
+    "value": "Your Jellyfin server couldn’t change video quality.",
+    "description": "Player HUD kicker notice shown when the Jellyfin server refuses a live video quality change during playback and the current stream is retained."
+  },
+  "widgets.player.refused_change": {
+    "value": "Your Jellyfin server couldn’t apply that change.",
+    "description": "Player HUD kicker notice shown when the Jellyfin server refuses a live playback route change during playback and the current stream is retained."
   }
 }

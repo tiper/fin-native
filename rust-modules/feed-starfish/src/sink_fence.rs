@@ -8,12 +8,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::seam::{StarfishSeam, NO_STARFISH};
-use plx_play_feed::shared::FEED_SHARED;
+use plx_play_feed::shared::Shared;
 
 /// The raw seam and the refusing one in front of it.
 pub struct SinkFence {
     raw: fn() -> &'static dyn StarfishSeam,
     fence: &'static dyn StarfishSeam,
+    shared: Option<&'static Shared>,
     fenced: AtomicBool,
 }
 
@@ -23,6 +24,21 @@ impl SinkFence {
         Self {
             raw,
             fence,
+            shared: None,
+            fenced: AtomicBool::new(false),
+        }
+    }
+
+    /// Construct a fence bound to a specific [`Shared`] native-releasing state.
+    pub const fn for_shared(
+        raw: fn() -> &'static dyn StarfishSeam,
+        fence: &'static dyn StarfishSeam,
+        shared: &'static Shared,
+    ) -> Self {
+        Self {
+            raw,
+            fence,
+            shared: Some(shared),
             fenced: AtomicBool::new(false),
         }
     }
@@ -32,6 +48,7 @@ impl SinkFence {
         Self {
             raw,
             fence: &NO_STARFISH,
+            shared: None,
             fenced: AtomicBool::new(false),
         }
     }
@@ -46,10 +63,15 @@ impl SinkFence {
         self.fenced.store(true, Ordering::Release);
     }
 
-    /// The seam a main-thread verb goes through right now: the fence while the native object is
-    /// being released, the raw seam otherwise.
+    /// The refusing seam itself.
+    pub fn fence_seam(&self) -> &'static dyn StarfishSeam {
+        self.fence
+    }
+
+    /// The seam a main-thread verb goes through right now: the fence while the bound native
+    /// object is being released, the raw seam otherwise.
     pub fn current(&self) -> &'static dyn StarfishSeam {
-        if self.fenced.load(Ordering::Acquire) || FEED_SHARED.native_releasing() {
+        if self.fenced.load(Ordering::Acquire) || self.shared.is_some_and(|s| s.native_releasing()) {
             self.fence
         } else {
             (self.raw)()

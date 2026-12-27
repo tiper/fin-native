@@ -212,6 +212,14 @@ pub struct OpenStream {
     /// The item's runtime in ns (0 = none) for a server stream that carries no length of its own.
     pub duration_hint_ns: i64,
     pub original_dv: OriginalDvFacts,
+    /// The film's subtitle track (0-based) the request behind `path` asked the server to carry in this
+    /// very stream, `None` when it asked for none. Not the viewer's selection, which may have moved on
+    /// since ([`SideReaderRequest`] has that one).
+    pub asked_carried_ordinal: Option<i32>,
+    /// On a server that carries the film's own track as it is, in any embedded format and on the film's
+    /// clock (FinNative's Jellyfin): the track the demuxer draws from the stream, -1 for none. `None` on
+    /// Plex, which carries text only, on the remux's clock.
+    pub wanted_carried_ordinal: Option<i32>,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
 }
@@ -855,7 +863,7 @@ pub enum FeedCommand {
     /// stream starts at the offset by construction. `pts_shift` is not here: the feed's video lane
     /// alone writes it, when it rebases onto a landed keyframe.
     /// `anchor`: the server's conversion keeps the file's timestamps, so the feed reads the position
-    /// from the first keyframe's own time (`plx_play_feed::native_executor::anchored_disp_base`).
+    /// from the first keyframe's own time (`plx_play_feed::native_executor::finnative::anchored_disp_base`).
     Rebase { playpos_ns: i64, disp_base: i64, anchor: bool },
     /// The audio stream the demuxer feeds, as the player's session holds it (`idx` is the 0-based
     /// audio stream index, `-1` the file's own default). The demuxer reads the feed's copy as it

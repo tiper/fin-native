@@ -66,10 +66,14 @@ pub fn conversion_keeps_file_time() -> bool {
     false
 }
 
-/// Whether a conversion carries the subtitle the app draws as a stream of its own, so the app reads
-/// it from the stream instead of a second read of the file
-/// ([`backend::Backend::conversion_carries_subtitles`]). Cheap: no request.
+/// Whether an alternative backend's conversion carries the subtitle the app draws as a stream of its
+/// own ([`backend::Backend::conversion_carries_subtitles`]). `false` on Plex, which is only ever asked
+/// for a text track. Cheap: no request.
 pub fn conversion_carries_subtitles() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if CARRIES_SUBTITLES.get() {
+        return true;
+    }
     #[cfg(feature = "alt-backend")]
     if let Some(b) = backend::active() {
         return b.conversion_carries_subtitles();
@@ -170,4 +174,30 @@ pub fn take_remote_keys() -> Vec<String> {
 pub fn allow_remote_control(allowed: bool) {
     crate::alt!(b => b.allow_remote_control(allowed));
     let _ = allowed;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static CARRIES_SUBTITLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`conversion_carries_subtitles`] answers `true` on this thread while it lives, for a test of what
+/// the route does on such a server.
+#[cfg(any(test, feature = "test-support"))]
+pub struct CarriesSubtitles(());
+
+#[cfg(any(test, feature = "test-support"))]
+impl CarriesSubtitles {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        CARRIES_SUBTITLES.set(true);
+        Self(())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for CarriesSubtitles {
+    fn drop(&mut self) {
+        CARRIES_SUBTITLES.set(false);
+    }
 }

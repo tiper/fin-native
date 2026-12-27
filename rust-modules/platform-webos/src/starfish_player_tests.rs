@@ -203,6 +203,7 @@ fn streaming_engine_with_sink(
         segment_landing: None,
         flushed: false,
         presentation_rearm_pending: false,
+        seek_clock_gated: false,
         progressive_hold: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
         hls_debt: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
         hls_video_headroom_granted: false,

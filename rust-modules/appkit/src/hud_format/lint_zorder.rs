@@ -581,7 +581,7 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
         code: "HUD-E1003",
         pointer: "/layout/block/3/cells/0/rect/cells/0/image",
         base: Base::Classic,
-        edits: &[(r#""w": 320, "h": 180"#, r#""w": 1600, "h": 180"#)],
+        edits: &[(r#""w": { "value": 120, "if": { "title.is_episode": 320 } }, "h": 180"#, r#""w": 1600, "h": 180"#)],
         langs: &["en", "ru"],
         skew: 0.0,
         also: &[],
@@ -641,7 +641,7 @@ mod tests {
     #[test]
     fn classic_and_reference_have_no_findings_of_this_module_in_any_shipped_language() {
         let langs = LintLang::shipped();
-        assert_eq!(langs.len(), 15);
+        assert_eq!(langs.len(), 16);
         for base in [Base::Classic, Base::Reference] {
             let found: Vec<_> = lint(base.text(), &ShippedMeasure, &langs)
                 .into_iter()
@@ -938,7 +938,7 @@ mod tests {
         assert!(distinct >= 1, "the spread overlaps");
         assert_eq!(found.len(), distinct, "one E1001 per fault, not per state: {found:#?}");
         // The decor case: classic's Info still over the card's buttons shows in every state that opens Info.
-        let wide = [(r#""w": 320, "h": 180"#, r#""w": 1600, "h": 180"#)];
+        let wide = [(r#""w": { "value": 120, "if": { "title.is_episode": 320 } }, "h": 180"#, r#""w": 1600, "h": 180"#)];
         let (found, distinct) = in_en(&apply(Base::Classic, &wide), "HUD-E1003");
         assert!(distinct >= 1, "the still overlaps the buttons");
         assert_eq!(found.len(), distinct, "one E1003 per fault, not per state: {found:#?}");

@@ -72,8 +72,11 @@ struct FakeScript {
     playing_time_reads: usize,
     bind_display_calls: usize,
     video_codec_data_lens: Vec<u32>,
+    video_fps: Vec<(u32, u32)>,
     audio_codec_data_lens: Vec<u32>,
+    audio_bitrates: Vec<u32>,
     audio_infos: Vec<(c_int, u32, u32)>,
+    set_audio_rc: c_int,
     prepare_async_calls: usize,
     seek_targets: Vec<u64>,
     ops_log: Vec<String>,
@@ -89,6 +92,7 @@ struct FakeEsPlusOps {
     submit_full_hint: AtomicBool,
     ffmpeg_boot_ok: AtomicBool,
     ffmpeg_boot_calls: AtomicUsize,
+    matroska_color_verified: AtomicBool,
     user_ptrs: Mutex<Vec<(usize, usize)>>, // (handle, user_ptr)
     submitted: Mutex<Vec<RecordedPacket>>,
 }
@@ -105,6 +109,7 @@ impl FakeEsPlusOps {
             submit_full_hint: AtomicBool::new(false),
             ffmpeg_boot_ok: AtomicBool::new(true),
             ffmpeg_boot_calls: AtomicUsize::new(0),
+            matroska_color_verified: AtomicBool::new(true),
             user_ptrs: Mutex::new(Vec::new()),
             submitted: Mutex::new(Vec::new()),
         }
@@ -179,6 +184,7 @@ impl EsPlusOps for FakeEsPlusOps {
             api_detail: "the player API bound from fake".to_owned(),
             layout_detail: "es_packet 64 / 64 (fake)".to_owned(),
             first_frame: script.has_first_frame,
+            matroska_color: self.matroska_color_verified.load(Ordering::Acquire),
         })
     }
 
@@ -212,15 +218,18 @@ impl EsPlusOps for FakeEsPlusOps {
     }
 
     fn set_video_stream_info(&self, _h: EsHandle, info: &mut VideoStreamInfo) -> c_int {
-        self.script.lock().unwrap().video_codec_data_lens.push(info.codec_data_length);
+        let mut s = self.script.lock().unwrap();
+        s.video_codec_data_lens.push(info.codec_data_length);
+        s.video_fps.push((info.framerate_num, info.framerate_den));
         0
     }
 
     fn set_audio_stream_info(&self, _h: EsHandle, info: &mut AudioStreamInfo) -> c_int {
         let mut s = self.script.lock().unwrap();
         s.audio_codec_data_lens.push(info.codec_data_length);
+        s.audio_bitrates.push(info.bitrate);
         s.audio_infos.push((info.mime_type, info.channels, info.sample_rate));
-        0
+        s.set_audio_rc
     }
 
     fn prepare_async(&self, _h: EsHandle) -> c_int {
@@ -331,6 +340,10 @@ impl EsPlusOps for FakeEsPlusOps {
 
     fn submit_hint_full(&self) -> bool {
         self.submit_full_hint.load(Ordering::Acquire)
+    }
+
+    fn matroska_color_verified(&self) -> bool {
+        self.matroska_color_verified.load(Ordering::Acquire)
     }
 }
 
@@ -882,6 +895,10 @@ fn submit_full_during_concurrent_seek_drops_stale_packet_without_refeed() {
     probe.native_opened(&sink, SinkEpoch(1));
     assert_eq!(sink.configure(&m, &sample_stream_config(sink.traits())), Verb::Ok);
     probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Video);
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Audio);
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
 
     // Hold worker inside submit_packet on pre-seek packet (pts=11ms), and arm SUBMIT_FULL.
     ops.set_hold_submit(true);
@@ -1814,19 +1831,25 @@ fn open_never_blocks_frame_on_ffmpeg_boot_and_demux_readiness_awaits_result() {
 }
 
 #[test]
-fn unsupported_non_normal_rate_is_refused_and_clock_converts_by_rate() {
-    use plx_playback_contract::packet_sink::OpenFacts;
+fn supported_at_open_rates_succeed_with_speed_audio_ok_and_unsupported_rates_refuse() {
+    use plx_playback_contract::packet_sink::{OpenFacts, RateSupport};
 
     let _serial = plx_base::testlock::serial();
     let m = mt();
+    assert_eq!(
+        super::run::ESPLUS_TRAITS.rate,
+        RateSupport::AtOpen { min_permille: 500, max_permille: 2000 }
+    );
+
+    // 1) Out-of-range rates are refused cleanly without touching worker/FFmpeg.
     let ops = Arc::new(FakeEsPlusOps::new());
     let sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
-
-    // 1) ESPLUS_TRAITS.rate is RateSupport::None -> non-1x opens are refused cleanly without touching worker/FFmpeg.
-    let mut bad_rate = sample_session_open();
-    bad_rate.rate_permille = 1500;
-    assert_eq!(sink.open(&m, &bad_rate, SinkEpoch(1)), OpenAnswer::Refused);
-    assert_eq!(sink.phase(), SinkPhase::Idle);
+    for bad in [250, 3000] {
+        let mut bad_rate = sample_session_open();
+        bad_rate.rate_permille = bad;
+        assert_eq!(sink.open(&m, &bad_rate, SinkEpoch(1)), OpenAnswer::Refused);
+        assert_eq!(sink.phase(), SinkPhase::Idle);
+    }
     assert_eq!(ops.ffmpeg_boot_calls.load(Ordering::Acquire), 0);
     assert_eq!(ops.load_calls.load(Ordering::Acquire), 0);
 
@@ -1849,9 +1872,401 @@ fn unsupported_non_normal_rate_is_refused_and_clock_converts_by_rate() {
     assert!(sink.wait_idle(Duration::from_secs(2)));
     assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
 
-    // 3) ES+ media ms -> content ns scales linearly with rate_permille (e.g. 60s media at 1.5x == 90s content).
+    // 3) Supported non-1x rate (1500 permille) scales video fps and emits SpeedAudioOk(true) on PrepareDone(true).
+    let (sink_fast, ops_fast, probe_fast) = new_fake_sink();
+    let mut fast_open = sample_session_open();
+    fast_open.rate_permille = 1500;
+    assert_eq!(sink_fast.open(&m, &fast_open, SinkEpoch(3)), OpenAnswer::Started);
+    assert!(sink_fast.wait_idle(Duration::from_secs(2)));
+    events.clear();
+    sink_fast.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SinkEvent::Opened(Ok(OpenFacts { applied_rate_permille: 1500, .. }))
+        )),
+        "expected applied_rate_permille=1500 in Opened(Ok): {events:?}"
+    );
+
+    let mut cfg = sample_stream_config(sink_fast.traits());
+    cfg.video.as_mut().unwrap().fps_num = 24_000;
+    cfg.video.as_mut().unwrap().fps_den = 1_001;
+    cfg.audio.as_mut().unwrap().kind = RouteAudioKind::Pcm(Ok(PcmFormat {
+        sample_rate: 48_000,
+        bits: 16,
+        channels: 2,
+        source_rate: 48_000,
+    }));
+    assert_eq!(sink_fast.configure(&m, &cfg), Verb::Ok);
+    assert!(sink_fast.wait_idle(Duration::from_secs(2)));
+    assert_eq!(ops_fast.script.lock().unwrap().video_fps, vec![(36_000, 1_001)]);
+    probe_fast.native_prepared(&sink_fast, SinkEpoch(3));
+    events.clear();
+    sink_fast.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::SpeedAudioOk(true))),
+        "expected SpeedAudioOk(true) on prepared 1.5x session: {events:?}"
+    );
+    assert_eq!(sink_fast.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink_fast.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_fast.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // 4) Non-1x audio codec rejection (set_audio_stream_info, PrepareDone(false), or -26476498)
+    //    emits SpeedAudioOk(false) WITHOUT Error or Prepared(false) so load_failed never shadows 1x fallback;
+    //    1x -26476498 before first picture emits AudioRefused + Error.
+    let (sink_rej, ops_rej, _probe_rej) = new_fake_sink();
+    assert_eq!(sink_rej.open(&m, &fast_open, SinkEpoch(4)), OpenAnswer::Started);
+    assert!(sink_rej.wait_idle(Duration::from_secs(2)));
+    ops_rej.script.lock().unwrap().set_audio_rc = -26476498;
+    assert_eq!(sink_rej.configure(&m, &cfg), Verb::Ok);
+    assert!(sink_rej.wait_idle(Duration::from_secs(2)));
+    events.clear();
+    sink_rej.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::SpeedAudioOk(false))),
+        "expected SpeedAudioOk(false) on 1.5x audio setup refusal: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, SinkEvent::Error { .. } | SinkEvent::Prepared { ok: false })),
+        "1.5x set_audio_stream_info refusal must not emit Error or Prepared(false): {events:?}"
+    );
+    assert_eq!(sink_rej.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink_rej.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_rej.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // PrepareDone(false) during 1.5x Priming emits SpeedAudioOk(false) without Prepared(false).
+    let (sink_prep, _ops_prep, probe_prep) = new_fake_sink();
+    assert_eq!(sink_prep.open(&m, &fast_open, SinkEpoch(5)), OpenAnswer::Started);
+    assert!(sink_prep.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_prep.configure(&m, &cfg), Verb::Ok);
+    assert!(sink_prep.wait_idle(Duration::from_secs(2)));
+    let user_prep = probe_prep.wait_user_ptr(&sink_prep);
+    // SAFETY: `user_prep` is valid until destroy == 0.
+    unsafe { espp::on_prepare_done(false, user_prep as *mut c_void) };
+    assert!(sink_prep.wait_idle(Duration::from_secs(2)));
+    events.clear();
+    sink_prep.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::SpeedAudioOk(false))),
+        "expected SpeedAudioOk(false) on 1.5x PrepareDone(false): {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, SinkEvent::Prepared { ok: false } | SinkEvent::Error { .. })),
+        "1.5x PrepareDone(false) must not emit Prepared(false) or Error: {events:?}"
+    );
+    assert_eq!(sink_prep.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink_prep.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_prep.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // Async Error(-26476498) during 1.5x Priming emits SpeedAudioOk(false) without Error.
+    let (sink_async, _ops_async, probe_async) = new_fake_sink();
+    assert_eq!(sink_async.open(&m, &fast_open, SinkEpoch(6)), OpenAnswer::Started);
+    assert!(sink_async.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_async.configure(&m, &cfg), Verb::Ok);
+    assert!(sink_async.wait_idle(Duration::from_secs(2)));
+    let user_async = probe_async.wait_user_ptr(&sink_async);
+    // SAFETY: `user_async` is valid until destroy == 0.
+    unsafe { espp::on_error(-26476498, user_async as *mut c_void) };
+    assert!(sink_async.wait_idle(Duration::from_secs(2)));
+    events.clear();
+    sink_async.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::SpeedAudioOk(false))),
+        "expected SpeedAudioOk(false) on 1.5x -26476498: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, SinkEvent::Error { .. })),
+        "1.5x -26476498 must not emit Error alongside SpeedAudioOk(false): {events:?}"
+    );
+    assert_eq!(sink_async.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink_async.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_async.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    let (sink_1x, ops_1x, _probe_1x) = new_fake_sink();
+    assert_eq!(sink_1x.open(&m, &sample_session_open(), SinkEpoch(7)), OpenAnswer::Started);
+    assert!(sink_1x.wait_idle(Duration::from_secs(2)));
+    ops_1x.script.lock().unwrap().set_audio_rc = -26476498;
+    assert_eq!(sink_1x.configure(&m, &cfg), Verb::Ok);
+    assert!(sink_1x.wait_idle(Duration::from_secs(2)));
+    events.clear();
+    sink_1x.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::AudioRefused)),
+        "expected AudioRefused on 1x audio setup refusal: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::Error { .. })),
+        "1x audio setup refusal must still emit Error: {events:?}"
+    );
+    assert_eq!(sink_1x.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink_1x.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink_1x.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // 5) ES+ media ms -> content ns scales linearly with rate_permille (e.g. 60s media at 1.5x == 90s content).
     assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 1000), 60_000_000_000);
     assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 1500), 90_000_000_000);
     assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 500), 30_000_000_000);
     assert_eq!(super::run::esplus_media_ms_to_content_ns(45_000, 2000), 90_000_000_000);
+}
+
+#[test]
+fn pcm_s16le_clears_codec_data_computes_bitrate_and_submits_pcm_au() {
+    let m = mt();
+    let (sink, ops, probe) = new_fake_sink();
+    assert!(sink.traits().pcm_s16le_only);
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    probe.native_opened(&sink, SinkEpoch(1));
+
+    let mut cfg = sample_stream_config(sink.traits());
+    let audio = cfg.audio.as_mut().unwrap();
+    audio.kind = RouteAudioKind::Pcm(Ok(PcmFormat {
+        sample_rate: 48_000,
+        bits: 16,
+        channels: 2,
+        source_rate: 96_000,
+    }));
+    audio.bitrate = 0;
+    audio.codec_data = Some(vec![0xde, 0xad, 0xbe, 0xef]);
+
+    assert_eq!(sink.configure(&m, &cfg), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    {
+        let s = ops.script.lock().unwrap();
+        assert_eq!(s.audio_infos, vec![(espp::AUDIO_MIME_PCM_S16LE, 2, 48_000)]);
+        assert_eq!(s.audio_codec_data_lens, vec![0], "PCM S16LE must never forward compressed extradata");
+        assert_eq!(s.audio_bitrates, vec![48_000 * 2 * 16], "zero bitrate normalized to PCM bit rate");
+    }
+
+    probe.native_prepared(&sink, SinkEpoch(1));
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Video);
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Audio);
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    static PCM_BYTES: [u8; 64] = [0x12; 64];
+    let audio_au = AccessUnit {
+        stream: StreamKind::Audio,
+        data: &PCM_BYTES,
+        pts: Timestamp(40_000_000),
+        duration: Some(Duration::from_millis(10)),
+        key: KeyKind::Key,
+        side: AuSide::None,
+    };
+    assert_eq!(sink.submit(&m, &audio_au), Submit::Accepted);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    let submitted = ops.submitted.lock().unwrap();
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0].stream_type, espp::STREAM_AUDIO);
+    assert_eq!(submitted[0].pts_ms, 40);
+
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+}
+
+#[test]
+fn picture_subtitles_route_to_feed_over_transparent_hole_display() {
+    use plx_media::player::SubRect;
+    use plx_playback_contract::packet_sink::DisplayKind;
+
+    let m = mt();
+    let (sink, _ops, probe) = new_fake_sink();
+    assert_eq!(
+        sink.traits().display,
+        DisplayKind::HardwarePlane { hole: true, straight_alpha: true },
+        "Tizen ES+ composites picture subtitles over a straight-alpha (0,0,0,0) GL video hole"
+    );
+    let facts = sink.display_facts();
+    assert!(!facts.lacks_video_path);
+    assert_eq!(facts.mode_tag, "esplus-overlay");
+
+    let mut palette = Box::new([[0u8; 4]; 256]);
+    palette[1] = [200, 100, 50, 128]; // straight-alpha translucent glyph texel
+    let rect = SubRect { x: 10, y: 20, w: 2, h: 1, index: vec![0, 1], palette };
+    assert_eq!(
+        rect.to_rgba(),
+        vec![0, 0, 0, 0, 200, 100, 50, 128],
+        "straight-alpha RGBA overlay matches EsPlusSink DisplayKind::HardwarePlane {{ straight_alpha: true }}"
+    );
+
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    probe.native_opened(&sink, SinkEpoch(1));
+    assert_eq!(sink.configure(&m, &sample_stream_config(sink.traits())), Verb::Ok);
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.phase(), SinkPhase::Presenting);
+
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+}
+
+#[test]
+fn load_api_failure_unblocks_ensure_demux_ready_with_false() {
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    ops.script.lock().unwrap().load_error = Some(ApiLoadError::Api("missing libesplusplayer.so".into()));
+    let sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let demux_sink = Arc::clone(&sink);
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(demux_sink.ensure_demux_ready());
+    });
+
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        false,
+        "ops.load_api() failure must unblock ensure_demux_ready() returning false"
+    );
+    waiter.join().unwrap();
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.feed_unavailable(), Some(FeedUnavailableReason::DlopenFailed));
+    assert_eq!(ops.create_calls.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn machine_rejects_start_and_seek_in_priming_and_honors_start_paused() {
+    use super::machine::{EsPlusEffect, EsPlusEvent};
+
+    let m = mt();
+    let (sink, _ops, probe) = new_fake_sink();
+    assert!(sink.open_completes_by_event());
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    probe.native_opened(&sink, SinkEpoch(1));
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.configure(&m, &sample_stream_config(sink.traits())), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+
+    // Priming refuses start() and resume(), accepts pause(), and returns NeedsReopen for seek().
+    assert_eq!(sink.start(&m), Verb::Refused(-38));
+    assert_eq!(sink.resume(&m), Verb::Refused(-38));
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::NeedsReopen);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+    assert_eq!(sink.pause(&m), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+
+    // Prepared still refuses resume() and returns NeedsReopen for seek(), while start() succeeds.
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.phase(), SinkPhase::Prepared);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.resume(&m), Verb::Refused(-38));
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::NeedsReopen);
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Presenting);
+    assert_eq!(
+        sink.effective_seek_style(),
+        plx_playback_contract::packet_sink::SeekStyle::FlushAndRefeed
+    );
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // Verify pure machine effects directly: StartRequested rejected in Priming;
+    // PauseRequested in Priming/Prepared triggers RunWorkerStart + RunWorkerPause at Start.
+    let mut machine = EsPlusMachine::new();
+    let mut fx = Vec::new();
+    let ep = SinkEpoch(9);
+    machine.step_into(
+        EsPlusEvent::OpenRequested { epoch: ep, has_video: true, has_audio: true, rate_permille: 1000 },
+        &mut fx,
+    );
+    machine.step_into(
+        EsPlusEvent::OpenCompleted { epoch: ep, bound: true, rc: 0, leaked: false },
+        &mut fx,
+    );
+    machine.step_into(
+        EsPlusEvent::ConfigureApplied { epoch: ep, has_video: true, has_audio: true, has_hdr_color: false },
+        &mut fx,
+    );
+    fx.clear();
+    machine.step_into(EsPlusEvent::StartRequested { epoch: ep }, &mut fx);
+    assert!(fx.is_empty(), "StartRequested in Priming must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Priming);
+    machine.step_into(EsPlusEvent::SeekRequested { epoch: ep, target_ms: 5_000 }, &mut fx);
+    assert!(fx.is_empty(), "SeekRequested in Priming must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Priming);
+
+    machine.step_into(EsPlusEvent::PauseRequested { epoch: ep }, &mut fx);
+    assert!(fx.is_empty(), "PauseRequested in Priming records start_paused without RunWorkerPause");
+    machine.step_into(
+        EsPlusEvent::NativeCallback { epoch: ep, cb: espp::EsCallback::PrepareDone(true) },
+        &mut fx,
+    );
+    assert_eq!(machine.phase(), SinkPhase::Prepared);
+    fx.clear();
+    machine.step_into(EsPlusEvent::SeekRequested { epoch: ep, target_ms: 5_000 }, &mut fx);
+    assert!(fx.is_empty(), "SeekRequested in Prepared must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Prepared);
+
+    machine.step_into(EsPlusEvent::StartRequested { epoch: ep }, &mut fx);
+    assert_eq!(machine.phase(), SinkPhase::Presenting);
+    assert_eq!(
+        fx,
+        vec![
+            EsPlusEffect::RunWorkerStart { epoch: ep },
+            EsPlusEffect::RunWorkerPause { epoch: ep },
+        ]
+    );
+}
+
+#[test]
+fn unverified_matroska_color_omits_color_metadata_and_logs_once() {
+    assert_eq!(std::mem::size_of::<espp::MatroskaColor>(), 136);
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    ops.matroska_color_verified.store(false, Ordering::Release);
+    let sink = EsPlusSink::with_ops(Arc::clone(&ops) as Arc<dyn EsPlusOps>);
+    let probe = EsPlusProbe { ops: Arc::clone(&ops) };
+
+    let session = sample_session_open();
+    assert_eq!(sink.open(&m, &session, SinkEpoch(1)), OpenAnswer::Started);
+    probe.native_opened(&sink, SinkEpoch(1));
+
+    let mut cfg = sample_stream_config(sink.traits());
+    cfg.video.as_mut().unwrap().bit_depth = 10;
+    cfg.video.as_mut().unwrap().color = Some(ContainerHdr {
+        trc: 16,
+        pri: 9,
+        mc: 9,
+        mastering: None,
+        cll: Some((1000, 400)),
+    });
+    assert_eq!(sink.configure(&m, &cfg), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Video);
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Audio);
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.start(&m), Verb::Ok);
+
+    let vau = sample_video_au(Timestamp(10_000_000), BitstreamFormat::AnnexB { in_band_params: true });
+    assert_eq!(sink.submit(&m, &vau), Submit::Accepted);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    // Seek re-arms HDR color on the sink machine, which must still be omitted and not re-emitted.
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::Accepted);
+    probe.complete_seek(&sink, SinkEpoch(1), Timestamp(5_000_000_000));
+    assert_eq!(sink.submit(&m, &vau), Submit::Accepted);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    let mut events = Vec::new();
+    sink.drain_events(&m, &mut events);
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    let pkts = ops.submitted_packets();
+    assert_eq!(pkts.len(), 2);
+    assert!(pkts.iter().all(|p| !p.has_color), "unverified MatroskaColor must be omitted: {pkts:?}");
+    let diag_count = events
+        .iter()
+        .filter(|ev| matches!(ev, SinkEvent::Diagnostic("matroska_color", _)))
+        .count();
+    assert_eq!(diag_count, 1, "expected exactly one matroska_color diagnostic event, got: {events:?}");
 }

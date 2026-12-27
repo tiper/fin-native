@@ -171,7 +171,7 @@
     "description": "Settings, consent or sign-in UI: settings.plaintext.server"
   },
   "settings.legal.privacy.plaintext_body": {
-    "description": "In-app privacy disclosure, aligned with PRIVACY.md.",
+    "description": "In-app privacy disclosure, aligned with docs/privacy-finnative.md.",
     "value": "For a server you were asked about, FinNative also keeps whether you allowed an unencrypted connection on your home network, for the Jellyfin account that answered. Only the answer is stored. The permission itself is never stored and ends when a fresh check no longer reaches the same server address, at sign-in or sign-out, at a profile switch unless the new profile reaches that server at the same address, or when the app returns from the background."
   },
   "settings.legal.privacy.fin.responsible": {

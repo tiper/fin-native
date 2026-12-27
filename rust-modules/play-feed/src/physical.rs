@@ -117,6 +117,7 @@ mod tests {
     /// id, which only the player's own suites hold; the URI half is the contract's seat.)
     #[test]
     fn a_fresh_set_holds_the_feed_alone() {
+        let _serial = plx_base::testlock::serial();
         let mut set = FeedSet::new(crate::control::tests::backend());
         assert_eq!(BackendSet::from_capabilities(&set), BackendSet::FEED);
         assert!(set.feed().is_some());
@@ -127,6 +128,7 @@ mod tests {
     /// The feed the set lends the pump is the set's own backend: one native session slot, not two.
     #[test]
     fn the_lent_feed_is_the_concrete_backend() {
+        let _serial = plx_base::testlock::serial();
         let mut set = FeedSet::new(crate::control::tests::backend());
         let concrete = &set.feed as *const FeedBackend as *const ();
         let lent = set.feed().expect("the set installs the feed") as *mut dyn FeedControl

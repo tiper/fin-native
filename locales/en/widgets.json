@@ -353,6 +353,13 @@
       "key": "str"
     }
   },
+  "widgets.hint.controls": {
+    "value": "Press {key} to dismiss",
+    "description": "Complete sentence in the player HUD's bottom-right corner while Skip Intro, Skip Credits, or Up Next replaces the transport discs, teaching that pressing BACK dismisses the offer and restores the transport discs. {key} is the BACK button rendered as a keycap; keep exactly one occurrence.",
+    "args": {
+      "key": "str"
+    }
+  },
   "widgets.failure.no_pass": {
     "value": "This server has no {subscription}",
     "description": "Player error caption or supporting subscription fact.",
@@ -1221,5 +1228,29 @@
   "widgets.live.playing": {
     "value": "Playing",
     "description": "Number entry on Live TV: the small tag on the channel that is already on screen, so OK on it is never a silent no-op. One short word (MICRO, in a chip)."
+  },
+  "widgets.tracks.sub_selected_note": {
+    "value": "The subtitles you chose can’t be shown with this video.",
+    "description": "Subtitles tab of the player's track selector and HUD kicker notice. Shown when the viewer explicitly chose a subtitle before pressing Play on Detail, but a copy remux cannot draw or carry it so Off is on screen. No jargon: never say burn/remux/transcode."
+  },
+  "widgets.player.refused_stream_limit": {
+    "value": "Stream limit reached on your Plex server.",
+    "description": "Player HUD kicker notice shown when PMS refuses a live track/subtitle/quality change with generalDecisionCode 2007 (simultaneous stream limit reached)."
+  },
+  "widgets.player.refused_subtitles": {
+    "value": "Your Plex server couldn’t switch subtitles.",
+    "description": "Player HUD kicker notice shown when PMS refuses a live subtitle change during playback and the current stream is retained. No jargon: never say burn/remux/transcode."
+  },
+  "widgets.player.refused_audio": {
+    "value": "Your Plex server couldn’t switch audio.",
+    "description": "Player HUD kicker notice shown when PMS refuses a live audio track change during playback and the current stream is retained."
+  },
+  "widgets.player.refused_quality": {
+    "value": "Your Plex server couldn’t change video quality.",
+    "description": "Player HUD kicker notice shown when PMS refuses a live video quality change during playback and the current stream is retained."
+  },
+  "widgets.player.refused_change": {
+    "value": "Your Plex server couldn’t apply that change.",
+    "description": "Player HUD kicker notice shown when PMS refuses a live playback route change during playback and the current stream is retained."
   }
 }

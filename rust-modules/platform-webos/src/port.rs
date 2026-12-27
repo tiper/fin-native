@@ -283,10 +283,8 @@ impl FrameProbe for WebosProbe {
 }
 
 /// The webOS platform: what `plex_main` hands `host::run`, which installs its services for the lower
-/// layers and keeps it for the loop. Its media boot is the television's: the plane owner's boot, and the
-/// Feed plus the product URI driver. The bodies are the application's `adapters::backends`, handed over as
-/// the ready value `host::WEBOS_MEDIA`, until the webOS platform owns that file (W11a): the dev surface and
-/// the tests name the URI product there, and nothing outside this crate may name `port`.
+/// layers and keeps it for the loop. Its media boot is the television's (`crate::media`): the plane
+/// owner's boot, `StarfishPacketSink` (`plx_feed_starfish`), and the product URI driver (`plx_play_uri`).
 pub const MEDIA: MediaBoot = MediaBoot {
     early_init: crate::media::acb_init,
     compose: crate::media::compose_native,

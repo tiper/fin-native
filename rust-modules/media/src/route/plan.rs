@@ -447,18 +447,24 @@ pub(super) fn transcode_spec<'a>(
     offset: plx_plex::plex::TranscodeOffset,
     aud: i64,
     sub: i64,
+    // `sub` is a track INSIDE the film's file, not a sidecar the app fetches itself, and the server is
+    // known to hold it as the Part's selection (`ServerSelection::holds_subtitle`).
+    embedded: bool,
     contract: plx_plex::plex::EncodeContract,
 ) -> plx_plex::plex::TranscodeSpec<'a> {
-    // **The one wire rule for a remux's subtitle.** PMS cannot carry a subtitle in a remux (M4/M7):
-    // any `subtitleStreamID=<id>&subtitles=burn` turns the copy into a re-encode. A remux contract
-    // therefore never names one — whatever subtitle is on screen over it, the app draws it — and
+    // **The one wire rule for a remux's subtitle.** A remux never BURNS one (M4/M7): any
+    // `subtitleStreamID=<id>&subtitles=burn` turns the copy into a re-encode. A remux contract
+    // therefore never names one to burn — whatever subtitle is on screen over it, the app draws it — and
     // says so (`client_subtitles`) so the server does not fall back to burning the part's own
     // selection. Every burn is a `remux: false` contract and keeps its id. (A cold start that
     // CARRIES a burn into a remux-shaped plan asks for it explicitly: [`transcode_spec_carrying_burn`].)
-    let embedded = if contract.remux { sub } else { 0 };
+    // An EMBEDDED track is asked for inside the remux itself (`embed_subtitle_id`, M11).
+    let embed_subtitle_id = if contract.remux && embedded { sub } else { 0 };
     let (sub, client_subtitles) = if contract.remux { (0, sub != 0) } else { (sub, false) };
-    transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
-        .carrying_subtitle(embedded)
+    plx_plex::plex::TranscodeSpec {
+        embed_subtitle_id,
+        ..transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
+    }
 }
 
 /// [`transcode_spec`] without the remux rule: the subtitle id is sent as given. The cold start's
@@ -486,7 +492,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
         audio_stream_id: aud,
         subtitle_stream_id: sub,
         client_subtitles,
-        embedded_subtitle_stream_id: 0,
+        embed_subtitle_id: 0,
         offset,
     }
 }
@@ -1906,6 +1912,9 @@ pub struct Plan {
     pub sub_sid: i64,
     /// client-renderer ordinal for that subtitle (`metadata::sub_render_ordinal`). None = subs off.
     pub sub_render_ordinal: Option<i32>,
+    /// The film's subtitle track `url` was asked to carry
+    /// ([`PlaybackSession::asked_carried_ordinal`](super::PlaybackSession)).
+    pub(super) asked_carried_ordinal: Option<i32>,
     /// The subtitle-language preference this play resolved under — the SHOW's own pref if it set
     /// one, else the ACCOUNT's — as a BCP-47 code, for the Subtitles menu's "yours" grouping
     /// (`metadata::sub_layout::sub_sections`). `ui/` sees only this code, never a Plex account type.
@@ -1940,6 +1949,11 @@ pub struct Plan {
     /// Q-TOP (b) burns only on a route that already re-encodes video, so no burn rides it. The menu
     /// will say why once C4 reads this; the log says `not shown (copy remux)`.
     pub memory_note: bool,
+    /// A subtitle explicitly picked before playback (Detail: `SubPick::Track`) could not be shown
+    /// on this copy remux: the Subtitles menu and player HUD explain why Off is on screen.
+    /// Distinct from [`Self::memory_note`] so track-memory write-back and Forced-only rules remain
+    /// unchanged.
+    pub preselected_sub_note: bool,
     /// **The sidecar this resolve chose to draw** (C5): the stream id of THIS file's external
     /// subtitle that the profile's remembered external subtitle, a remembered Forced only or the
     /// automatic forced rule meant ([`memory_subtitle`]), or the one a retry of Forced only showed. `None`
@@ -2334,8 +2348,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // this offer is made before it.
                 let dovi = plan.playing.as_ref().map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
                 let dv_decision = frozen_dv_decision(env.dolby_vision_mode, env.dv_capability, dovi, vcodec);
+                let video_bit_depth = plan.playing.as_ref().and_then(|p| p.video_bit_depth).filter(|&bd| bd > 0);
                 let source_decodable = video_direct_plays(vcodec, width, height,
-                    dv_decision.presentation, &env.caps);
+                    dv_decision.presentation, &env.caps)
+                    && super::uri_preflight::vp9_bit_depth_allowed(vcodec, video_bit_depth, env.caps.vp9_bit_depth);
                 // The track the URI source would play is the intended one, with no sibling stand-in, and
                 // only the set's own decoder reaches it ([`uri_original_audio_plays`]).
                 let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
@@ -2366,6 +2382,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     source_url: client.direct_play_url(part, &session).to_url(),
                     duration_ms: plan.playing.as_ref().and_then(|p| p.duration_ms),
                     video_codec: vcodec.to_owned(),
+                    video_bit_depth,
                     dolby_vision: dovi,
                     dolby_vision_mode: env.dolby_vision_mode,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()
@@ -3006,6 +3023,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                 source_transport_kbps,
                                 side_link_kbps,
                             ))
+                        || carries_drawn(video_dp, copy_blocked, part, playback_quality)
                 });
             // Issue #266: the audio enhancement decorates the Original route only (I5), so it is judged
             // against the candidate captured above — its DV facts (I7), its carried track, and the family
@@ -3118,6 +3136,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                 // when it moves) and is told apart from a burn by the wire's `subtitles=none`.
                                 let drawn = env.sub_sid == 0 && probe_drawn_sub_sid != 0;
                                 let probe_sub = if drawn { probe_drawn_sub_sid } else { env.sub_sid };
+                                let drawn = drawn || carried_draw && plx_plex::plex::conversion_carries_subtitles();
                                 sent.note(if preserve_external {
                                     super::decision::put_audio_selection(off, env.sid, plan.part_id, probe_audio)
                                 } else {
@@ -3364,6 +3383,20 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if memory_unshown.is_some() {
                 plan.memory_note = true;
             }
+            // A subtitle explicitly selected before playback (Detail: `SubPick::Track`) that a copy
+            // remux cannot draw or carry: distinct from `memory_note` so track-memory write-back and
+            // Forced-only behavior remain untouched while the viewer still gets an explanation.
+            let preselected_unshown = plan
+                .playing
+                .as_ref()
+                .and_then(|p| match p.sub_choice {
+                    plx_data::metadata::SubPick::Track(id) if id > 0 => Some(id),
+                    _ => None,
+                })
+                .filter(|id| env.sub_sid == 0 && !directplay && remux && !rk.is_empty() && plan.sub_sid != *id);
+            if preselected_unshown.is_some() {
+                plan.preselected_sub_note = true;
+            }
             log_memory(memory_unshown.is_some());
             if env.preview {
                 if let Some(reason) = crate::player::preview::refusal(directplay, direct_play_offered, !part.is_empty(), adaptive) {
@@ -3506,6 +3539,17 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // Stay-remux Original does not stop: the play-path decision owns that session.
                 let _ = client.transcode_stop_physical(&session);
             }
+            // The app draws an EMBEDDED track over this remux (`sub_render_ordinal` names it): the
+            // server carries it inside the stream when it can. Not asked for when the PUT above failed:
+            // PMS would carry the selection it still holds, and the side reader reads the right one.
+            let embed_sub_sid = if client_draws
+                && plan.sub_render_ordinal.is_some()
+                && sent.holds_subtitle(plan.part_id, burn_sub_sid)
+            {
+                burn_sub_sid
+            } else {
+                0
+            };
             let mut sp = transcode_spec_carrying_burn(
                 &env.caps,
                 rk,
@@ -3518,6 +3562,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 suppress_server_subtitles,
                 plan.contract,
             );
+            sp.embed_subtitle_id = embed_sub_sid;
             // The enhanced decision rides the MDE's own `session`, as every remux here always has: M5
             // measured that a Part GET on a session that has seen MDE and then an enhanced remux decision
             // still answers 206 from a host, so re-registering the same id is not a hazard to either
@@ -3556,6 +3601,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     suppress_server_subtitles,
                     plan.contract,
                 );
+                sp.embed_subtitle_id = embed_sub_sid;
                 decision = client.transcode_decision(off, &sp);
             } else if probe_refused_enhancement && pre_audio.any() {
                 // The remote remux probe already asked and was refused; the play was built without it.
@@ -3654,6 +3700,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // declaration the direct play would have made rides it ([`copied_video_dv`] is the rule).
             (plan.dovi, plan.dv_decision) = copied_video_dv(decision.as_ref(), &plan.contract, dovi, dv_decision);
             plan.url = client.transcode_start_url(&sp).to_url();
+            plan.asked_carried_ordinal = plan.sub_render_ordinal.filter(|_| sp.embed_subtitle_id > 0);
             plan.tsession = session.clone();
             if !forced && !env.preview {
                 if let (Some(port), Some(selection), Some(recipe), Some((video_codec, audio_output, output_dovi))) = (
@@ -4631,6 +4678,7 @@ fn side_reader_draws(
     embedded_sub
         && side_reader_shape(video_dp, copy_blocked, part, quality, dv_declared, local_link)
         && super::decision::side_reader_inputs_admit(local_link, part, part_kbps, link_kbps)
+        || embedded_sub && carries_drawn(video_dp, copy_blocked, part, quality)
 }
 
 /// **Is the cold-start stand-in pick (`StandIn::Any`) tried when the intended track has no

@@ -193,9 +193,9 @@ pub const PICTURE_TOP: f32 = 440.0;
 /// v2, `Sv2-6-Spec`: "48 bold on every Settings page"; the onboarding pages, sign-in, the documents
 /// and Filmography are the same family and take the same title): `--size-display` (48), bold,
 /// tracked `-.02em`, set as the board's CSS box (half-leading plus ascent under its top), standing
-/// on the column's guide with the crumb hanging ABOVE it so a nested page's title is at the root's
-/// y. There is no per-screen title style: a route that wants another title is a design-system
-/// change, made here for every route.
+/// on the column's guide with the crumb hanging ABOVE it on subviews (while [`RouteLayout::root`]
+/// aligns the Settings root's title with that crumb line). There is no per-screen title style: a
+/// route that wants another title is a design-system change, made here for every route.
 pub const TITLE_SIZE: std::os::raw::c_int = theme::size::DISPLAY;
 /// The title's line pitch: **1.05** of its rung, the design system's own number for display type
 /// (`components/panels/RouteScreen.jsx`), NOT [`TextView`]'s derived reading default of `sz * 1.32`,
@@ -968,6 +968,14 @@ impl RouteLayout {
         Self::screen_with_copy_w(NARRATIVE_W)
     }
 
+    /// The Settings root's two-column layout: no return crumb sits above its title, so the top
+    /// guide rises by [`CRUMB_RISE`] to align `Settings` and its first section header with the
+    /// subview crumb line (`SAFE.y + TOP_INSET - CRUMB_RISE`, 104 px) rather than leaving an empty
+    /// crumb band at the top of the screen.
+    pub fn root() -> Self {
+        Self::with_top(SAFE.y + TOP_INSET - CRUMB_RISE, NARRATIVE_W)
+    }
+
     /// The same two columns with the narrative one at a **stated measure** — `--route-copy-w`, the
     /// one number in this layout the design system lets a route retune.
     ///
@@ -982,7 +990,10 @@ impl RouteLayout {
     /// to every route — so a retune of the copy column slides the content column and resizes it,
     /// and changes nothing else.
     pub fn screen_with_copy_w(copy_w: f32) -> Self {
-        let top = SAFE.y + TOP_INSET;
+        Self::with_top(SAFE.y + TOP_INSET, copy_w)
+    }
+
+    fn with_top(top: f32, copy_w: f32) -> Self {
         let bottom = SAFE.y + SAFE.h;
         let narrative = Rect::new(SAFE.x, top, copy_w, bottom - top);
         let content_x = narrative.x + narrative.w + COLUMN_GAP;
@@ -1139,7 +1150,7 @@ impl RouteLayout {
 
     /// **The narrative column's vertical flow, stated once**: the title on the column's guide
     /// whether or not a crumb precedes it, the crumb hanging ABOVE the guide ([`CRUMB_RISE`] over
-    /// it, so a nested page's title is at the root's y), and the copy [`theme::space::MD`] under the
+    /// it, aligning with [`Self::root`]'s top guide), and the copy [`theme::space::MD`] under the
     /// title. `title_h` is the title's measured height (the title's own top does not depend on it).
     /// [`Self::draw_narrative`] and [`Self::narrative_copy_frame`] both read these spans.
     fn narrative_flow(self, has_crumb: bool, title_h: f32) -> NarrativeFlow {
@@ -1175,12 +1186,14 @@ impl RouteLayout {
         frame
     }
 
-    /// **The picture slot** (Settings v2): the narrative column's display-only picture, 660 wide
-    /// at [`PICTURE_TOP`] and as tall as the safe area leaves (the board's 586). It does not move
-    /// with the title or the sentence: a followed sentence takes at most
+    /// **The picture slot** (Settings v2): the narrative column's display-only picture, 660 wide,
+    /// positioned at [`PICTURE_TOP`] on [`Self::screen`] (y 440, 586 tall) and shifted up by the
+    /// same [`CRUMB_RISE`] on [`Self::root`] (y 402, 624 tall), ending on the safe area's floor.
+    /// It does not move with the title or the sentence: a followed sentence takes at most
     /// [`crate::follow_copy::FOLLOW_LINES`] lines and ends above it.
     pub fn picture_slot(self) -> Rect {
-        let top = PICTURE_TOP.max(self.narrative.y);
+        let offset = PICTURE_TOP - (SAFE.y + TOP_INSET);
+        let top = (self.narrative.y + offset).max(self.narrative.y);
         Rect::new(self.narrative.x, top, self.narrative.w, (self.narrative.y + self.narrative.h - top).max(0.0))
     }
 
@@ -2127,6 +2140,23 @@ mod tests {
         let title_h = l.title_view("Settings").line_h();
         let lines = crate::follow_copy::FOLLOW_LINES as f32 * (theme::size::LABEL as f32 + theme::space::XS);
         assert!(l.narrative_flow(false, title_h).copy_top + lines <= slot.y, "five lines end above the slot");
+    }
+
+    #[test]
+    fn the_root_layout_aligns_with_the_subview_crumb_line() {
+        let screen = RouteLayout::screen();
+        let root = RouteLayout::root();
+        let subview_crumb_y = screen.narrative_flow(true, 0.0).crumb.expect("subview has crumb").y;
+        assert_eq!(root.narrative.y, subview_crumb_y, "root title sits on the subview crumb line (104 px)");
+        assert_eq!(root.content.y, subview_crumb_y, "root content column shares the same top guide");
+        assert_eq!(root.sectioned_table().y, screen.sectioned_table().y - CRUMB_RISE);
+        assert_eq!(root.action, screen.action, "bottom action band stays anchored to the safe floor");
+        let slot = root.picture_slot();
+        assert_eq!((slot.x, slot.y, slot.w), (root.narrative.x, PICTURE_TOP - CRUMB_RISE, 660.0));
+        assert!((slot.y + slot.h - (SAFE.y + SAFE.h)).abs() < 0.01, "root picture slot ends on the safe floor");
+        let title_h = root.title_view("Settings").line_h();
+        let lines = crate::follow_copy::FOLLOW_LINES as f32 * (theme::size::LABEL as f32 + theme::space::XS);
+        assert!(root.narrative_flow(false, title_h).copy_top + lines <= slot.y, "five lines still clear the root picture slot");
     }
 
     #[test]

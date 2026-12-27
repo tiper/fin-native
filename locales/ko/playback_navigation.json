@@ -1,0 +1,17 @@
+{
+  "settings.playback.instant_dpad_seeking": "방향키로 바로 탐색",
+  "settings.playback.instant_dpad_seeking.copy": "재생 컨트롤이 숨겨져 있으면 왼쪽/오른쪽 버튼이 건너뛰기 간격만큼 이동합니다. 컨트롤이 보이면 확인 버튼을 눌러야 이동합니다. 끄면 컨트롤을 먼저 표시합니다.",
+  "settings.playback.instant_dpad_seeking.off": "끔",
+  "settings.playback.instant_dpad_seeking.on": "켬",
+  "settings.playback.dolby_vision": "Dolby Vision",
+  "settings.playback.dolby_vision.copy": "자동은 TV가 지원하면 Dolby Vision을 사용합니다. 끔은 HDR10 레이어를 대신 재생합니다. HDR10 레이어가 없는 파일은 Plex 서버가 변환하며, 재생되지 않을 수 있습니다.",
+  "settings.playback.dolby_vision.off": "끔",
+  "settings.playback.uri_engine": "재생 엔진",
+  "settings.playback.uri_engine.copy": "실험은 TV가 파일을 직접 스트리밍합니다. 컨트롤은 그대로입니다. 실패하면 표준으로 다시 재생합니다. 일부 동영상은 항상 표준을 사용합니다.",
+  "settings.playback.uri_engine.off": "표준",
+  "settings.playback.uri_engine.on": "실험",
+  "settings.playback.remote_control": "원격 제어",
+  "settings.playback.remote_control.copy": "같은 네트워크나 계정의 Plex 앱이 이 TV를 찾아 재생을 제어할 수 있습니다. 끄면 기기 검색과 원격 명령이 차단됩니다.",
+  "settings.playback.remote_control.on": "켬",
+  "settings.playback.remote_control.off": "끔"
+}

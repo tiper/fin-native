@@ -3082,6 +3082,8 @@ pub struct PlayingItem {
     /// original file, because the transport also has to carry audio and container overhead.
     pub bitrate: i64,
     pub video_kbps: i64,
+    /// Selected video stream `bitDepth` (`Some(bd)` when `bd > 0`, `None` when unknown).
+    pub video_bit_depth: Option<u8>,
     /// The played leaf's Dolby Vision layering — the direct-play gate's other refusal, beside the
     /// frame size above and for the same reason: the local fallback never asks PMS, so a file
     /// whose base layer we cannot display correctly (Profile 5, or a dual layer the feed path does
@@ -3137,6 +3139,7 @@ impl PlayingItem {
             height: 0,
             bitrate: 0,
             video_kbps: 0,
+            video_bit_depth: None,
             dovi: Default::default(),
             markers: Vec::new(),
             chapters: Vec::new(),
@@ -3189,6 +3192,7 @@ fn cached_playing(state: &MetadataState, sid: plx_plex::plex::ServerId, rk: &str
             height: d.height,
             bitrate: d.bitrate,
             video_kbps: d.video.as_ref().map_or(0, |v| v.bitrate),
+            video_bit_depth: d.video.as_ref().and_then(|v| u8::try_from(v.bit_depth).ok()).filter(|&bd| bd > 0),
             dovi: d.dovi,
             markers: d.markers.clone(),
             chapters: d.chapters.clone(),
@@ -3445,6 +3449,7 @@ fn playing_item_of(
         .and_then(|m| m.part.first().map(|p| convert_streams(&p.stream)))
         .unwrap_or_default();
     let video_kbps = st.video.as_ref().map_or(0, |v| v.bitrate);
+    let video_bit_depth = st.video.as_ref().and_then(|v| u8::try_from(v.bit_depth).ok()).filter(|&bd| bd > 0);
     let (audio, subs, video_fps, dovi, hdr) = (st.audio, st.subs, st.fps, st.dovi, st.hdr);
     let show_rk = it
         .as_ref()
@@ -3469,6 +3474,7 @@ fn playing_item_of(
         height,
         bitrate,
         video_kbps,
+        video_bit_depth,
         dovi,
         markers,
         chapters,

@@ -1,6 +1,6 @@
 //! Tizen Feed `PacketSink` backed by `libesplusplayer.so` (`W12b-1`).
 //!
-//! Composed into [`super::compose`] in `W12b-2`; provides:
+//! Composed in [`super::compose`] alongside [`TizenUriDriver`](super::driver::TizenUriDriver); provides:
 //! - [`machine`]: pure Sans-IO [`EsPlusMachine`] lifecycle/stream/seek/quarantine reducer;
 //! - [`run`]: [`EsPlusSink`] implementing `plx_playback_contract::packet_sink::PacketSink` over a
 //!   single `esplus-worker` owner thread and shared [`crate::espp`] FFI seam.

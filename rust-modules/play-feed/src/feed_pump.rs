@@ -4,13 +4,16 @@
 use crate::feed_resources::FeedResources;
 use crate::feed_state::{Engine, FeedPace, Source, PRES_NONE};
 use crate::native_executor::{
-    arm_live_clock_prime, drain_aq, feed_both_lanes, feed_sample, fed_totals, play_initial_now,
+    arm_live_clock_prime, drain_aq, feed_both_lanes_gated, feed_sample, fed_totals, play_initial_now,
     FeedEngineHooks,
 };
 use crate::readout::{playable_buffer_ms, runtime_failure};
 use crate::shared::{FEED_SHARED, FEED_TX, SPEED_AUDIO_BAD, SPEED_AUDIO_OK};
 use crate::shared::SinkPhase;
-use plx_playback_contract::packet_sink::{SeekPrepare, SeekResume, SeekStyle, SinkErrorClass, SinkEvent, Verb};
+use plx_playback_contract::packet_sink::{
+    ConfigureTiming, PrerollStyle, SeekPrepare, SeekResume, SeekStyle, SinkErrorClass, SinkEvent,
+    StreamKind, Verb,
+};
 use crate::shared::{
     HlsPauseCompletion, HlsPlayCompletion, HlsSeekPause, HlsUserPause, HlsUserResume,
 };
@@ -703,6 +706,7 @@ pub fn apply_inplace_seek_post(feed: &mut FeedResources, t: i64, now: u32) {
     let eng = feed.engine().expect("in-place seek belongs to live feed");
         eng.seek_armed_at = now; // stuck-watchdog start (see the coalesce/escape above)
         eng.seek_retries = 0;
+        eng.seek_clock_gated = true;
         eng.max_fed_video_pts = 0;
         eng.max_fed_audio_pts = 0;
         eng.audio_start_fp = None;
@@ -770,14 +774,25 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
             FEED_TX.seek_preroll_active(),
         );
         let p = eng.packet_sink.phase();
-        eng.stage = if p >= SinkPhase::Priming { p } else { SinkPhase::Presenting };
+        eng.stage = if p >= SinkPhase::Configuring {
+            p
+        } else if eng.packet_sink.traits().configure == ConfigureTiming::AfterProbe {
+            SinkPhase::Configuring
+        } else {
+            SinkPhase::Presenting
+        };
+        let feed_until_prepared = matches!(
+            eng.packet_sink.traits().preroll,
+            PrerollStyle::FeedUntilPrepared { .. }
+        );
         if eng.startup_controlled {
-            eng.startup_immediate_play = !prime_before_play(eng.rebase_pending, segmented_hls);
+            eng.startup_immediate_play =
+                !feed_until_prepared && !prime_before_play(eng.rebase_pending, segmented_hls);
             eng.prime_play = true;
             if !eng.startup_immediate_play {
                 log("SMP loadCompleted (priming before Play)");
             }
-        } else if prime_before_play(eng.rebase_pending, segmented_hls) {
+        } else if feed_until_prepared || prime_before_play(eng.rebase_pending, segmented_hls) {
             eng.prime_play = true;
             log("SMP loadCompleted (priming before Play)");
         } else {
@@ -834,7 +849,6 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     // silence or a drifting sound. Video-only Loads (either a video-only source or the `noaudio`
     // trigger) have no audio to judge.
     if FEED_SHARED.applied_rate_permille.load(Relaxed) != crate::shared::RATE_NORMAL
-        && eng.stage >= SinkPhase::Priming
         && !no_audio
         && !FEED_SHARED.load_no_audio.load(Acquire)
         && FEED_TX.seek_to_ns.load(Relaxed) < 0
@@ -844,7 +858,8 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
                 notice.speed_fallback = Some("the pipeline set up different audio than the PCM declared");
             }
             crate::shared::SPEED_AUDIO_UNKNOWN
-                if now.wrapping_sub(FEED_SHARED.dg_load_at.load(Relaxed)) > speed_deadline_ms =>
+                if eng.stage >= SinkPhase::Priming
+                    && now.wrapping_sub(FEED_SHARED.dg_load_at.load(Relaxed)) > speed_deadline_ms =>
             {
                 notice.speed_fallback = Some("the pipeline never reported its audio");
             }
@@ -1372,6 +1387,8 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, _hooks: &
 /// segmented feed, and send available access units.
 pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     route: HoldRoute, _immersive: bool) -> PresentationTick {
+    let allow_video = feed.can_submit(StreamKind::Video);
+    let allow_audio = feed.can_submit(StreamKind::Audio);
     let hooks = feed.hooks();
     let eng = feed.engine().expect("presentation tick belongs to live feed");
     let stream = matches!(eng.source, Source::Stream);
@@ -1381,7 +1398,15 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
         FEED_TX.seek_preroll_active(),
     );
     let sink_phase = eng.packet_sink.phase();
-    if eng.stage >= SinkPhase::Priming && sink_phase >= SinkPhase::Priming {
+    if eng.stage >= SinkPhase::Configuring
+        && matches!(
+            sink_phase,
+            SinkPhase::Configuring
+                | SinkPhase::Priming
+                | SinkPhase::Prepared
+                | SinkPhase::Presenting
+        )
+    {
         eng.stage = sink_phase;
     }
 
@@ -1394,11 +1419,25 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     if eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed() && FEED_TX.seek_to_ns.load(Relaxed) < 0 {
         if stream {
             // Two-lane feed, then the prime attempt — the ordering and the reason both live in
-            // `feed_both_lanes`, so this call site cannot drift from them.
-            plx_base::diag::spans::span("feed", || feed_both_lanes(mt, eng, &FEED_TX, hooks.feed_clock_us));
-        } else {
+            // `feed_both_lanes_gated`, so this call site cannot drift from them.
+            plx_base::diag::spans::span("feed", || {
+                feed_both_lanes_gated(mt, eng, &FEED_TX, hooks.feed_clock_us, allow_video, allow_audio)
+            });
+        } else if allow_video {
             plx_base::diag::spans::span("feed", || feed_sample(mt, eng));
         }
+    }
+    let post_phase = eng.packet_sink.phase();
+    if eng.stage >= SinkPhase::Configuring
+        && matches!(
+            post_phase,
+            SinkPhase::Configuring
+                | SinkPhase::Priming
+                | SinkPhase::Prepared
+                | SinkPhase::Presenting
+        )
+    {
+        eng.stage = post_phase;
     }
 
     PresentationTick { stage: eng.stage, eos_pushed: eng.eos_pushed }

@@ -114,4 +114,4 @@ asked of The Movie Database.
 PostHog product analytics) sends nothing unless a build carries a Sentry DSN and a PostHog key, and
 builds made from this repository carry neither, so FinNative never asks about reports. A FinNative
 build from this repository that sends anything anywhere except your Jellyfin server is in scope,
-and so is a consent prompt appearing in one. [PRIVACY.md](PRIVACY.md) is the full account.
+and so is a consent prompt appearing in one. [FinNative's privacy policy](docs/privacy-finnative.md) is the full account.

@@ -103,6 +103,17 @@
         }
     }
 
+    /// A remux numbers its only subtitle 0 and counts from its own start; the cue belongs to the
+    /// film's own track at the playhead's time.
+    #[test]
+    fn a_carried_cue_is_renumbered_and_moved_to_the_films_clock() {
+        let cue = SubCue::Text { track: 0, start: 5, end: 9, payload: b"hi".to_vec().into(), identity: 1 };
+        match cue.renumbered(4).shifted(100) {
+            SubCue::Text { track, start, end, .. } => assert_eq!((track, start, end), (4, 105, 109)),
+            _ => panic!("still text"),
+        }
+    }
+
     #[test]
     fn shifted_moves_every_variant() {
         let by = -2_500_000_000;

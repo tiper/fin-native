@@ -66,7 +66,7 @@ fn the_signed_out_root_drops_every_signed_in_row() {
 /// metrics, in the Settings layout's own table frame), and how far it may drift before this test
 /// says the row heights or the section break moved. It is a pin of our geometry, not a number
 /// read off the board.
-const ALL_ROWS_SCROLL: f32 = 353.0;
+const ALL_ROWS_SCROLL: f32 = 315.0;
 const ALL_ROWS_SCROLL_TOLERANCE: f32 = 6.0;
 
 /// Sv2s-R2: every conditional row at once is the board's longest root, and it scrolls.
@@ -81,7 +81,7 @@ fn the_root_with_every_conditional_row_scrolls_with_focus() {
         let mut form = FormTable::<RootId, Action, SettingsPage>::page(super::super::registry::BAND);
         form.set(root_form(inputs), Some(&RootId::About));
         for _ in 0..600 {
-            form.table.update(1.0 / 60.0, RouteLayout::screen().sectioned_table().h);
+            form.table.update(1.0 / 60.0, RouteLayout::root().sectioned_table().h);
         }
         form.table.scroll_pos()
     };
@@ -136,7 +136,7 @@ fn moving_focus_moves_the_followed_sentence() {
 #[test]
 fn every_followed_sentence_fits_five_lines_in_every_language() {
     use plx_ui::text_view::TextView;
-    let layout = RouteLayout::screen();
+    let layout = RouteLayout::root();
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);

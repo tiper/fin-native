@@ -36,6 +36,9 @@ pub struct PlayerDemuxSubtitle {
     subtitle_tracks: Option<super::subtitle_cue::SideTracks>,
     subtitle_indices: Vec<i32>,
     bitmap_generation: Option<u64>,
+    /// Where a remux's one carried track belongs: the film's own track number and the display base
+    /// its cues move by. `(0, 0)` for a stream that is the film itself.
+    placement: (i32, i64),
 }
 
 impl PlayerDemuxSubtitle {
@@ -44,6 +47,7 @@ impl PlayerDemuxSubtitle {
             observer,
             subtitle_tracks: None, subtitle_indices: Vec::new(),
             bitmap_generation: None,
+            placement: (0, 0),
         }
     }
 }
@@ -57,6 +61,13 @@ impl DemuxSubtitle for PlayerDemuxSubtitle {
         let mut generation = None;
         self.observer.with_active(&mut || generation = Some(SHARED.bitmap_generation.load(Ordering::Acquire)));
         self.bitmap_generation = generation;
+        self.placement = (0, 0);
+        plan
+    }
+
+    fn plan_carried(&mut self, track: &TrackInfo, ordinal: i32, display_base_ns: i64) -> Vec<DecodeKind> {
+        let plan = self.plan(std::slice::from_ref(track));
+        self.placement = (ordinal, display_base_ns);
         plan
     }
 
@@ -64,7 +75,7 @@ impl DemuxSubtitle for PlayerDemuxSubtitle {
 
     fn begin_sources(&mut self, media_key: &str, manifest: Manifest) -> Option<u64> {
         let tracks = self.subtitle_tracks.as_ref()?;
-        let inventory = super::subtitle_cue::source_inventory(media_key, tracks.kinds(), manifest);
+        let inventory = super::subtitle_cue::source_inventory(media_key, tracks.kinds(), self.placement.0, manifest);
         loop {
             let mut prepared = Some(super::ass_source::prepare_begin(&inventory));
             let mut committed = None;
@@ -110,7 +121,8 @@ impl DemuxSubtitle for PlayerDemuxSubtitle {
         let Some(retention) = self.observer.caption_retention() else { return; };
         let Some(tracks) = self.subtitle_tracks.as_ref() else { return; };
         let Some(bitmap_generation) = self.bitmap_generation else { return; };
-        let cue = tracks.decode(raw);
+        let (first_track, base_ns) = self.placement;
+        let cue = tracks.decode(raw).renumbered(first_track).shifted(base_ns);
         cue.push_addressed(generation, bitmap_generation, retention);
     }
 

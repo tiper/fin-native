@@ -142,7 +142,7 @@ delivers again after a seek or a demux reopen finds its raw cue and changes noth
 and the raw cues are carried across a reopen of the same file (the exact delivery identity, the
 track inventory and each track's dialect all match), so a long cue the reopened demuxer does not resend
 stays up. The window follows the same floor as the other cue stores (the playhead less the longest
-subtitle delay and 2 s) and the same event and byte bounds as the ASS tracks.
+subtitle delay and 2 s) and the same byte budget as the ASS tracks, and is held to `MAX_EVENTS` on every cue.
 An empty normalized header or a missing header reports an invalid track. The source store drops
 empty normalized packets and packets with an internal zero byte. An authored event of zero length
 is never shown, so the demuxer drops its packet; a plain-text cue without a duration lasts 4 s.
@@ -151,8 +151,22 @@ retain their existing validation rules.
 `Shared` owns the ASS source store and renderer mailbox alongside the other playback transport
 state. `player::ass_source` retains immutable snapshots and a bounded event window, including the
 history needed for subtitle delay. It keeps all embedded ASS tracks so selecting another language
-can use the already-read portion of the file. A seek changes source identities while retaining known
-events, headers and fonts: Matroska does not resend earlier signs spanning the seek target.
+can use the already-read portion of the file. Each track's events are an `ass::EventLog`: chunks of
+up to 128 events that its snapshots (`ass::Events`) share. On the demux thread, appending a packet
+copies one chunk at most and retiring rewrites the chunks the deadline reaches. Of the authored
+tracks only the selected one is snapshot as its packets arrive, and another's `Source` is built when
+it is selected; a text track's view and `Source` follow every new cue. An event keeps its sequence
+number, and events are retired by a deadline that libass prunes at too, so a renderer reaches a
+later snapshot by pruning and appending (`append_from`, which compares two numbers and no events)
+and then holds exactly the events of the snapshot, whichever ones it skipped. An authored window is
+cut back towards `MAX_EVENTS` once it is `EVICT_SLACK` past it, or to fifteen sixteenths of its byte
+budget once it is over that: the earliest-ending go, in whole groups that end together. Two removals
+no deadline describes start a new layout, which every renderer loads whole: the far end of what a
+backward seek left ahead of the demuxer, which goes first when the window has to be cut, and a part
+of one group that ends together and is too large to go or stay whole. A seek changes source
+identities while retaining known events, headers and fonts: Matroska does not resend earlier signs
+spanning the seek target. Each authored log starts a new layout with it, since a rewind takes the
+playhead behind the last deadline.
 Reread packets are deduplicated, and pruning follows a backward seek before the native clock
 rebases; a new playback discards the previous media's sources.
 Reload-based seeks and demux reopens also retain known events, after revalidating the exact

@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "Nije dostupno dok vaš poslužitelj konvertira ovaj videozapis.",
   "widgets.tracks.enh_reason_not_copyable": "Vaš poslužitelj trenutačno ne može ovo dodati ovom videozapisu.",
   "widgets.failure.no_backend": "Reprodukcija nije uspjela — ovaj TV ne može reproducirati ovu datoteku u aplikaciji FinNative",
-  "widgets.reason.no_backend": "FinNative još ne može reproducirati ovu datoteku na ovom TV-u"
+  "widgets.reason.no_backend": "FinNative još ne može reproducirati ovu datoteku na ovom TV-u",
+  "widgets.player.refused_stream_limit": "Dosegnuto je ograničenje tokova na Jellyfin poslužitelju.",
+  "widgets.player.refused_subtitles": "Jellyfin poslužitelj nije mogao promijeniti titlove.",
+  "widgets.player.refused_audio": "Jellyfin poslužitelj nije mogao promijeniti zvuk.",
+  "widgets.player.refused_quality": "Jellyfin poslužitelj nije mogao promijeniti kvalitetu videa.",
+  "widgets.player.refused_change": "Jellyfin poslužitelj nije mogao primijeniti tu promjenu."
 }
