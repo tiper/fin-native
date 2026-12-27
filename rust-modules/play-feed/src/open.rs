@@ -5,8 +5,6 @@ pub struct PhysicalOpen {
     pub origin: plx_net::net::origin::Origin,
     pub path: String,
     pub sink_open: crate::SessionOpen,
-    pub audio_converts_on_tv: bool,
-    pub duration_hint_ns: i64,
     pub original_dv: OriginalDvFacts,
     /// [`plx_playback_contract::feed::OpenStream::asked_carried_ordinal`].
     pub asked_carried_ordinal: Option<i32>,
@@ -15,6 +13,8 @@ pub struct PhysicalOpen {
     pub session: Option<Box<dyn plx_playback_contract::demux::DemuxSession>>,
     pub hls_abr: Option<Box<dyn plx_playback_contract::adaptive::AdaptiveSession>>,
     pub auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
+    pub audio_converts_on_tv: bool,
+    pub duration_hint_ns: i64,
 }
 
 impl PhysicalOpen {
@@ -66,14 +66,14 @@ impl From<plx_playback_contract::feed::OpenStream> for PhysicalOpen {
             origin: Origin::new(scheme, &stream.origin.host, stream.origin.port),
             path: stream.path,
             sink_open: stream.sink_open,
-            audio_converts_on_tv: stream.audio_converts_on_tv,
-            duration_hint_ns: stream.duration_hint_ns,
             original_dv: stream.original_dv,
             asked_carried_ordinal: stream.asked_carried_ordinal,
             wanted_carried_ordinal: stream.wanted_carried_ordinal,
             session: None,
             hls_abr: stream.hls_abr,
             auto_original: stream.auto_original,
+            audio_converts_on_tv: stream.audio_converts_on_tv,
+            duration_hint_ns: stream.duration_hint_ns,
         }
     }
 }

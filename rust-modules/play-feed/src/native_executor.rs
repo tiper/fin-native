@@ -2434,8 +2434,6 @@ mod neutral_open_tests {
                     original_dv: Default::default(),
                 },
             },
-            audio_converts_on_tv: false, // FinNative
-            duration_hint_ns: 0, // FinNative
             original_dv: crate::open::OriginalDvFacts {
                 present: false,
                 profile: 0,
@@ -2445,6 +2443,8 @@ mod neutral_open_tests {
             session: None,
             hls_abr: None,
             auto_original: None,
+            audio_converts_on_tv: false, // FinNative
+            duration_hint_ns: 0, // FinNative
         }
     }
 
@@ -3392,8 +3392,6 @@ mod neutral_open_tests {
                     original_dv: Default::default(),
                 },
             },
-            audio_converts_on_tv: false, // FinNative
-            duration_hint_ns: 0, // FinNative
             hls_abr: None,
             auto_original: None,
             original_dv: Default::default(),
@@ -3401,6 +3399,8 @@ mod neutral_open_tests {
                 inner,
                 faults: faults.clone(),
             }))),
+            audio_converts_on_tv: false, // FinNative
+            duration_hint_ns: 0, // FinNative
         };
         let _ = &mut open;
         let prepared = NativePrepared {
