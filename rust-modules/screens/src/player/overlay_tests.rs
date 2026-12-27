@@ -1638,3 +1638,60 @@ fn the_room_panel_sends_its_rows_and_hands_confirmations_to_the_player() {
     assert_eq!(press(&mut host, RoomRow::Control), [Ok(WatchPartyReq::EveryoneControls(true))]);
     assert_eq!(press(&mut host, RoomRow::End), [Ok(WatchPartyReq::End)]);
 }
+
+#[test]
+fn player_overlay_with_hud_opener_morphs_and_hands_back() {
+    use super::overlay::PlayerMenuOpener;
+    let _g = plx_base::testlock::serial();
+    let ps = shareable_session();
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let host_entry = EntryId(42);
+    let elem = plx_appkit::player_hud::control_elem(2);
+    let op = PlayerMenuOpener {
+        host: host_entry,
+        elem,
+        rect: plx_ui::Rect::new(1720.0, 792.0, 64.0, 64.0),
+        fill: Some(plx_ui::theme::ACCENT),
+    };
+    let mut page = PlayerOverlayScreen::new_captured_with_opener(
+        &ps,
+        meta.view(),
+        ENTRY,
+        OverlayKind::More { page: None },
+        false,
+        None,
+        Some(op),
+        Vec::new(),
+        retained_inputs_fixture(),
+    );
+    use plx_ui::screen::Screen;
+    assert_eq!(Screen::<TestHost>::opener(&page), Some((host_entry, Some(plx_machine::machine::FocusKey { entry: host_entry, elem }))));
+    assert_eq!(Screen::<TestHost>::opener_alpha(&page), 1.0);
+
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    let c = cx();
+    page.step(&ScreenEvent::Mount, &c, &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present));
+    assert!(!Screen::<TestHost>::handed_back(&page));
+    let moved_op = plx_ui::Rect::new(1716.0, 784.0, 70.0, 70.0);
+    Screen::<TestHost>::opener_rect(&mut page, moved_op);
+    if let Panel::More(more) = page.panel() {
+        assert_eq!(more.menu().morph_opener(), Some(moved_op), "opener_rect updates the live morph rect");
+    } else {
+        panic!("expected More panel");
+    }
+    for i in 1..=30u32 {
+        let tick = plx_machine::machine::Tick { ms: i * 16, dt_us: 16_667 };
+        page.step(&ScreenEvent::Tick(tick), &c, &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present));
+    }
+    assert!(Screen::<TestHost>::opener_alpha(&page) < 0.05, "opener consumed once open");
+    assert!(!Screen::<TestHost>::handed_back(&page));
+
+    page.step(&ScreenEvent::Closing, &c, &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present));
+    for i in 31..=70u32 {
+        let tick = plx_machine::machine::Tick { ms: i * 16, dt_us: 16_667 };
+        page.step(&ScreenEvent::Tick(tick), &c, &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present));
+    }
+    assert!(Screen::<TestHost>::handed_back(&page), "player menu hands back to its HUD button on close");
+    assert_eq!(Screen::<TestHost>::opener_alpha(&page), 1.0);
+}

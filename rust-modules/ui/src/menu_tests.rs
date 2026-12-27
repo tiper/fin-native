@@ -978,3 +978,117 @@ fn left_and_right_step_a_focused_stepper_pressed_or_held() {
     assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, true), Some(Id::Other.key().0))), None, "not a stepper");
     assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, true), None)), None, "no row focused");
 }
+
+/// **Pushing a submenu while a growing menu is still mid-morph suppresses the stationary focus-pill
+/// bridge**: while `PanelMotion::sliding()` is true, `morph_target_pill` returns `None` so the
+/// incoming page carries its own focus pill on `live_x` / `live_alpha` instead of a stationary
+/// bridge pill painting over the outgoing page. Once the slide finishes, the focus pill resumes.
+#[test]
+fn submenu_slide_mid_morph_suppresses_stationary_focus_pill_bridge() {
+    let mut m = menu(grows(), Class::Action);
+    assert_eq!(step(&mut m, Event::Opening), Out::Stay);
+    // Advance a couple frames into the open morph so the glass is actively expanding and unsettled.
+    for _ in 0..3 {
+        step(&mut m, Event::Tick { dt: 1.0 / 60.0, measure: &M, focus: Some(Id::Go.key().0) });
+    }
+    assert!(
+        !m.glass().expect("growing host").appear_settled(),
+        "premise: growing menu is still mid-open morph"
+    );
+    assert!(
+        m.morph_target_pill(&M).is_some(),
+        "before pushing a submenu, the root page supplies its focus pill to the morph bridge"
+    );
+
+    // Drill into a submenu before the opening morph settles.
+    assert_eq!(step(&mut m, Event::Ok(Id::Go.key().0)), Out::Moved);
+    assert_eq!(m.state().motion, Motion::Sliding);
+    assert!(
+        !m.glass().expect("growing host").appear_settled(),
+        "premise: morph is still running when the submenu slide begins"
+    );
+    assert!(
+        m.morph_target_pill(&M).is_none(),
+        "while sliding between pages, the stationary morph focus-pill bridge must be suppressed"
+    );
+
+    // Advance frames until the incoming page is visible mid-slide (`live_alpha > 0.05` and `live_dx != 0`),
+    // and verify `draw_rows_with_pill_override(..., None, ...)` draws the incoming page's own pill shifted by `live_dx`.
+    for _ in 0..20 {
+        let focus = at(&m);
+        step(&mut m, Event::Tick { dt: 1.0 / 60.0, measure: &M, focus });
+        if m.motion().alphas().1 > 0.05 {
+            break;
+        }
+    }
+    assert_eq!(m.state().motion, Motion::Sliding);
+    assert!(m.motion().alphas().1 > 0.05, "incoming page should become visible while still sliding");
+    assert!(m.morph_target_pill(&M).is_none(), "bridge remains suppressed throughout the slide");
+    let dx = m.motion().live_dx();
+    assert!(dx.abs() > 1.0, "incoming page should be mid-slide with non-zero live_dx, got {dx}");
+    let natural = m.panel_rect(&M);
+    let expected_unshifted = m.form().table.focus_pill(natural).expect("incoming page has a focused row").rect;
+    let rrects = crate::draw_census::capture_rrects(|| {
+        m.motion().draw_rows_with_pill_override(crate::Painter::recording(), natural, &m.form().table, None, &M);
+    });
+    assert!(
+        rrects.iter().any(|r| (r.rect.x - (expected_unshifted.x + dx)).abs() < 1.5 && (r.rect.y - expected_unshifted.y).abs() < 1.5),
+        "incoming page must draw its own focus pill shifted by live_dx={dx}; expected x={}, got {rrects:?}",
+        expected_unshifted.x + dx,
+    );
+
+    // Once the slide finishes, `morph_target_pill` returns the focused row's pill again.
+    settle(&mut m);
+    assert_eq!(m.state().motion, Motion::Rest);
+    assert!(m.morph_target_pill(&M).is_some(), "after the slide ends, focus pill returns");
+}
+
+/// **A video-plane menu opened from a HUD button (`Menu::set_video_morph`) shares the morph
+/// lifecycle on a flat card**: it stays `Surface::Flat` (`glass()` is still `None`), dims over
+/// video following the morph (`UnderlaySource::Flat` + `ramp: Some`), consumes its opener on open
+/// and hands it back on close (`handed_back()`), while keeping its settled `Placement::PLAYER_MENU`
+/// rect anchored to `Host::Video::anchor`.
+#[test]
+fn video_menu_with_morph_opener_morphs_flat_and_hands_back_without_glass() {
+    let disc = Rect::new(1720.0, 792.0, 64.0, 64.0);
+    let anchor = [1500.0f32, 792.0, 320.0, 64.0].map(f32::to_bits);
+    let host = Host::Video {
+        anchor,
+        placement: crate::popover::Placement::PLAYER_MENU,
+        shade: Shade::Player,
+        need_h: None,
+    };
+    let mut m = menu(host, Class::Picker);
+    let settled_before = m.panel_rect(&M);
+    m.set_video_morph(disc, Some(crate::theme::ACCENT));
+
+    assert_eq!(m.surface(), Surface::Flat, "video menu stays flat, never glass");
+    assert!(m.glass().is_none(), "glass() remains None for Host::Video");
+    assert_eq!(m.panel_rect(&M), settled_before, "morph opener does not shift settled placement");
+    assert_eq!(m.opener_alpha(), 1.0);
+
+    step(&mut m, Event::Opening);
+    assert!(!m.handed_back());
+    assert_eq!(m.morph_opener(), Some(disc));
+    // Live opener tracking updates the morph's target rect (e.g. focus pop / band shift)
+    // without moving the settled `Host::Video` panel placement.
+    let moved_disc = Rect::new(1716.0, 780.0, 72.0, 72.0);
+    m.track_opener(moved_disc);
+    assert_eq!(m.morph_opener(), Some(moved_disc), "track_opener updates Host::Video morph rect");
+    assert_eq!(m.panel_rect(&M), settled_before, "track_opener preserves Host::Video settled placement");
+    for _ in 0..30 {
+        step(&mut m, Event::Tick { dt: 1.0 / 60.0, measure: &M, focus: Some(Id::Go.key().0) });
+    }
+    assert!(m.opener_alpha() < 0.05, "HUD button is consumed while the flat menu stands");
+    assert!(!m.handed_back());
+    let scrim = m.scrim();
+    assert_eq!(scrim.source, crate::screen::UnderlaySource::Flat, "scrim stays neutral over video");
+    assert!(scrim.ramp.is_some_and(|r| r > 0.9), "scrim follows the morph: ramp={:?}", scrim.ramp);
+
+    step(&mut m, Event::Closing);
+    for _ in 0..40 {
+        step(&mut m, Event::Tick { dt: 1.0 / 60.0, measure: &M, focus: Some(Id::Go.key().0) });
+    }
+    assert!(m.handed_back(), "flat video morph hands back to its HUD button on close");
+    assert_eq!(m.opener_alpha(), 1.0, "opener is whole again at hand-back");
+}

@@ -404,11 +404,24 @@ impl PanelMotion {
 
     /// Paint only the pages of a panel whose ground is supplied by a popover.
     pub fn draw_rows(&self, p: Painter, natural: Rect, live: &TableView, measure: &dyn Measure) {
+        self.draw_rows_with_pill_override(p, natural, live, None, measure);
+    }
+
+    /// [`Self::draw_rows`] while an enclosing morphing menu draws the continuous white focus pill
+    /// itself: `morph_pill` is passed to the live table so its ink and close-time dimming match.
+    pub fn draw_rows_with_pill_override(
+        &self,
+        p: Painter,
+        natural: Rect,
+        live: &TableView,
+        morph_pill: Option<crate::table::MorphPill>,
+        measure: &dyn Measure,
+    ) {
         let shown = self.shown(natural);
         match &self.slide {
             None => {
                 let _clip = ClipScope::open_in(p, shown);
-                live.draw(p, natural, measure);
+                live.draw_with_pill_override(p, natural, morph_pill, measure);
             }
             Some(s) => {
                 let inset = Rect::new(
@@ -422,7 +435,7 @@ impl PanelMotion {
                     layer.table.draw(p.alpha(layer.alpha).translate(layer.x.pos, 0.0), layer.rect, measure);
                 }
                 if s.live_alpha > VISIBLE {
-                    live.draw(p.alpha(s.live_alpha).translate(s.live_x.pos, 0.0), natural, measure);
+                    live.draw_with_pill_override(p.alpha(s.live_alpha).translate(s.live_x.pos, 0.0), natural, morph_pill, measure);
                 }
             }
         }
