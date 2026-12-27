@@ -482,6 +482,7 @@ fn tile_facts<'a>(t: &'a WatchTile, c: &'a Cell) -> TileFacts<'a> {
         owner: c.elem as usize,
         src: c.src,
         kind: match t.row.kind {
+            _ if super::finnative::collection_size(&t.row, &c.listing).is_some() => TileKind::Collection,
             WatchKind::Movie => TileKind::Movie,
             WatchKind::Show => TileKind::Show,
         },

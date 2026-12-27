@@ -1,4 +1,4 @@
-//! **The Favorites tab**: the Watchlist's page over the user's favourite movies and shows. A
+//! **The Favorites tab**: the Watchlist's page over the user's favourite movies, shows and collections. A
 //! Jellyfin server has no plex.tv list, so while its backend is installed `app/watchlist.rs` hands
 //! the page's feed and its requests here. The page, its Sort & Filter menu and its motion are
 //! upstream's; the list is [`list::FavoritesList`], which performs no IO.
@@ -7,14 +7,14 @@
 //!
 //! A tile carries no matched copy: the page's `ServerMatch` names an item by Plex's number, and a
 //! Jellyfin id is not one. So OK arrives as `OpenCatalog` with the item's id, and [`Bridge::favorites_request`]
-//! opens its Detail page.
+//! opens its Detail page, or a collection's own.
 
 use std::sync::Arc;
 
-use plx_data::pms::PmsMovie;
+use plx_data::pms::{PmsMovie, KIND_COLLECTION};
 use plx_data::watchlist::model::TileState;
 use plx_jellyfin::jellyfin::mailbox::Mailbox;
-use plx_plex::plex::{ListingFacts, ServerId};
+use plx_plex::plex::{collections::CollectionRef, ListingFacts, ServerId};
 use plx_screens::registry::ItemMenuArg;
 use plx_screens::watchlist::page::WatchlistOut;
 
@@ -63,7 +63,11 @@ fn read_list(server: ServerId) -> Option<Vec<Favorite>> {
     Some(page.metadata.iter().map(|m| favorite(plx_data::pms::parse_item(m, server), m.listing_facts())).collect())
 }
 
-fn favorite(item: PmsMovie, listing: ListingFacts) -> Favorite {
+fn favorite(item: PmsMovie, mut listing: ListingFacts) -> Favorite {
+    if item.kind == KIND_COLLECTION {
+        // what tells the page this movie row is a collection (`plx_screens::watchlist::finnative`)
+        listing.leaf_count = Some(u32::try_from(item.child_count).unwrap_or(0));
+    }
     let facts = MatchedFacts {
         thumb: item.thumb.clone(),
         watched: item.watched,
@@ -221,8 +225,14 @@ impl Bridge<'_> {
                 }
             }
             WatchlistOut::OpenCatalog(rk) => {
-                if let Some(sid) = list.item(&rk).map(|item| item.sid) {
-                    open_detail(d, self, sid, &rk, None, Some(ret));
+                if let Some(item) = list.item(&rk) {
+                    let sid = item.sid;
+                    if item.kind == KIND_COLLECTION {
+                        let collection = CollectionRef::by_rk(sid, &rk, item.sec, &item.title);
+                        nav_push_with_return(d, AppArg::Content(ContentArg::Collection(collection)), ret);
+                    } else {
+                        open_detail(d, self, sid, &rk, None, Some(ret));
+                    }
                 }
             }
             WatchlistOut::Back if ret.focus.is_some_and(|key| key.elem < plx_ui::dispatch::STRIP_BASE) => {

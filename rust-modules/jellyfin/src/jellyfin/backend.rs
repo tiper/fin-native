@@ -755,7 +755,7 @@ pub enum HubKey<'a> {
     NextUp,
     /// The favourite episodes (Home's row).
     Favorites,
-    /// The favourite movies and shows (the Favorites tab).
+    /// The favourite movies, shows and collections (the Favorites tab).
     FavoriteTitles,
     Playlists,
     ResumeIn(i64),

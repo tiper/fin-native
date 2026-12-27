@@ -72,7 +72,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   profiles until two of its users are saved (`can_switch_profiles`).
 - The Watchlist page (`app/watchlist.rs`, `chrome.rs`, `screens/src/watchlist/`): on a Jellyfin server the strip's
   slot is a heart, `app/finnative/favorites/` feeds the page instead of the Watchlist store, and OK arrives as
-  `OpenCatalog` and opens Detail.
+  `OpenCatalog` and opens Detail, or a collection's page. A favourite collection is a `Kind::Movie` row whose
+  listing carries a `leaf_count`, here how many titles it holds and `0` for an empty one
+  (`screens/src/watchlist/finnative.rs`), though `data/src/watchlist/model.rs` says collections never become rows.
+  The Type section's first row (`TypeFilter::All`) lists them too; `Movies` and `TV Shows` leave them out.
 - Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
   Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
   session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted

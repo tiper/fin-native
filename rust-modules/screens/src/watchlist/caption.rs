@@ -57,6 +57,7 @@ pub fn policy() -> CaptionPolicy { crate::registry::captions::policy() }
 /// details line being the state sentence when the title has one. `copy` is what the matched copy's
 /// lookup row says of the title (default: no copy, or a row that said nothing).
 pub fn label(row: &WatchRow, state: TileState, policy: &CaptionPolicy, copy: &ListingFacts) -> TileLabel {
+    if let Some(label) = super::finnative::collection_label(row, policy, copy) { return label; }
     let facts = CaptionFacts {
         title: Some(row.title.clone()),
         year: row.year,

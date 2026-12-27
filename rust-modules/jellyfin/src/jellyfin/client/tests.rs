@@ -291,10 +291,10 @@ fn favorite_collections_do_not_crowd_the_server() {
     assert_eq!(slow.most.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 
-/// The Favorites page lists the films and shows marked as favourites across every library, and a
-/// library's own row keeps all three kinds.
+/// The Favorites page lists the films, shows and collections marked as favourites across every library,
+/// and a library's own row its films, shows and episodes.
 #[test]
-fn favorite_titles_are_films_and_shows_from_every_library() {
+fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     let (c, fake) = signed_in(vec![
         ("/UserViews", 200, VIEWS),
         ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#),
@@ -304,9 +304,9 @@ fn favorite_titles_are_films_and_shows_from_every_library() {
     assert!(c.favorites_in(1, 0, 24).is_some());
     let log = fake.log.lock().unwrap();
     let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
-    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries&") && !asked[0].contains("parentId"), "{}", asked[0]);
+    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
     assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
-    assert!(asked[1].contains("parentId") && asked[1].contains("Episode"), "{}", asked[1]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CSeries%2CEpisode&"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,

@@ -193,7 +193,8 @@ fn first_letter(name: &str) -> Option<char> {
     letter.to_uppercase().next().filter(|letter| letter.is_alphabetic())
 }
 
-/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies and shows.
+/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies, shows
+/// and collections.
 pub const FAVORITE_TITLES: &str = "favorites/titles";
 
 /// A bare array (`/Items/Latest`, `/Items/{id}/SpecialFeatures`) as a container.

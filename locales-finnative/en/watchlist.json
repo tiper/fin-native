@@ -5,7 +5,7 @@
   },
   "watchlist.empty.list": {
     "value": "No favorites yet",
-    "description": "Full-screen verdict on the Favorites page when the user has no favourite movies or shows."
+    "description": "Full-screen verdict on the Favorites page when the user has no favourite movies, shows or collections."
   },
   "watchlist.empty.list_body": {
     "value": "Movies and shows you mark as a favorite on any device show up here.",

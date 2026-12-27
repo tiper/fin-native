@@ -363,6 +363,17 @@ fn home_lists_the_favourite_collections_by_name_and_pages_them_as_their_page_doe
 }
 
 #[test]
+fn the_favorites_tab_lists_every_favourite_collection_with_its_size() {
+    let Some(m) = mock(&["--favorite-collections", "3,0"]) else { return };
+    let c = signed_in(&m);
+    let film = &films(&c, 1)[0].rating_key;
+    assert!(c.set_favorite(film, true));
+    let mut listed: Vec<_> = c.favorite_titles(0, 0).unwrap().metadata.into_iter().map(|m| (m.kind, m.child_count)).collect();
+    listed.sort();
+    assert_eq!(listed, [("collection".into(), 0), ("collection".into(), 3), ("movie".into(), 0)], "the empty one too");
+}
+
+#[test]
 fn a_collection_marked_or_unmarked_joins_or_leaves_home() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);

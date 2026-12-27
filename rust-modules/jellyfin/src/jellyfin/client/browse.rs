@@ -99,16 +99,16 @@ impl JfClient {
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
-    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films and shows
-    /// are the Favorites tab's ([`Self::favorite_titles`]).
+    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, shows
+    /// and collections are the Favorites tab's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
         self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films and shows the user marked as favourites, across every library, the newest
-    /// in the library first: the Favorites tab's grid.
+    /// The films, shows and collections the user marked as favourites, across every library, the newest
+    /// on the server first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Series", SortBy::DateCreated, start, size)
+        self.favorites_under(None, "Movie,Series,BoxSet", SortBy::DateCreated, start, size)
     }
 
     /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
