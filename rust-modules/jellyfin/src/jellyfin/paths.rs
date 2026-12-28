@@ -681,6 +681,11 @@ pub fn syncplay(action: &str) -> String {
 /// `GET`: the server's clock, for SyncPlay's time sync.
 pub const UTC_TIME: &str = "/GetUtcTime";
 
+/// `POST`, no body: end the session the request's token belongs to, so the server stops accepting it.
+pub fn logout() -> String {
+    "/Sessions/Logout".into()
+}
+
 /// `POST`: playback started.
 pub fn playing() -> String {
     "/Sessions/Playing".into()

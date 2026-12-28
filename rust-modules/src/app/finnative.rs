@@ -150,6 +150,11 @@ pub(crate) fn item_action(
 /// last user is a full sign-out.
 pub(crate) fn sign_out(pages: &mut Dispatcher<AppHost>) {
     let others = plx_plex::plex::session::peek().others_saved();
+    // The last user's sign-out ends its session where the credentials are revoked
+    // (`SessionAdapter::begin_erase`); the others stay saved, so it ends here.
+    if others {
+        plx_plex::plex::end_session();
+    }
     super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::SignOutUser);
     if others {
         super::bridge::switch_profile(pages);

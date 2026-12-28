@@ -1137,6 +1137,25 @@ impl Backend for Shared {
     fn allow_remote_control(&self, allowed: bool) {
         super::remote::allow(allowed);
     }
+    fn end_session(&self) {
+        // The installed client, never `client()`: a sign-out has no use for a resume or a proof
+        // round trip. One that is not the seated user's (a switch whose client is not made yet)
+        // or has no live grant is left alone, and says so. The request goes from a thread of its
+        // own (a frame makes none, and a server that does not answer must not hold the
+        // sign-out), so the grant is asked here, before the sign-out revokes it.
+        let seated = plx_plex::plex::session::peek();
+        let ours = self.0.installed().filter(|c| c.session().is_some_and(|s| s.token == seated.pms_token()));
+        let Some(c) = ours.filter(|c| c.may_log_out()) else {
+            plx_base::eventlog::log("jellyfin: the session was not ended on the server (no client for the seated user, or no grant)");
+            return;
+        };
+        let spawned = plx_base::task::spawn_small("jellyfin-log-out", move || {
+            plx_base::eventlog::log(if c.log_out() { "jellyfin: session ended on the server" } else { "jellyfin: the server did not end the session" });
+        });
+        if !spawned {
+            plx_base::eventlog::log("jellyfin: the session was not ended on the server (no thread)");
+        }
+    }
     fn scrobble(&self, rating_key: &str) -> bool {
         favorites::moving(self.0.client().is_some_and(|c| c.mark_played(rating_key)))
     }

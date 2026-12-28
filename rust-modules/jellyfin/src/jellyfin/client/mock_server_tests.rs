@@ -113,6 +113,16 @@ fn the_mock_is_a_jellyfin_server_and_signs_in_with_a_password_only() {
 }
 
 #[test]
+fn a_logout_ends_the_token_on_the_server() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    assert!(c.libraries().is_some(), "the token works before it");
+    assert!(c.log_out(), "the server took the logout");
+    assert!(c.libraries().is_none(), "the server refuses the ended token");
+    assert!(signed_in(&m).libraries().is_some(), "a new sign-in works again");
+}
+
+#[test]
 fn quick_connect_completes_once_the_code_is_approved() {
     let Some(m) = mock(&["--quick-connect-polls", "2"]) else { return };
     let mut c = client(&m);

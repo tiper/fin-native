@@ -171,3 +171,9 @@ pub fn allow_remote_control(allowed: bool) {
     crate::alt!(b => b.allow_remote_control(allowed));
     let _ = allowed;
 }
+
+/// End the seated user's session on the alternative backend's server (a sign-out), before the
+/// credentials go. FRAME THREAD; no request is made on it.
+pub fn end_session() {
+    crate::alt!(b => b.end_session());
+}

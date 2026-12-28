@@ -71,6 +71,12 @@ impl Answer {
 /// included, is `Some`.
 pub trait Transport: Send + Sync {
     fn send(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer>;
+    /// [`Self::send`] for a request whose credential grant the caller already asked
+    /// ([`credential_may_go`]), so it is not asked again: the grant may be revoked before the
+    /// request leaves.
+    fn send_granted(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer> {
+        self.send(url, verb, headers, body)
+    }
     /// A `GET` for a file the server may have to build before it answers (a subtitle it extracts
     /// from the film), which may wait [`FILE_WAIT`] rather than an ordinary request's limit.
     fn send_file(&self, url: &str, headers: &[String]) -> Option<Answer> {
@@ -93,6 +99,10 @@ pub struct CurlTransport;
 impl Transport for CurlTransport {
     fn send(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer> {
         curl(url, verb, headers, body, plx_net::net::API, None)
+    }
+    fn send_granted(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer> {
+        let r = plx_net::net::request(url, headers, verb.as_str(), body, plx_net::net::API, false, None, None)?;
+        Some(Answer { status: r.status, body: r.body })
     }
     fn send_file(&self, url: &str, headers: &[String]) -> Option<Answer> {
         curl(url, Verb::Get, headers, None, FILE_WAIT, None)
