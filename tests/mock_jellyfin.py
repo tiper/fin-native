@@ -68,6 +68,10 @@ Dates: a release, a birth and a death are calendar dates, which a server stores 
 and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the evening before, `-5`:
 05:00 the same day); the dates meant stay the same.
 
+A request that fails: `POST /_mock/fail?path=TEXT&n=N` (no token) answers the next N requests whose
+address holds TEXT (case ignored) with a 500, as a slow or overloaded server does; `n=-1` fails every one
+until `n=0` stops it. `path=Items/Latest` fails Recently Added; `path=UserItems/Resume` Continue Watching.
+
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
 """
@@ -395,6 +399,7 @@ class MockJellyfin:
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
         self.lock = threading.Lock()
         self.requests = 0
+        self.failing: dict[str, int] = {}  # address text -> requests left to fail (-1: all), see /_mock/fail
         self.syncplay = SyncPlay(self.user["Name"], w.word("partner"), w)
         if syncplay_room:
             self.syncplay.open_room(syncplay_room)
@@ -416,12 +421,26 @@ class MockJellyfin:
                 payload = json.loads(body) if body else {}
             except ValueError:
                 payload = {}
+            if path.lower() == "/_mock/fail":
+                self.failing[first(q, "path").lower()] = int(first(q, "n", "1"))
+                return none()
+            if self.fails(path.lower()):
+                return js({"error": "mock_jellyfin: the request failed as scripted"}, 500)
             return self.route(method, path, q, payload, headers)
+
+    def fails(self, address: str) -> bool:
+        """Whether a request to `address` is one `/_mock/fail` scripted to fail; counts it."""
+        for text, left in list(self.failing.items()):
+            if left and text in address:
+                if left > 0:
+                    self.failing[text] = left - 1
+                return True
+        return False
 
     @staticmethod
     def public(method: str, path: str) -> bool:
         lower = path.lower()
-        return (lower in ("/system/info/public", "/_mock/syncplay", "/users/authenticatebyname", "/quickconnect/initiate",
+        return (lower in ("/system/info/public", "/_mock/syncplay", "/_mock/fail", "/users/authenticatebyname", "/quickconnect/initiate",
                           "/quickconnect/connect", "/users/authenticatewithquickconnect", "/quickconnect/enabled")
                 or "/images/" in lower)
 

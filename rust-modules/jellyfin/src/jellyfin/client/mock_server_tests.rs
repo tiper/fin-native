@@ -330,3 +330,88 @@ fn a_group_joined_with_a_token_from_an_older_install_is_heard_on_the_socket() {
     let state: serde_json::Value = serde_json::from_slice(&state.body).expect("json");
     assert_eq!(state["Heard"], true, "the join is filed under the socket's session: {state}");
 }
+
+/// Have the mock fail the next `n` requests whose address holds `path` (`-1`: every one, `0`: none).
+fn fail(m: &Mock, path: &str, n: i32) {
+    Http.send(&format!("http://{}/_mock/fail?path={path}&n={n}", m.base), Verb::Post, &[], None).expect("the mock answers");
+}
+
+fn shelf_ids(c: &JfClient) -> Option<Vec<String>> {
+    Some(c.home_hubs()?.hub.iter().map(|h| h.hub_identifier.clone()).collect())
+}
+
+#[test]
+fn a_refresh_that_loses_a_shelf_fails_and_the_next_one_recovers_it() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let shown = shelf_ids(&c).unwrap();
+    assert!(shown.iter().any(|id| id == "home.movies.recent"), "Recently Added is a shelf: {shown:?}");
+
+    fail(&m, "items/latest", -1);
+    assert_eq!(shelf_ids(&c), None, "Home keeps the shelves it shows");
+    fail(&m, "items/latest", 0);
+    assert_eq!(shelf_ids(&c), Some(shown));
+}
+
+#[test]
+fn a_shelf_that_keeps_failing_is_left_out_after_a_few_refusals() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let shown = shelf_ids(&c).unwrap();
+    fail(&m, "items/latest", -1);
+    for _ in 0..3 {
+        assert_eq!(shelf_ids(&c), None);
+    }
+    let left = shelf_ids(&c).expect("Home goes on without it");
+    assert!(left.len() < shown.len() && !left.iter().any(|id| id == "home.movies.recent"), "{left:?}");
+}
+
+#[test]
+fn a_shelf_that_never_answered_is_left_out_and_the_rest_stays() {
+    let Some(m) = mock(&[]) else { return };
+    fail(&m, "items/latest", -1);
+    let c = signed_in(&m);
+    let shown = shelf_ids(&c).unwrap();
+    assert!(!shown.iter().any(|id| id == "home.movies.recent"), "{shown:?}");
+    assert!(!shown.is_empty());
+}
+
+/// The mock's deck: the next episode of a show whose first one was played out.
+fn deck_with_next_up(m: &Mock) -> JfClient {
+    let c = signed_in(m);
+    let show = c.library_items(section(&c, "show"), &grid("Series", 0, 1)).unwrap().metadata.remove(0);
+    let season = c.children_of(&show.rating_key, 0, 1).unwrap().metadata.remove(0);
+    let first = c.children_of(&season.rating_key, 0, 1).unwrap().metadata.remove(0);
+    assert!(c.report(&PlaybackReport {
+        item_id: &first.rating_key,
+        play_session_id: "ps1",
+        state: PlayState::Stopped,
+        position_ms: first.duration,
+        audio_index: None,
+        subtitle_index: None,
+    }));
+    c.forget_recent();
+    c
+}
+
+#[test]
+fn a_deck_whose_next_up_fails_is_not_read_as_having_none() {
+    let Some(m) = mock(&[]) else { return };
+    let c = deck_with_next_up(&m);
+    let before = c.deck(0, 20).unwrap().metadata.len();
+    assert!(before > 0, "the next episode is up");
+
+    c.forget_recent();
+    fail(&m, "shows/nextup", -1);
+    assert!(c.deck(0, 20).is_none(), "the deck it showed stays");
+    fail(&m, "shows/nextup", 0);
+    assert_eq!(c.deck(0, 20).map(|d| d.metadata.len()), Some(before));
+}
+
+#[test]
+fn a_deck_that_never_had_its_next_up_still_continues() {
+    let Some(m) = mock(&[]) else { return };
+    let c = deck_with_next_up(&m);
+    fail(&m, "shows/nextup", -1);
+    assert_eq!(c.deck(0, 20).map(|d| d.metadata.len()), Some(0));
+}

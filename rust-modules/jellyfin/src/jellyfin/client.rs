@@ -30,7 +30,7 @@ use plx_plex::plex::account::PreferenceError;
 use plx_plex::plex::discover::CreditGroup;
 use plx_plex::plex::{DeleteResult, Hub, LibrarySection, MediaContainer, Metadata, OnDeckHub, Trickplay};
 use serde::de::DeserializeOwned;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -215,8 +215,15 @@ pub struct JfClient {
     /// The Home deck as last read, deep enough for the windows asked of it ([`Self::deck`]);
     /// forgotten by every write about an item and by every live update.
     recent_deck: Recent<Arc<DeckRead>, ()>,
+    /// The screens whose requests all answered once, each with the answers refused since
+    /// ([`Self::settled`]).
+    whole: Mutex<HashMap<String, u8>>,
     transport: Box<dyn Transport>,
 }
+
+/// How many answers in a row that lack a request's part are refused, for a screen read whole before
+/// ([`JfClient::settled`]).
+const HELD_ANSWERS: u8 = 3;
 
 /// How long the item [`JfClient::metadata`] read is reused before its play decision; from then,
 /// [`PLAYBACK_MAX`] holds it.
@@ -348,6 +355,7 @@ impl JfClient {
             recent_prefs: Recent::default(),
             renamed: Mutex::new(None),
             recent_deck: Recent::default(),
+            whole: Mutex::new(HashMap::new()),
             transport,
         }
     }
@@ -451,6 +459,30 @@ impl JfClient {
             return None;
         }
         serde_json::from_slice(&a.body).ok()
+    }
+
+    /// Whether the answer for `screen` may go out when `whole` says every request behind it
+    /// answered. Once one has, a later answer that lacks a request's part is refused [`HELD_ANSWERS`]
+    /// times in a row: the caller keeps what it showed and asks again, rather than replace a shelf
+    /// with a gap that a slow moment made. After that, or until one has, the answer is the part that
+    /// came, so a request that keeps failing neither blanks the screen nor freezes it.
+    pub(crate) fn settled(&self, screen: &str, whole: bool) -> bool {
+        let mut seen = self.whole.lock().unwrap_or_else(|p| p.into_inner());
+        if whole {
+            seen.insert(screen.to_owned(), 0);
+            return true;
+        }
+        match seen.get_mut(screen) {
+            Some(refused) if *refused < HELD_ANSWERS => {
+                *refused += 1;
+                false
+            }
+            Some(refused) => {
+                *refused = 0;
+                true
+            }
+            None => true,
+        }
     }
 
     /// The signed-in user (`/Users/{id}`), as read in the last `fresh_for`, else read now. Calls

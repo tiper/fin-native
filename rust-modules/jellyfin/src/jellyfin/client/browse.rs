@@ -52,8 +52,13 @@ impl JfClient {
             || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
             || self.next_up_read(None, Some(depth), false),
         );
-        let (next_up, dismissed) = next?.unwrap_or_default();
-        Some(Arc::new(DeckRead { depth, resume: resume?, next_up, dismissed }))
+        let (resume, next) = (resume?, next.flatten());
+        // A deck without the Next Up it had is not one without episodes to go on with.
+        if !self.settled("deck", next.is_some()) {
+            return None;
+        }
+        let (next_up, dismissed) = next.unwrap_or_default();
+        Some(Arc::new(DeckRead { depth, resume, next_up, dismissed }))
     }
 
     /// Next Up from the top, deep enough that `want` episodes (`None`: all) are left once the
@@ -130,17 +135,17 @@ impl JfClient {
         self.listing(&path, parent)
     }
 
-    /// The Home keys of the user's `Configuration`; the defaults when the server doesn't answer, so
-    /// Home still draws.
+    /// The Home keys of the user's `Configuration`; `None` when the server doesn't answer, where the
+    /// callers take the defaults so Home still draws.
     /// Home reads them [`FRESH`]; a library page's shelves take them as Home last read them, up to
     /// [`RECENT_CONFIG`] ago.
-    fn home_config(&self, fresh_for: Duration) -> UserHomeConfig {
-        self.user_configuration(fresh_for).ok().and_then(|c| UserHomeConfig::deserialize(&c).ok()).unwrap_or_default()
+    fn home_config(&self, fresh_for: Duration) -> Option<UserHomeConfig> {
+        self.user_configuration(fresh_for).ok().and_then(|c| UserHomeConfig::deserialize(&c).ok())
     }
 
     /// Recently added in one library, leaving out what the user has watched if they ask Jellyfin to.
     pub fn latest(&self, section_key: i64, size: i64) -> Option<MediaContainer> {
-        self.latest_hiding(section_key, size, self.home_config(RECENT_CONFIG).hide_played_in_latest == Some(true))
+        self.latest_hiding(section_key, size, self.home_config(RECENT_CONFIG).unwrap_or_default().hide_played_in_latest == Some(true))
     }
 
     fn latest_hiding(&self, section_key: i64, size: i64, hide_played: bool) -> Option<MediaContainer> {
@@ -153,7 +158,8 @@ impl JfClient {
     /// (`OrderedViews`), without the libraries they excluded from Latest (`LatestItemsExcludes`) and,
     /// if they hide watched content (`HidePlayedInLatest`), without what they've watched. A shelf that comes back
     /// empty is left out; one whose request fails is left out too, so one slow library doesn't
-    /// blank the whole screen.
+    /// blank the whole screen, unless Home has been read whole before ([`Self::settled`]): then the
+    /// read fails, and Home keeps the shelves it shows.
     ///
     /// The shelves are asked for at once rather than one after another: on a slow server each
     /// request is most of a second, and Home waits for all of them. Favorites go out beside the
@@ -166,8 +172,11 @@ impl JfClient {
             || self.recently_added_shelves(),
             || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
         );
-        let recent = recent?;
+        let (recent, recent_whole) = recent?;
         let (favorites, playlists) = own.map_or((None, None), |(f, p)| (f, p.flatten()));
+        if !self.settled("home", recent_whole && favorites.is_some() && playlists.is_some()) {
+            return None;
+        }
         let mut hubs: Vec<Hub> = Vec::new();
         if let Some(c) = favorites {
             hubs.push(translate::hub("home.favorites", msg::browse_jf_favorites(), &translate::shelf_key("favorites"), c));
@@ -184,10 +193,13 @@ impl JfClient {
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
-    /// library's shelf at once. `None` when the library list does not answer.
-    fn recently_added_shelves(&self) -> Option<Vec<Hub>> {
+    /// library's shelf at once. `None` when the library list does not answer; a shelf
+    /// whose request fails is left out, and the `bool` is `true` when the settings and every shelf answered.
+    fn recently_added_shelves(&self) -> Option<(Vec<Hub>, bool)> {
         let (libs, config) = both(|| self.libraries_recent(FRESH), || self.home_config(FRESH));
-        let (libs, config) = (libs?, config.unwrap_or_default());
+        let (libs, config) = (libs?, config.flatten());
+        let configured = config.is_some();
+        let config = config.unwrap_or_default();
         let hide_played = config.hide_played_in_latest == Some(true);
         let excluded: HashSet<String> = config.latest_items_excludes.iter().map(|g| normalize(g)).collect();
         let rank = |lib: &LibrarySection| {
@@ -212,6 +224,7 @@ impl JfClient {
             let asked: Vec<_> = shelves.iter().map(|&(_, key, _)| s.spawn(move || self.latest_hiding(key, HOME_SHELF_SIZE, hide_played))).collect();
             asked.into_iter().map(|h| h.join().ok().flatten()).collect()
         });
+        let whole = configured && latest.iter().all(Option::is_some);
         let hubs = shelves
             .into_iter()
             .zip(latest)
@@ -220,7 +233,7 @@ impl JfClient {
                 Some(translate::hub(id, &title, &translate::shelf_key(format_args!("latest/{key}")), c?))
             })
             .collect();
-        Some(hubs)
+        Some((hubs, whole))
     }
 
     /// A movie library's suggestion rows (`/Movies/Recommendations`), each titled by why it is
