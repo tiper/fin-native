@@ -786,7 +786,8 @@ pub enum StillFooter {
     /// the art above it is clean, four rounded corners, no scrim) and carries no show name: a deck
     /// card ([`TileFacts::deck`]) has its title in its cover, its composite or, with neither, in type
     /// ([`crate::card_art::needs_type_title`], drawn by [`still_overlay`]), and the footer never repeats it.
-    Continue { cue: crate::still_footer::Cue, pop: f32 },
+    /// `alpha` fades the below-art footer in place (0..1) without touching the art or its in-art title.
+    Continue { cue: crate::still_footer::Cue, pop: f32, alpha: f32 },
 }
 
 /// A landscape still's labels and resume bar. [`Art::Still`] supplies their ground as part of the
@@ -862,7 +863,11 @@ pub fn still_overlay(
                 crate::card_row::resume_bar(p, card, frac, rad);
             }
         }
-        StillFooter::Continue { cue, pop } => {
+        StillFooter::Continue { cue, pop, alpha } => {
+            let alpha = alpha.clamp(0.0, 1.0);
+            if alpha <= crate::still_footer::FOOTER_ALPHA_EPS {
+                return;
+            }
             // In progress: the episode tag and the time left, with the bar on the right. A finished
             // episode keeps the address and the tick. Anything else on a deck card (an on-deck
             // episode nobody has started) has no time to tell: it wears the SAME tag a started one
@@ -887,7 +892,7 @@ pub fn still_overlay(
                 }
             };
             crate::still_footer::draw_footer(
-                p,
+                p.alpha(alpha),
                 card,
                 label,
                 &crate::still_footer::Footer { tag: &tag, status: &status, right, cue: Some(cue), focus: pop, place: crate::still_footer::Place::Below },

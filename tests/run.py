@@ -137,7 +137,7 @@ ALL_TRIGGERS = [
     "plxnative-detail", "plxnative-detailplay", "plxnative-detailsec", "plxnative-detailcol",
     "plxnative-collection",
     # the Library's listing type (TYPE menu value), for scenes such as library-collections
-    "plxnative-libtype",
+    "plxnative-libtype", "plxnative-libshelf",
     "plxnative-autoseek", "plxnative-menupick", "plxnative-menu", "plxnative-submenuosc", "plxnative-more", "plxnative-moreosc", "plxnative-subtiming", "plxnative-noaudio",
     "plxnative-grid", "plxnative-autoplay", "plxnative-h265", "plxnative-playidx", "plxnative-url",
     "plxnative-play", "plxnative-server", "plxnative-ffprobe", "plxnative-token", "plxnative-servers",

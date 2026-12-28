@@ -294,14 +294,14 @@ fn a_landscape_deck_card_draws_the_continue_footer() {
     let tile = Tile { rect: Rect::new(0.0, 0.0, 420.0, 236.0), scale: 1.0, radius: 12.0, focused: true, pop: 1.0 };
     let m = plx_ui::fixture::FixtureMeasure;
     for (row, deck) in [(0, true), (1, false)] {
-        let src = HubSrc { policy: crate::registry::captions::policy(), elems: &[1, 2, 3, 4], shelf: hubs.shelves().get(row), paging: false, deck: None, deck_press: plx_plex::plex::session::DeckPress::Details };
+        let src = HubSrc { policy: crate::registry::captions::policy(), elems: &[1, 2, 3, 4], shelf: hubs.shelves().get(row), paging: false, deck: None, deck_press: plx_plex::plex::session::DeckPress::Details, footer_alpha: 1.0 };
         let words = |draw: &dyn Fn(plx_ui::Painter)| -> Vec<String> {
             plx_ui::draw_census::capture_runs(|| draw(plx_ui::Painter::recording())).into_iter().map(|run| run.text).collect()
         };
         let drawn = words(&|p| CardSource::<HostFixture>::overlay(&src, p, 0, &tile, &m));
         let facts = src.facts(0).expect("a card");
         let cue = if plx_media::route::deck_press().press_plays() { plx_ui::still_footer::Cue::Play } else { plx_ui::still_footer::Cue::Info };
-        let continues = words(&|p| still_overlay(p, &facts, tile.rect, tile.radius, StillFooter::Continue { cue, pop: tile.pop }, &m));
+        let continues = words(&|p| still_overlay(p, &facts, tile.rect, tile.radius, StillFooter::Continue { cue, pop: tile.pop, alpha: 1.0 }, &m));
         let shelf = words(&|p| still_overlay(p, &facts, tile.rect, tile.radius, StillFooter::Shelf, &m));
         assert_ne!(continues, shelf, "premise: the two footers read differently");
         assert_eq!(drawn, if deck { continues } else { shelf }, "row {row}: the deck wears the one-line footer, an episode row the shelf's");
@@ -495,4 +495,95 @@ fn back_to_the_top_raises_the_first_rows_card_over_frames() {
     }).collect();
     assert!(grown[0] < grown[19] - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
     assert!(grown.windows(2).all(|w| w[1] >= w[0] - 1.0e-3), "and only ever grows: {grown:?}");
+}
+
+/// **The landscape Continue Watching deck's below-art footer fades out when focus leaves the row,
+/// returns when focus comes back, stays up under a modal cover, and snaps on restore.**
+#[test]
+fn landscape_continue_watching_footer_fades_out_when_focus_leaves_the_row() {
+    use plx_ui::cards::{CardSource, Tile};
+    let _guard = plx_base::testlock::serial();
+    let mut fixture = Fixture::shelves(&["movie.inprogress.1", "tv.recentlyadded.1"], 4);
+    fixture.stores.as_ref().expect("stores").browse.borrow_mut().seed_landscape_for_test(0, "Severance");
+    fixture.stores.as_ref().expect("stores").browse.borrow_mut().edit_shelf_items_for_test(0, &|item| {
+        item.dur_ns = 40 * 60 * 1_000_000_000;
+        item.resume_ms = 10 * 60 * 1000;
+    });
+    fixture.republish();
+    let mut page = fixture.screen();
+    let mut engine = FocusEngine::new();
+    let mut ms = 0;
+    let mut tick = |page: &mut RecommendedScreen, engine: &mut FocusEngine<u32>| {
+        ms += 16;
+        deliver(page, engine, &fixture, ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }));
+    };
+    let seat = |page: &mut RecommendedScreen, engine: &mut FocusEngine<u32>, elem: u32| {
+        let target = plx_machine::machine::FocusTarget::Elem(FocusKey { entry: ENTRY, elem });
+        let cx = fixture.cx(engine.current(OWNER));
+        let outcome = engine.enter(OWNER, page, target, None, &cx);
+        if let Outcome::Moved { from, to, by } = outcome {
+            deliver(page, engine, &fixture, ScreenEvent::FocusMoved { from, to, by });
+        }
+    };
+    let row0 = page.shelves[0].elems[0];
+    let row1 = page.shelves[1].elems[0];
+
+    // Focused on the Continue Watching row: footer is visible.
+    seat(&mut page, &mut engine, row0);
+    for _ in 0..10 { tick(&mut page, &mut engine); }
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(1.0), "footer visible while row 0 is focused");
+
+    // Moving focus to row 1 fades the Continue Watching footer smoothly to 0.
+    seat(&mut page, &mut engine, row1);
+    tick(&mut page, &mut engine);
+    let mid = page.probe_deck_footer_alpha(0).unwrap();
+    assert!(mid > 0.0 && mid < 1.0, "footer fades smoothly out: {mid}");
+    for _ in 0..90 { tick(&mut page, &mut engine); }
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(0.0), "footer settles at 0.0 off row 0");
+
+    // With footer hidden, drawing the deck overlay emits no below-art footer runs or progress bar.
+    let tile = Tile { rect: Rect::new(0.0, 0.0, 420.0, 236.0), scale: 1.0, radius: 12.0, focused: false, pop: 0.0 };
+    let m = plx_ui::fixture::FixtureMeasure;
+    let cx = fixture.cx(engine.current(OWNER));
+    let src = page.hub_src(0, &cx);
+    let runs = plx_ui::draw_census::capture_runs(|| CardSource::<HostFixture>::overlay(&src, plx_ui::Painter::recording(), 0, &tile, &m));
+    assert!(runs.iter().all(|r| r.at.y < tile.rect.y + tile.rect.h), "no below-art footer text when hidden: {runs:?}");
+
+    // Returning focus to row 0 fades the footer smoothly back to 1.
+    seat(&mut page, &mut engine, row0);
+    tick(&mut page, &mut engine);
+    let rising = page.probe_deck_footer_alpha(0).unwrap();
+    assert!(rising > 0.0 && rising < 1.0, "footer fades smoothly back in: {rising}");
+    for _ in 0..90 { tick(&mut page, &mut engine); }
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(1.0), "footer settles back at 1.0 on row 0");
+
+    // Opening a modal (Cover) moves focus off Recommended; the covered page holds the footer at 1.0.
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::Cover);
+    let modal_focus = Some(FocusKey { entry: EntryId(999), elem: 1 });
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    for i in 1..=30u32 {
+        page.step(
+            &ScreenEvent::Tick(Tick { ms: 5_000 + i * 16, dt_us: 16_667 }),
+            &fixture.cx(modal_focus),
+            &mut Effects::new(&mut out, MachineId::Instance(InstanceId(19)), &mut present),
+        );
+    }
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(1.0), "covered page keeps footer visible");
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::Uncover);
+
+    // Moving focus to the breadcrumb header hides the footer.
+    seat(&mut page, &mut engine, CRUMB_ELEM);
+    for _ in 0..90 { tick(&mut page, &mut engine); }
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(0.0), "footer hides when focus is on header crumb");
+
+    // Restoring a saved viewport directly onto row 0 / row 1 snaps immediately without flashing.
+    let key0 = FocusKey { entry: ENTRY, elem: row0 };
+    page.restore_scroll = Some(0.0);
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::FocusMoved { from: None, to: key0, by: By::Restore });
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(1.0), "restore onto row 0 snaps to 1.0");
+    let key1 = FocusKey { entry: ENTRY, elem: row1 };
+    page.restore_scroll = Some(0.0);
+    deliver(&mut page, &mut engine, &fixture, ScreenEvent::FocusMoved { from: None, to: key1, by: By::Restore });
+    assert_eq!(page.probe_deck_footer_alpha(0), Some(0.0), "restore onto row 1 snaps to 0.0");
 }

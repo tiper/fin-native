@@ -850,6 +850,10 @@ pub struct HomeScreen {
     grid: Grid,
     /// Wall-clock airing phase stamp of the Home Recent channels row (`0` when absent or without wall time); paint/input reason, not canon.
     live_clock_stamp: u64,
+    /// Opacity fade of the Continue Watching row's below-art footers (shown on the hero page or
+    /// while focus rests on Continue Watching; hidden once focus moves to another shelf): paint
+    /// state, not canon.
+    deck_footer: plx_ui::still_footer::FooterFade,
 }
 
 impl HomeScreen {
@@ -907,6 +911,7 @@ impl HomeScreen {
             backdrop: Backdrop::new(),
             grid: Grid::new(),
             live_clock_stamp: 0,
+            deck_footer: plx_ui::still_footer::FooterFade::at(true),
         }
     }
 
@@ -1797,6 +1802,19 @@ impl HomeScreen {
         }
     }
 
+    /// **Whether the Continue Watching row's below-art footers are shown**: on the hero page
+    /// (where the row peeks under the billboard) or while focus rests on the Continue Watching row
+    /// itself. Once the page has dived into the shelves and focus moves to another row (or the top
+    /// bar), the footers fade out in place so they do not compete with the focused row's caption.
+    fn deck_footer_visible(&self, focus: Option<FocusKey<u32>>) -> bool {
+        self.snap_target < 0.5
+            || matches!(
+                self.focused_loc(focus),
+                Some(Located::Item(row, _) | Located::Heading(row))
+                    if self.rows.get(row).is_some_and(|r| r.kind() == HomeRowKind::Deck)
+            )
+    }
+
     /// The shelf column's geometry over this page's rows ([`ShelfColumn`]).
     fn column(&self) -> ShelfColumn<impl Fn(usize) -> HomeRowKind + '_> {
         ShelfColumn {
@@ -2198,6 +2216,9 @@ impl HomeScreen {
             owner: cx.owner,
         };
         self.update_grid(view, &visible_cx, cx.focus.current, fx, t);
+        if !self.covered {
+            self.deck_footer.step(self.deck_footer_visible(cx.focus.current), dt);
+        }
 
         let grid_item = self
             .focused_grid(visible_focus)
@@ -2829,7 +2850,11 @@ impl HomeScreen {
 
     /// The cards `shelf`'s landing is fading out, in the order it names them.
     fn ghost_source(&self, shelf: &Shelf) -> GhostCards<'_> {
-        GhostCards { cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(), deck_press: self.deck_press }
+        GhostCards {
+            cards: shelf.ghost_keys().map(|key| self.ghost_cards.get(&key)).collect(),
+            deck_press: self.deck_press,
+            footer_alpha: self.deck_footer.alpha(),
+        }
     }
 
     /// Row `row`'s cards as `cards::Shelf` reads them.
@@ -2985,6 +3010,12 @@ impl HomeScreen {
         }).collect()
     }
 
+    /// The Continue Watching row's below-art footer opacity right now (0 hidden, 1 shown).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn probe_deck_footer_alpha(&self) -> f32 {
+        self.deck_footer.alpha()
+    }
+
     /// Diagnostic view of the actual animated state: snap, retained shelf offset,
     /// shelf velocity. No second motion owner or stored telemetry state.
     #[cfg(feature = "devtriggers")]
@@ -3082,7 +3113,9 @@ impl LogicalState for HomeScreen {
             // focus decision reads it, and it is not hashed (the way `status_ms` is not).
             hold_hint: _,
             // Wall-clock airing phase stamp of the Live TV row: invalidation tracker only.
-            live_clock_stamp: _ } = self;
+            live_clock_stamp: _,
+            // Paint-only below-art footer opacity fade for the Continue Watching deck.
+            deck_footer: _ } = self;
         c.f32(self.snap_target)
             .f32(self.snap.pos).f32(self.snap.vel)
             .f32(self.hero_flip_cd)
@@ -3930,6 +3963,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                     // hero-to-grid door with an invisible engine cursor during the transition.
                     self.restore_reveal = false;
                     self.snap.jump(self.snap_target);
+                    self.deck_footer.jump(self.deck_footer_visible(Some(*to)));
                     self.visible_activation = None;
                     if let Some(Located::Item(row, col)) = to_loc {
                         // The saved viewport is a preference, not an assertion about today's
@@ -4807,6 +4841,7 @@ pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_test
 /// (`Shelf::ghost_keys`); a card the screen did not keep is `None` and is not drawn.
 struct GhostCards<'a> {
     deck_press: plx_plex::plex::session::DeckPress,
+    footer_alpha: f32,
     cards: Vec<Option<&'a (u32, Arc<PmsMovie>, tile_facts::DeckKeys)>>,
 }
 
@@ -4846,7 +4881,7 @@ impl<H: HomeLike> CardSource<H> for GhostCards<'_> {
     }
     /// The fading still keeps the footer it had ([`tile_facts::deck_overlay`](crate::registry::tile_facts::deck_overlay)).
     fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
-        if let Some(facts) = self.facts(i) { crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press) }
+        if let Some(facts) = self.facts(i) { crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press, self.footer_alpha) }
     }
     fn loaded(&self, i: usize) -> bool {
         self.item(i).is_some_and(|item| !item.rk.is_empty())
@@ -5042,7 +5077,7 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     fn overlay(&self, p: Painter, i: usize, tile: &ui_cards::Tile, measure: &dyn plx_machine::machine::Measure) {
         let Some(facts) = self.facts(i) else { return };
         match self.kind() {
-            HomeRowKind::Deck => crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.home.deck_press),
+            HomeRowKind::Deck => crate::registry::tile_facts::deck_overlay(p, &facts, tile, measure, self.home.deck_press, self.home.deck_footer.alpha()),
             HomeRowKind::Episode => plx_ui::widgets::still_overlay(p, &facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Shelf, measure),
             HomeRowKind::Live | HomeRowKind::Poster => {}
         }

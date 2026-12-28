@@ -853,6 +853,20 @@
       "comment": "The inverse of every other fps scene: it asserts the app STOPS presenting. A settled Home grid must fall to at most fps_ceiling swaps/sec (ui::idle's KEEPALIVE_MS backstop is 2s, i.e. 0.5/s, so 3 leaves room for a late poster landing without letting a regression through). `loop_floor` still applies to loop=, which counts LOOP iterations, not presents: the loop must stay alive and responsive at >=30Hz while presenting nothing. A regression that re-armed the 60Hz repaint would blow the ceiling; one that wedged the loop would blow the loop_floor. warmup_s is 16, longer than the others, because the grid keeps presenting until the last poster has landed and its reveal spring has settled, and because Home's \"Hold OK for options\" hint (`ui::hold_hint`) is a legitimate animation on a resting tile: it dwells 1.5 s after the page settles, fades in, stands 6 s and fades out, so its whole life ends about 9-11 s after the page settles and the warmup must clear it (the hint has already retired itself by then; its fade beats above 3 fps would otherwise blow the ceiling). Do NOT pin the clock (`stillclock`) here: that would mask a perpetual-animator regression, which is what this scene exists to catch."
     },
     {
+      "name": "home-deck-fade-idle",
+      "tier": "ui",
+      "route": "home",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 30,
+      "warmup_s": 16,
+      "mock": {},
+      "triggers": {
+        "plxnative-grid": "1,0"
+      },
+      "comment": "Home resting on row 1 (`plxnative-grid=1,0`, the shelf below Continue Watching): leaves both the hero and the Continue Watching deck so `still_footer::FooterFade` fades the deck's below-art footers out to 0, then asserts the settled page stops presenting (`fps_ceiling` 3, matching `home-idle`). `home-fold` / `home-grid` grade the animated motion half; this guards the settled fade-out half. NOT YET MEASURED on the television; the ceiling is `home-idle`'s."
+    },
+    {
       "name": "home-hint",
       "tier": "ui",
       "route": "home",
@@ -1050,6 +1064,24 @@
         "section_hubs": 3
       },
       "fps_floor": 30
+    },
+    {
+      "name": "library-recommended-idle",
+      "tier": "ui",
+      "route": "library",
+      "loop_floor": 30,
+      "fps_ceiling": 5,
+      "run_secs": 30,
+      "warmup_s": 16,
+      "mock": {
+        "section_hubs": 3
+      },
+      "triggers": {
+        "plxnative-library": "1",
+        "plxnative-libtype": "recommended",
+        "plxnative-libshelf": "1,0"
+      },
+      "comment": "The Recommended half of `home-deck-fade-idle` / `library-idle`: opens the TV Shows library (`plxnative-library=1`, whose row 0 Continue Watching hub is the landscape stills deck `Row::still_deck`), opens Recommended (`plxnative-libtype=recommended`), leaves the deck row by seating shelf 1 col 0 (`plxnative-libshelf=1,0`) so `still_footer::FooterFade` fades the deck's below-art footers out, and asserts the settled page stops presenting (`fps_ceiling` 5). `library-recommended` grades the animated motion half (`fps_floor` 30). NOT YET MEASURED on the television; the ceiling is `watchlist-idle`'s."
     },
     {
       "name": "library-switch",
