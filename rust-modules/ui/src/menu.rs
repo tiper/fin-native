@@ -70,7 +70,8 @@
 //! # Unrepresentable
 //!
 //! * a title without a page: a title is a field of [`Page`], and the header is read off the top page;
-//! * a morph without its glass: [`Host::Grows`] is the only host that owns a `Popover`, built with it;
+//! * a morph without its opener: [`Host::Grows`] owns its glass [`Popover`] directly, and [`Host::Video`]
+//!   only attaches a flat morph [`Popover`] when [`Menu::set_video_morph`] supplies a HUD button rect;
 //! * a per-page size class: the class is a constructor argument of the menu, a [`Page`] has none, and
 //!   a page pushed into an action menu takes the menu's;
 //! * a menu on a page that dims it: a [`Host::Page`] stands IN its page (the page's own picture is what it is
@@ -157,7 +158,8 @@ pub enum Host {
     /// never glass.
     Sheet { anchor: [u32; 4] },
     /// **A card over the video plane** (the player's Tracks and More menus, the playback failure screen's Audio &
-    /// Subtitles picker): flat, rising in from the side of its opener it took, placed by `placement`. The player stays
+    /// Subtitles picker): flat, placed by `placement`, morphing from its HUD button when enabled via
+    /// [`Menu::set_video_morph`] or rising in from the side of its opener it took otherwise. The player stays
     /// flat over video (`docs/liquid-glass.md` §7), with the player's width floor and the neutral dim that casts no
     /// artwork, at the weight `shade` names. `need_h` is the height the host's TALLEST page needs, which alone decides
     /// the SIDE of the anchor the card takes ([`popover::anchor_panel`]): a menu whose pages differ in height keeps one
@@ -428,7 +430,16 @@ enum Mount {
     /// `tallest` is the height the host's TALLEST page needs, which alone decides the side
     /// ([`popover::anchor_panel`]'s `need_h`): a menu whose pages differ in height keeps one side for all of them, so
     /// the card does not flip under a viewer who pushes a page. `None`: each page decides for itself.
-    Video { anchor: [u32; 4], placement: Placement, shade: Shade, tallest: Option<f32>, side: std::cell::Cell<popover::Side> },
+    Video {
+        anchor: [u32; 4],
+        placement: Placement,
+        shade: Shade,
+        tallest: Option<f32>,
+        side: std::cell::Cell<popover::Side>,
+        /// Optional pill-to-panel morph over the hardware video plane (enabled via
+        /// [`Menu::set_video_morph`] when a HUD button opened this menu).
+        morph: Option<(Rect, Popover)>,
+    },
     Page,
 }
 
@@ -447,7 +458,7 @@ impl MenuCore {
             Host::BesideGlass { anchor } => Mount::BesideGlass { anchor },
             Host::Sheet { anchor } => Mount::Sheet { anchor },
             Host::Video { anchor, placement, shade, need_h } => {
-                Mount::Video { anchor, placement, shade, tallest: need_h, side: std::cell::Cell::new(popover::Side::Above) }
+                Mount::Video { anchor, placement, shade, tallest: need_h, side: std::cell::Cell::new(popover::Side::Above), morph: None }
             }
             Host::Page => Mount::Page,
         };
@@ -487,9 +498,18 @@ impl MenuCore {
         }
     }
 
-    fn glass_mut(&mut self) -> Option<&mut Popover> {
+    fn morph_popover(&self) -> Option<&Popover> {
+        match &self.mount {
+            Mount::Grows { glass, .. } => Some(glass),
+            Mount::Video { morph: Some((_, pop)), .. } => Some(pop),
+            _ => None,
+        }
+    }
+
+    fn morph_popover_mut(&mut self) -> Option<&mut Popover> {
         match &mut self.mount {
             Mount::Grows { glass, .. } => Some(glass),
+            Mount::Video { morph: Some((_, pop)), .. } => Some(pop),
             _ => None,
         }
     }
@@ -577,10 +597,18 @@ impl MenuCore {
         match &self.mount {
             Mount::Grows { glass, .. } => glass.dim(weight),
             Mount::BesideGlass { .. } | Mount::Sheet { .. } => Scrim::dim(weight),
-            Mount::Video { shade, .. } => Scrim::over_video(shade.weight()),
+            Mount::Video { shade, morph: Some((_, pop)), .. } => pop.dim_over_video(shade.weight()),
+            Mount::Video { shade, morph: None, .. } => Scrim::over_video(shade.weight()),
             // the page is what the panel is about: nothing dims it
             Mount::Page => Scrim::NONE,
         }
+    }
+
+    /// Focus pill handed to [`Popover::morph_focus_and_rows`]: suppressed while a submenu page
+    /// slide is active so the incoming page draws its own pill with `live_x` / `live_alpha`
+    /// rather than leaving a stationary bridge pill painted over the outgoing page.
+    fn morph_target_pill(&self, table: &TableView, natural: Rect) -> Option<crate::table::FocusPill> {
+        (!self.motion.sliding()).then(|| table.focus_pill(natural)).flatten()
     }
 
     /// **Paint the card and the page(s) in it**, once, whatever the host. The rows come from `table`.
@@ -607,7 +635,20 @@ impl MenuCore {
                 if let Some(ground) = ground {
                     glass.panel(m, shown, RADIUS, f.underlay, ground);
                 }
-                glass.morph_rows(m, shown, RADIUS, |m| self.motion.draw_rows(m, natural, table, f.measure));
+                let target_pill = self.morph_target_pill(table, natural);
+                glass.morph_focus_and_rows(m, shown, RADIUS, target_pill, |m, pill_y| {
+                    self.motion.draw_rows_with_pill_override(m, natural, table, pill_y, f.measure)
+                });
+            }
+            // A video-plane menu opened from a HUD button shares the same morph choreography and
+            // continuous focus-pill bridge, painted on the flat dark card (no glass blur over video).
+            Mount::Video { morph: Some((_, pop)), .. } => {
+                let m = pop.content_painter_on(f.painter.alpha(f.nav_page_alpha), 0.0);
+                pop.flat_panel(m, shown, RADIUS);
+                let target_pill = self.morph_target_pill(table, natural);
+                pop.morph_focus_and_rows(m, shown, RADIUS, target_pill, |m, pill_y| {
+                    self.motion.draw_rows_with_pill_override(m, natural, table, pill_y, f.measure)
+                });
             }
             mount => {
                 // beside a card the glass fades in where it stands; every other card rises into place, from the
@@ -774,16 +815,30 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
         self.core.scrim()
     }
 
-    /// The control the glass grew out of is CONSUMED by the morph: gone while the panel stands, back as it
-    /// drains (`Screen::opener_alpha`). Whole for a host with no morph.
+    /// The control the menu grew out of is CONSUMED by the morph: gone while the panel stands, back as it
+    /// collapses (`Screen::opener_alpha`). Whole for a host with no morph.
     pub fn opener_alpha(&self) -> f32 {
-        self.core.glass().map_or(1.0, Popover::opener_alpha)
+        self.core.morph_popover().map_or(1.0, Popover::opener_alpha)
     }
 
-    /// The droplet has drained into its control: the surface and the lift end on this frame
+    /// The morph has collapsed back into its control: the surface and the lift end on this frame
     /// (`Screen::handed_back`). Never for a host with no morph.
     pub fn handed_back(&self) -> bool {
-        self.core.glass().is_some_and(Popover::handed_back)
+        self.core.morph_popover().is_some_and(Popover::handed_back)
+    }
+
+    /// Enable the shared pill-to-panel morph on a [`Host::Video`] menu, growing the flat card out
+    /// of the HUD button `opener` (and bridging its focused `fill`, if flat) while keeping
+    /// `Host::Video`'s own `anchor` for settled placement. Inert on any other host.
+    pub fn set_video_morph(&mut self, opener: Rect, fill: Option<[f32; 4]>) {
+        if let Mount::Video { morph, .. } = &mut self.core.mount {
+            let pop = Popover::new().morphing();
+            let pop = match fill {
+                Some(fill) => pop.opener_fill(fill),
+                None => pop,
+            };
+            *morph = Some((opener, pop));
+        }
     }
 
     /// The stack's part of the host's replay canon, whole: the depth, then each pushed page's stable `code`
@@ -799,18 +854,26 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
         c.u32(self.stack.len() as u32);
     }
 
-    /// **Where the control the glass grows out of is drawn NOW**: a [`Host::Grows`] whose control moves while
-    /// the menu is up (the profile chip rides the bar's tuck) starts and ends its morph on the live rect, and
-    /// the panel is laid over it. Call before every draw; inert for a host that does not grow.
+    /// **Where the control the menu grows out of is drawn NOW**: a [`Host::Grows`] whose control moves while
+    /// the menu is up (the profile chip rides the bar's tuck) starts and ends its morph on the live rect and
+    /// re-places its panel over it; a morphing [`Host::Video`] updates its morph opener rect without shifting
+    /// its settled `Host::Video::anchor`. Call before every draw; inert for hosts with no morph.
     pub fn track_opener(&mut self, drawn: Rect) {
         let MenuCore { mount, motion, .. } = &mut self.core;
-        if let Mount::Grows { pill, glass, .. } = mount {
-            // the panel is laid over the pill, so the rect measured for the old one is stale
-            if *pill != drawn {
-                *pill = drawn;
-                motion.forget_natural();
+        match mount {
+            Mount::Grows { pill, glass, .. } => {
+                // the panel is laid over the pill, so the rect measured for the old one is stale
+                if *pill != drawn {
+                    *pill = drawn;
+                    motion.forget_natural();
+                }
+                glass.track_opener(drawn);
             }
-            glass.track_opener(drawn);
+            Mount::Video { morph: Some((opener, pop)), .. } => {
+                *opener = drawn;
+                pop.track_opener(drawn);
+            }
+            _ => {}
         }
     }
 
@@ -850,6 +913,20 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
     #[cfg(test)]
     pub(crate) fn glass_opener(&self) -> Option<Rect> {
         self.core.glass().and_then(Popover::opener)
+    }
+
+    /// The live rect this menu is morphing from (`Host::Grows` or a morphing `Host::Video`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn morph_opener(&self) -> Option<Rect> {
+        self.core.morph_popover().and_then(Popover::opener)
+    }
+
+    /// The focus pill handed to [`Popover::morph_focus_and_rows`] on this frame (`None` while a
+    /// submenu page slide is running so the incoming page slides its own pill with `live_x`/`live_alpha`).
+    #[cfg(test)]
+    pub(crate) fn morph_target_pill(&self, measure: &dyn Measure) -> Option<crate::table::FocusPill> {
+        let natural = self.core.natural(&self.form.table, measure);
+        self.core.morph_target_pill(&self.form.table, natural)
     }
 
     /// The growing glass, for the tests that hold its morph to the scrim's clock (`None`: a host that does not grow).
@@ -974,14 +1051,20 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
     pub fn step(&mut self, ev: Event<'_, Id>, build: &mut Build<'_, P, Id, A>) -> Out<A> {
         match ev {
             Event::Opening => {
-                if let Mount::Grows { pill, morph, glass, .. } = &mut self.core.mount {
-                    glass.open_from((*morph == Morph::FromPill).then_some(*pill));
+                match &mut self.core.mount {
+                    Mount::Grows { pill, morph, glass, .. } => {
+                        glass.open_from((*morph == Morph::FromPill).then_some(*pill));
+                    }
+                    Mount::Video { morph: Some((opener, pop)), .. } => {
+                        pop.open_from(Some(*opener));
+                    }
+                    _ => {}
                 }
                 Out::Stay
             }
             Event::Closing => {
-                if let Some(glass) = self.core.glass_mut() {
-                    glass.dismiss();
+                if let Some(pop) = self.core.morph_popover_mut() {
+                    pop.dismiss();
                 }
                 Out::Stay
             }
@@ -1044,8 +1127,9 @@ impl<P: Copy, Id: PartialEq + Clone, A: Clone> Menu<P, Id, A> {
     fn tick(&mut self, dt: f32, measure: &dyn Measure, focus: Option<u32>) {
         let natural = self.panel_rect(measure);
         self.core.motion.step(dt, natural);
-        if let Some(glass) = self.core.glass_mut() {
-            glass.update(dt);
+        if let Some(pop) = self.core.morph_popover_mut() {
+            pop.set_morph_panel(natural);
+            pop.update(dt);
         }
         if let Some(i) = focus.and_then(|key| self.form.index_of_key(crate::form::RowKey(key))) {
             self.form.table.sel = i as i32;

@@ -78,14 +78,12 @@ fn dim_and_morph(w: &World) -> (f32, f32) {
 
 /// What the account panel's glass is DRAWN with this frame, as the surface's own morph states it:
 /// `(ground_alpha, dim, content_alpha)`. The glass's `ground_alpha` is 0 on the closed frame (before
-/// the first step of an open), whatever the progress says: the slower rect spring is no longer "where
-/// the glass is" (the open's width waits [`plx_ui::popover_morph::WIDTH_LAG`] while the height already
-/// extends below the chip, and a close's width is back at the chip's by ~133 ms while the slab is
-/// still draining under it). A close's closed frame is never read off the surface: the surface is
-/// retired on the frame the droplet is handed back to the chip (`Screen::handed_back`), so from that
-/// frame there is no surface and all three read 0. The opener rect only picks the droplet's geometry,
-/// which none of these three read, so the chip's resting circle stands in for the one the rig has not
-/// drawn yet.
+/// the first step of an open), whatever the progress says: width leads height on open
+/// ([`plx_ui::popover_morph::HEIGHT_LAG`]), while height collapses faster than width on close. A
+/// close's closed frame is never read off the surface: the surface is retired on the frame the
+/// morph hands back to the chip (`Screen::handed_back`), so from that frame there is no surface and
+/// all three read 0. The opener rect only picks the morph's geometry, which none of these three
+/// read, so the chip's resting circle stands in for the one the rig has not drawn yet.
 fn glass_and_own_dim(w: &World) -> (f32, f32, f32) {
     let chip = plx_ui::widgets::chip_cap(0.0, 0.0);
     crate::app::bridge::account_menu(&w.d)
@@ -100,15 +98,10 @@ fn glass_and_own_dim(w: &World) -> (f32, f32, f32) {
 /// morph's own dim on every frame, so it turns round with the glass and is never left on the page
 /// after the droplet is gone.
 ///
-/// The droplet close (`popover_morph`: the bulge, the width and height on separate springs, the slab
-/// draining into the opener) replaced two readings this test took from the earlier close. The rect's
-/// progress is not "where the glass is": it was 0 on the open's first glass frame (the height leads,
-/// the width waits its lag) and is 0 from ~150 ms of a close while the slab still drains for ~100 ms
-/// more. The glass is gone on the frame its `ground_alpha` is, the closed frame the hand-back lands
-/// on. And the dim follows the HEIGHT out, which the bulge holds for about two frames, so it no
-/// longer turns "within the content phase" of the rect: a window of a few frames around the rect's
-/// turn would have pinned the bulge, not the clock. The clock is pinned instead by equality, on every
-/// frame of both legs, with the morph's own dim.
+/// The morph uses separate width and height springs (`popover_morph`: width leads on open, height
+/// collapses faster than width on close with 0% overshoot, anchored to the opener). The glass is
+/// gone on the frame its `ground_alpha` is, the closed frame the hand-back lands on, and the clock
+/// is pinned by equality, on every frame of both legs, with the morph's own dim.
 #[test]
 fn the_dim_and_the_glass_morph_open_and_close_on_one_clock() {
     let mut w = World::movies_library("route-account-one-clock", false);
@@ -275,16 +268,20 @@ fn the_morph_begins_and_ends_on_the_chip_as_the_bar_draws_it() {
     let left = left_after.expect("the surface left");
     assert!(left < 24, "the surface left {left} frames after BACK");
     // the close ENDED ON THE CHIP as the bar draws it: on the last frame glass is drawn, the opener's
-    // re-formed blob is the chip's rect (anchored on its bottom edge, the one nearest the slab), whole,
-    // with the opener's own face back and the slab a sliver on the chip's centre
+    // join is centred on the chip's rect, whole, with the opener's own face back and the panel
+    // collapsed right back onto the chip
     let (chip, last) = last_glass.expect("the close drew glass");
-    let blob = last.merge.expect("the droplet drains into the opener's re-formed blob");
-    assert!((blob.rect.cx() - chip.cx()).abs() < 0.01, "the blob is centred on the chip: {blob:?} on {chip:?}");
-    assert!((blob.rect.y + blob.rect.h - (chip.y + chip.h)).abs() < 0.01, "the blob stands on the chip's bottom edge: {blob:?} on {chip:?}");
-    assert!(blob.rect.w > chip.w * 0.9 && blob.rect.h > chip.h * 0.9, "the blob is the chip, whole: {blob:?} on {chip:?}");
-    assert!(blob.tint > 0.95, "the blob wears the chip's own fill: {blob:?}");
+    let blob = last.merge.expect("the close joins back into the opener");
+    assert!((blob.rect.cx() - chip.cx()).abs() < 0.01, "the join is centred across the chip: {blob:?} on {chip:?}");
+    assert!((blob.rect.cy() - chip.cy()).abs() < 0.01, "the join is centred vertically on the chip: {blob:?} on {chip:?}");
+    assert!(blob.rect.w > chip.w * 0.9 && blob.rect.h > chip.h * 0.9, "the join is the chip, whole: {blob:?} on {chip:?}");
+    assert!(blob.tint > 0.95, "the join wears the chip's own fill: {blob:?}");
     assert!(last.opener_alpha > 0.9, "the chip's own face is back: {last:?}");
-    assert!((last.rect.cx() - chip.cx()).abs() < 0.01 && last.rect.w < chip.w * 0.2, "what is left of the slab is a sliver on the chip's centre: {:?} on {chip:?}", last.rect);
+    assert!(
+        (last.rect.w - chip.w).abs() < 12.0 && (last.rect.h - chip.h).abs() < 4.0,
+        "the closing panel arrives right back on the chip: {:?} on {chip:?}",
+        last.rect
+    );
     assert!(lift_on_last, "the lift still owned the chip on the last frame the surface stood");
     // and from there the bar draws the chip where it did before the menu opened
     assert_eq!(drawn(&w.d, &mut w.bridge), at_rest, "the chip is back where the bar drew it");

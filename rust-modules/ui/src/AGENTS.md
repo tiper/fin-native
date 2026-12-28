@@ -508,51 +508,55 @@ do not re-open the presentation in a design pass.
    beside `Menu`: see rule 4 of the component rules above, and the `menudoors` gate.
 
    **Popover open styles.** Two exist. `Appear` (default) is the shared `K_APPEAR` fade+slide.
-   `Morph` (`Popover::morphing()` is the one selector; open with `open_from(opener.rect)`) is the glass opener's pill-to-panel
-   morph in `popover_morph.rs`, fitted to a frame-by-frame measurement of iOS 26's glass menu (the
-   owner's recording, 2026-11-17): UNDERDAMPED width and height springs (height k 920 zeta 0.66,
-   width k 450 zeta 0.7 after a 26 ms lag; the rect rings 6% / 4.6% past the panel and lands by
-   ~0.4 s, within 0.06 of the measured table on every frame), the glass is a round LENS (corner = half its
-   smaller side while small, relaxing to THE CALLER'S panel radius from ~150 ms by a spring that lands
-   exactly, so settle does not snap; a close rounds it back), a 0.92 -> 1 fade+scale
-   fallback (with its own 0.82 -> 1 rows spring) when the opener has no rect. The glass is laid whole at the
-   morphing rect and is FROSTED the whole way, never clear (owner, 2026-11-18: the body is the frost
-   under the dark face on every frame of the open and the close, until the close's hand-back; the
-   frost is asked for on the open's first frame, before the field has latched, so it is built at the
-   head of the next one, and a frame it is still owed wears the field under the heavier face), and the
-   rows are laid out IN the glass: they are
-   magnified by the lens (their own spring: ~0.2 when they first show, 0.65 at 67 ms, ~1.12 at ~167 ms, 1 by ~360 ms),
-   appear from the third glass frame (~33 ms) and are opaque by ~120 ms, cut by the lens itself (its rect and radius, through
-   the shared painter's ROUNDED clip, `ClipScope::open_rounded_in`: a letter the round edge crosses is cut
-   by the arc, not a straight edge). A close bulges ~7% by ~33 ms (width and
-   height on their own springs, fitted to the recording's close), then the slab shrinks with its rows
-   leaving over ~50 ms (the frost stays) and drains into the opener (hand-back at ~233 ms; the drawn series is what the close test fits). The modal dim of a
-   morphing menu FOLLOWS the morph (`Popover::dim` -> `Scrim::following`: in by ~150 ms, out with
-   the slab), not the container's appear spring; a screen's `scrim()` returns `self.popover.dim(DIM_*)`.
+   `Morph` (`Popover::morphing()` is the one selector; open with `open_from(opener.rect)` and feed panel size via
+   `Popover::set_morph_panel`) is the glass opener's pill-to-panel morph in `popover_morph.rs`:
+   on **open (~320 ms)**, width leads height (`K_WIDTH = 660`, `K_HEIGHT = 460`, `HEIGHT_LAG = 16 ms`) so the
+   opener widens into a card before unfolding downward, and opening damping is **adaptive** (`adaptive_zeta`:
+   `ZETA_SMALL = 0.725`, ~3.6% overshoot on small menus, scaling to `ZETA_LARGE = 0.845`, ~0.7% on large menus as
+   opener-to-panel size delta grows from `SPAN_SMALL` to `SPAN_LARGE`). Corner radius eases from the opener's pill
+   radius to the caller's `panel_radius` by `SHAPE_END_AT = 0.55`, avoiding a prolonged vertical capsule on tall
+   menus; fallback when the opener has no measured rect is a `0.94 -> 1` fade+scale (`FALLBACK_SCALE_FROM`).
+   On **close (~240 ms, 0% overshoot)**, critically damped springs with no outward bulge collapse height faster
+   than width (`K_CLOSE_H = 680`, `K_CLOSE_W = 290` toward `-0.10`), anchored directly to the opener until
+   hand-back (`CLOSE_DONE_AT`). The glass is laid whole at the morphing rect, stays **frosted** the whole way
+   (`clear == 0.0`, owner 2026-11-18: frost under the dark face on every frame of open and close; requested on the
+   first open frame before the field latches, built at the head of the next), and joins to the opener via a subtle
+   smooth-minimum (`MERGE_K = 4.0`, `MERGE_END_AT = 0.35`) during early detachment and final seal-in.
+   Rows are cut by the glass's round corner through `ClipScope::open_rounded_in`, scaled **uniformly** about
+   `rows_anchor` from `CONTENT_SCALE_FROM = 0.94` to `1.0` decoupled from container aspect ratio on both open and
+   close (never stretched with `rect.h / panel.h`), fade in over `ROWS_FROM_AT = 0.14` to `ROWS_OPAQUE_AT = 0.72`
+   on open, and linger on close (`K_OUT = 520` toward `OUT_TARGET = 1.15`) while non-selected intermediate rows
+   and headers dim earlier (`CLOSE_OTHER_OUT_AT = 0.48`) with `MorphPill::selected_only_ink = true` so the
+   returning focus pill never falsely highlights intermediate items.
+   The modal dim of a morphing menu FOLLOWS the morph (`Popover::dim` -> `Scrim::following`), not the container's
+   appear spring; a screen's `scrim()` returns `self.popover.dim(DIM_*)`.
    **The header menus' glass CONSUMES its opener (owner decision 2026-11-17, reversing design
    review S11/S12):** Library Sort & Filter, the Library's `+N` list and the Watchlist's Sort &
-   Filter all open this way: the opener fades out over the first 15% of the open
-   (`Frame::opener_alpha`, `OPENER_OUT_AT`), is not drawn while the menu stands (the panel covers
-   it, `popover::cover_opener`) and fades back in as the droplet drains into it on a close. Only
-   the item hold menu's lifted card stays whole. A morphing surface names its opener
-   (`Screen::opener`), the page
-   leaves it out of its pass (`DrawFrame::lifted`: a pill left on the page sits under the menu's
-   glass, and the rim's lens refracts its label into the panel's edge), and the dispatcher's lift
-   pass (`Dispatcher::draw_with`, `Z::OPENER`: ONE place, after the last surface, on every page
-   plan; the account chip, a `Screen::bar_opener`, is lifted by the same pass through `Rig::lift_bar_member`) calls `Screen::redraw_focused`
-   -> `PageHeader::draw_opener`, the ONE paint of a header opener, which paints it focused above the
-   scrim AND the panel at the morph's `opener_alpha`, so the glass detaches from the pill as it
-   fades and a close drains back into it (`the_page_openers_lift_is_drawn_after_the_surfaces_on_both_plans`). The shared painters are
-   `Popover::panel` (the glass at the morphing rect) and `Popover::morph_rows` (the rows, scaled
-   about the panel anchor by their own lens spring (`K_LENS`) on an open, and by the shrinking
-   slab's height on a close). The morph draws no opener face: every header
-   opener, the profile chip included, is the lift pass's, and the morph starts and ends on the opener's LIVE drawn rect (`Screen::opener_rect` -> `Menu::track_opener`, which moves the panel laid over it and the glass's `Popover::track_opener`, so the chip follows the bar's tuck; a header pill's menu is handed the pill's `place(At::Drawn)` plate the same way, so a page that glides under an open menu moves the glass with it, and no menu holds an anchor taken at open). The morph is not
-   faded by the container's appear: the surface begins and ends as the opener. A held surface is ticked with no time, so a morph starts on the first
-   frame anyone sees. The item hold menu keeps lift+appear. A sheet a surface raises in front of its own opener (the item menu's delete alert) is drawn after the lift (`Screen::draw_over_opener`, `Z::OVER_OPENER`), so the card stays lifted under it and never covers the sheet's text. A new morph constant is named in
-   `popover_morph.rs`. A menu whose opener is a flat focused pill names that fill
-   (`Popover::opener_fill(page_header::OPENER_FILL)`, the colour `PageHeader::draw_opener` paints) so
-   the close's re-forming blob whitens toward it and the hand-back to the real pill does not pop; an
-   opener that is itself glass (the profile chip) names none.
+   Filter all open this way: the lifted opener fades out over `OPENER_OUT_AT = 0.52` on open
+   (`Frame::opener_alpha`), is not drawn while the menu stands (the panel covers it, `popover::cover_opener`),
+   and fades back in over the final `OPENER_BACK_AT = 0.34` of close. Only the item hold menu's lifted card stays
+   whole. A morphing surface names its opener (`Screen::opener`), the page leaves it out of its pass
+   (`DrawFrame::lifted`), and the dispatcher's lift pass (`Dispatcher::draw_with`, `Z::OPENER`: ONE place, after
+   the last surface, on every page plan; the account chip, a `Screen::bar_opener`, is lifted by the same pass
+   through `Rig::lift_bar_member`) calls `Screen::redraw_focused` -> `PageHeader::draw_opener`, painting it
+   focused above the scrim AND the panel at `opener_alpha` (`the_page_openers_lift_is_drawn_after_the_surfaces_on_both_plans`).
+   The shared painters are `Popover::panel` (the glass at the morphing rect) and `Popover::morph_focus_and_rows`
+   (or `Popover::morph_rows` when no focus bridge applies): when the opener has a flat focused fill
+   (`Popover::opener_fill(page_header::OPENER_FILL)`) and the table exposes a focused selection pill
+   (`TableView::focus_pill`), `morph_focus_and_rows` draws ONE continuous full-opacity white focus pill inside the
+   rounded glass clip morphing straight from the opener button to the focused row and back (`Frame::focus_pill`),
+   while passing `MorphPill` to `TableView::draw_with_pill_override` (suppressed in `MenuCore::paint` while
+   `PanelMotion::sliding()` is true so an incoming submenu page slides its own pill cleanly). An opener that is
+   itself glass (the profile chip) names no `opener_fill`. The morph starts and ends on the opener's LIVE drawn
+   rect (`Screen::opener_rect` -> `Menu::track_opener` -> `Popover::track_opener`), is not faded by the
+   container's appear, and a held surface is ticked with no time so the morph starts on the first visible frame.
+   The item hold menu keeps lift+appear. Player HUD menus (`Host::Video` opened from a visible HUD button via
+   `Menu::set_video_morph`) share the exact same morph choreography, continuous focus-pill bridge, and `Z::OPENER`
+   lift (`PlayerScreen::redraw_focused`), painted as a flat dark card (`Popover::flat_panel`, `Popover::dim_over_video`,
+   never glass blur over the hardware video plane); `Host::Video` without a HUD button (e.g. failure read-out
+   recovery) keeps fade+rise. A sheet a surface raises in front of its own opener (the item menu's
+   delete alert) is drawn after the lift (`Screen::draw_over_opener`, `Z::OVER_OPENER`). Every morph constant lives
+   in `popover_morph.rs`.
 
 2. **Clickable text marks are ALL CAPS.** `MORE` and every other pressable text mark is
    capitalised, overriding the design system's sentence-case rule for app-written text: the mark is

@@ -501,6 +501,84 @@ where
     room.draw_fallback(f, p.alpha(row.preview.motion.chrome_alpha(f.now)));
 }
 
+/// Redraw ONLY the focused `GROUP_ROW` control `btn` at `p` (already multiplied by `opener_alpha`
+/// on `Z::OPENER` by the dispatcher's lift pass), matching [`draw_with_receipt`]'s band transform
+/// and chrome alpha so a morphing player menu consumes and hands back its HUD button seamlessly.
+pub fn draw_lifted_row_control(compiled: &Compiled, f: &Frame<'_>, row: &HudMotion, p: Painter, btn: i32) {
+    if readout_owns_frame(f.busy) {
+        return;
+    }
+    let presented = row.presented();
+    let inline = !compiled.sections_modal();
+    let base = if inline { f.open | presented } else { f.open };
+    let Some(state) = state_for(compiled, base, f) else { return };
+    let Some(target_id) = usize::try_from(btn).ok().and_then(|i| state.row_ids.get(i)).and_then(Option::as_deref) else {
+        return;
+    };
+    let layers = Layers::of(compiled, state, base, f, inline, row);
+    let hides_transport = state.key.open == 0 && !f.transport && !layers.moving;
+    let chrome_a = row.preview.motion.chrome_alpha(f.now);
+    let chrome = chrome_a > 0.004;
+    let pc = p.alpha(chrome_a);
+    let e = hud_env();
+    let lifted_frame = Frame { focus: GROUP_ROW, btn, ..*f };
+    for span in &state.spans {
+        if span.chrome == Chrome::Fades && !chrome {
+            continue;
+        }
+        let m = layers.motion_of(&span.band);
+        if m.alpha <= 0.0 {
+            continue;
+        }
+        let q = if span.chrome == Chrome::Fades { pc } else { p };
+        let dy = if span.band.is_empty() { 0.0 } else { m.dy };
+        let q = if dy != 0.0 { q.translate(0.0, dy) } else { q };
+        let q = if m.alpha < 1.0 { q.alpha(m.alpha) } else { q };
+        let q = layers.paint(span.section, q);
+        for op in &state.ops[span.ops.clone()] {
+            if hides_transport && !is_section_tab(op) {
+                continue;
+            }
+            if let DrawOp::Control(c) = op {
+                if !c.is_action && c.id == target_id {
+                    draw_control(compiled, &lifted_frame, row, &e, q, state, c);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Live vertical offset (`dy`) applied to `GROUP_ROW` control `btn` on this frame by section/page
+/// band transitions (`Layers::of`), `0.0` at rest. Shared with `PlayerScreen::place(..., At::Drawn)`
+/// so a morphing menu tracks the button's exact live drawn position.
+pub fn row_control_dy(compiled: &Compiled, f: &Frame<'_>, row: &HudMotion, btn: i32) -> f32 {
+    if readout_owns_frame(f.busy) {
+        return 0.0;
+    }
+    let presented = row.presented();
+    let inline = !compiled.sections_modal();
+    let base = if inline { f.open | presented } else { f.open };
+    let Some(state) = state_for(compiled, base, f) else { return 0.0 };
+    let Some(target_id) = usize::try_from(btn).ok().and_then(|i| state.row_ids.get(i)).and_then(Option::as_deref) else {
+        return 0.0;
+    };
+    let layers = Layers::of(compiled, state, base, f, inline, row);
+    for span in &state.spans {
+        if span.band.is_empty() {
+            continue;
+        }
+        for op in &state.ops[span.ops.clone()] {
+            if let DrawOp::Control(c) = op {
+                if !c.is_action && c.id == target_id {
+                    return layers.motion_of(&span.band).dy;
+                }
+            }
+        }
+    }
+    0.0
+}
+
 /// Tracks whether any `walk` in this frame drew `Frame::room_line` in a visible `title.kicker`,
 /// plus the highest anchor rect seen across all walks, so the kickerless fallback draws at most
 /// once per frame after every walk finishes (never twice while a modal section is fading out).
@@ -602,6 +680,15 @@ fn walk<H: Host>(
         row.reset_title();
     }
 
+    let lifted_row_id = df
+        .lifted
+        .filter(|k| k.entry == f.entry)
+        .and_then(|k| k.elem.index())
+        .and_then(super::row_index)
+        .and_then(|btn| usize::try_from(btn).ok())
+        .and_then(|i| state.row_ids.get(i))
+        .and_then(Option::as_deref);
+
     // the kicker's rect, remembered until the title's op arrives: the pair draws as one (one clip, one
     // marquee key, the paused reveal restarting when either line changes)
     let mut bar: Option<(Playbar, Rect)> = None;
@@ -663,7 +750,12 @@ fn walk<H: Host>(
                     None => sections::text(f, q, *rect, bind, *size, bold, ink, *alpha, *max_lines, *leading),
                 },
                 DrawOp::Control(c) => {
-                    draw_control(compiled, f, row, &e, q, state, c);
+                    // Leave a lifted morph opener out of the page pass (`DrawFrame::lifted`): the
+                    // dispatcher's `Z::OPENER` lift pass (`PlayerScreen::redraw_focused`) is its
+                    // only paint while the morph owns it.
+                    if c.is_action || lifted_row_id != Some(c.id.as_str()) {
+                        draw_control(compiled, f, row, &e, q, state, c);
+                    }
                     if !c.is_action && c.widget == Widget::Pill && c.command == "toggle_section" {
                         let right = c.rect.x + c.rect.w;
                         tab_band = Some(match tab_band {
@@ -2333,6 +2425,67 @@ mod tests {
                     "appear {appear}: the play disc stands at {} where the open state's {} plus {owed} puts it", disc(&drawn), disc(&open)
                 );
             }
+        }
+
+        /// **A lifted morph opener is left out of the HUD page pass (`DrawFrame::lifted`)**:
+        /// neither its idle plate nor its glyph is drawn while `df.lifted` names that control,
+        /// leaving the dispatcher's `Z::OPENER` lift pass (`draw_lifted_row_control`) as its only paint.
+        #[test]
+        fn a_lifted_row_opener_is_left_out_of_the_page_pass() {
+            let compiled = reference();
+            let subs = ordinal(&compiled, "subs");
+            let ps = plx_media::route::PlaybackSession::IDLE;
+            let store = plx_data::stores::metadata::MetadataStore::default();
+            let up = Countdown::default();
+            let model = model();
+            let frame = Frame {
+                press: Default::default(),
+                entry: EntryId(0),
+                ps: &ps,
+                model: &model,
+                up: &up,
+                slot: ControlSlot::Discs(Controls::NONE),
+                busy: Busy::None,
+                focus: GROUP_ROW,
+                btn: subs,
+                tab: 0,
+                open: 0,
+                now: 1_000,
+                transport: true,
+                measure: &FM,
+                meta: store.view(),
+                room_line: None,
+            };
+            let state = compiled.lookup(0, crate::hud_format::Slot::Discs, false, false, false).unwrap();
+            let subs_rect = state.control("subs").expect("subs control").rect;
+            let has_subs_plate = |c: &Census| {
+                c.3.iter().any(|(_, r, _)| {
+                    (r.cx() - subs_rect.cx()).abs() < 1.0 && (r.cy() - subs_rect.cy()).abs() < 1.0
+                })
+            };
+            let plain = census(|| {
+                let mut row = HudMotion::new();
+                assert!(with_df(|df| draw(&compiled, &frame, df, &mut row, Painter::recording())));
+            });
+            let lifted = census(|| {
+                let mut row = HudMotion::new();
+                with_df(|df| {
+                    let mut df = DrawFrame::new(df.cx, df.painter);
+                    df.lifted = Some(plx_machine::machine::FocusKey {
+                        entry: EntryId(0),
+                        elem: crate::player_hud::control_elem(subs),
+                    });
+                    assert!(draw(&compiled, &frame, &df, &mut row, Painter::recording()));
+                });
+            });
+            assert!(has_subs_plate(&plain), "un-lifted pass draws the Subtitles disc");
+            assert!(!has_subs_plate(&lifted), "lifted pass omits the Subtitles disc completely");
+            assert!(lifted.3.len() < plain.3.len(), "lifted pass draws fewer disc plates than plain");
+            let only_lifted = census(|| {
+                let row = HudMotion::new();
+                draw_lifted_row_control(&compiled, &frame, &row, Painter::recording(), subs);
+            });
+            assert!(has_subs_plate(&only_lifted), "Z::OPENER lift pass paints the lifted Subtitles disc");
         }
     }
 }

@@ -1390,7 +1390,7 @@ where
     /// without a renderer.
     pub fn opener_parts(&self, entry: EntryId, focus: Option<FocusKey<H::Elem>>) -> CxParts<H::Elem> {
         CxParts {
-            tick: Tick { ms: 0, dt_us: 0 },
+            tick: self.last_tick,
             press: self.opener_press(),
             modal: self.nav.modals.presentation().read,
             page_image: self.page_image_read().for_entry(entry),
@@ -2455,7 +2455,7 @@ where
         // (`widgets::lift_profile_chip` stands on the field once that has latched and on the host
         // snapshot before), so nothing about it changes while the menu is up.
         self.settle_lift();
-        let lift_parts = page_lift.map(|(entry, focus)| self.opener_parts(entry, focus));
+        let lift_parts = page_lift.map(|(entry, focus)| CxParts { tick, ..self.opener_parts(entry, focus) });
         // A page element's opener (a header pill) rides the page that carries it: the surface hanging from it is told where the
         // control is DRAWN before every draw, as a bar member's is, so its morph starts and ends on the live control and not on
         // where it stood when the menu opened (`Menu::track_opener`).
@@ -5341,5 +5341,17 @@ mod preserve_drawn_tests {
         d.frame_with(&mut rig, tick(16), vec![], vec![], &mut NoTap, false);
         let styles: Vec<Style> = d.nav.modals.surfaces.iter().map(|s| s.style).collect();
         assert_eq!(styles, vec![Style::Alert, Style::Sheet]);
+    }
+
+    #[test]
+    fn opener_lift_context_carries_the_current_frame_tick() {
+        let (mut d, mut rig, _) = booted();
+        let entry = d.nav.top_page().expect("top page").id;
+        d.frame_with(&mut rig, tick(12_345), vec![], vec![], &mut NoTap, false);
+        assert_eq!(
+            d.opener_parts(entry, None).tick.ms,
+            12_345,
+            "Z::OPENER lift must see the live frame clock so time-driven chrome alpha stays accurate after scrubbing",
+        );
     }
 }

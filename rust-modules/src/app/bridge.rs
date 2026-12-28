@@ -1737,6 +1737,11 @@ impl Bridge<'_> {
         self.mounter.player_menu_anchor = anchor;
     }
 
+    /// The HUD button the next player menu morphs from — see [`AppMounter::player_menu_opener`].
+    pub(crate) fn seed_player_menu_opener(&mut self, opener: Option<plx_screens::player::overlay::PlayerMenuOpener>) {
+        self.mounter.player_menu_opener = opener;
+    }
+
     /// The folded rows the next More menu lists — see [`AppMounter::player_more_folds`]. Empty clears them, for the
     /// reason [`Self::seed_player_menu_anchor`] clears its rect.
     pub(crate) fn seed_player_more_folds(&mut self, folded: Vec<plx_appkit::more_menu::FoldedRow>) {

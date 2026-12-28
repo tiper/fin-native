@@ -429,19 +429,16 @@ fn a_morphing_popover_is_one_surface_and_settles_both_ways() {
     let f = pop.morph_frame(Some(pill), panel, RAD).unwrap();
     assert!((f.radius - RAD).abs() < 0.05 && (f.rect.h - panel.h).abs() < 0.5, "the morph ends on the caller's radius");
     pop.dismiss();
-    // a close BULGES (iOS: ~7% of the travel at ~33 ms, `popover_morph::BULGE_KICK_H`) and only shrinks
-    // from ~50 ms on
-    let mut last = f.rect.h * 1.08;
-    for n in 0..240 {
+    // Close has 0% overshoot and shrinks monotonically from frame 0.
+    let mut last = f.rect.h;
+    for _ in 0..240 {
         pop.update(1.0 / 60.0);
         if !pop.visible() {
             break;
         }
         let f = pop.morph_frame(Some(pill), panel, RAD).unwrap();
         one_surface(f);
-        // the slab shrinks into the opener until it is gone; after that the frame is the closed one
-        // (the opener at rest, no glass), which stays until the appear fade lands
-        if f.ground_alpha > 0.0 && n >= 3 {
+        if f.ground_alpha > 0.0 {
             assert!(f.rect.h <= last + 1e-3, "the close only shrinks: {f:?} after {last}");
             last = f.rect.h;
         }
@@ -457,11 +454,9 @@ fn a_morphing_popover_is_one_surface_and_settles_both_ways() {
 /// springs had already pushed its rect ~25 px past the lit opener, so a ~165x62 dark slab hung under
 /// the pill for one frame (5-menus/libsf-zoom n=155 / 247). The rule, over every header opener:
 /// whenever an OPENING glass stands outside the opener's rect, its alpha AND its shadow are the
-/// morph's one fill ramp, so it is never opaque on the frame it first appears. A CLOSE is the
-/// droplet's (owner, 2026-11-17, measured from iOS 26): the frosted slab is whole glass all the way
-/// into the opener, so the ramp does not apply; what is held instead is that once it has arrived
-/// it hangs only in the drain band under the opener (no wider than the drain, no lower than it) and
-/// that the last frame of glass is a bead a fraction of the drain's size, never a slab.
+/// morph's one fill ramp, so it is never opaque on the frame it first appears. On CLOSE, the
+/// frosted slab stays whole glass and collapses monotonically back into the opener with 0%
+/// overshoot, landing on `pill` before hand-back.
 #[test]
 fn the_glass_leaves_every_header_opener_as_a_ramp_and_drains_back_on_close() {
     let _g = plx_base::testlock::serial();
@@ -474,10 +469,10 @@ fn the_glass_leaves_every_header_opener_as_a_ramp_and_drains_back_on_close() {
     ];
     for (name, pill) in openers {
         let panel = crate::popover::cover_opener(pill, (316.0, 400.0), crate::consts::SAFE);
-        let drain = crate::popover_morph::drain_rect(pill);
         let outside = |r: crate::Rect| r.x < pill.x - 1.0 || r.y < pill.y - 1.0 || r.x + r.w > pill.x + pill.w + 1.0 || r.y + r.h > pill.y + pill.h + 1.0;
         let mut pop = crate::popover::Popover::new().morphing();
         pop.open_from(Some(pill));
+        pop.set_morph_panel(panel);
         // the morph begins ON the opener, in its own corner: the lit opener's rect and its round
         // surround (half its height), so the glass first stands exactly under the control
         let begin = pop.morph_frame(Some(pill), panel, RAD).unwrap();
@@ -486,8 +481,10 @@ fn the_glass_leaves_every_header_opener_as_a_ramp_and_drains_back_on_close() {
         for n in 0..240 {
             pop.update(1.0 / 60.0);
             let Some(g) = pop.ground(panel, RAD) else { continue };
-            // the fill ramp is the HEIGHT's (it leads, so the glass draws from the first step): read it off the rect
-            let fill = crate::popover_morph::fill_at(((g.rect.h - pill.h) / (panel.h - pill.h)).clamp(0.0, 1.0));
+            // the fill ramp is the leading axis's (width leads on open): read it off the rect
+            let pw = if panel.w > pill.w { ((g.rect.w - pill.w) / (panel.w - pill.w)).clamp(0.0, 1.0) } else { 1.0 };
+            let ph = if panel.h > pill.h { ((g.rect.h - pill.h) / (panel.h - pill.h)).clamp(0.0, 1.0) } else { 1.0 };
+            let fill = crate::popover_morph::fill_at(pw.max(ph));
             opening.push(g.alpha);
             if outside(g.rect) {
                 assert!(g.alpha <= fill + 1e-4 && g.shadow <= fill + 1e-4,
@@ -497,7 +494,7 @@ fn the_glass_leaves_every_header_opener_as_a_ramp_and_drains_back_on_close() {
         assert!(opening.first().is_some_and(|a| *a < 1.0), "{name}: the first glass frame is not opaque: {opening:?}");
         assert!(opening.windows(2).all(|w| w[1] >= w[0] - 1e-4), "{name}: the glass only strengthens while opening");
         pop.dismiss();
-        let mut bead = None;
+        let mut last_rect = None;
         for _ in 0..240 {
             pop.update(1.0 / 60.0);
             if !pop.visible() {
@@ -507,10 +504,13 @@ fn the_glass_leaves_every_header_opener_as_a_ramp_and_drains_back_on_close() {
             if f.ground_alpha <= 0.0 {
                 continue;
             }
-            bead = Some(f.rect);
+            last_rect = Some(f.rect);
         }
-        let bead = bead.expect("the close draws glass");
-        assert!(bead.w * bead.h <= 0.15 * drain.w * drain.h, "{name}: the last glass frame {bead:?} is a bead, not a slab (drain {drain:?})");
+        let last_rect = last_rect.expect("the close draws glass");
+        assert!(
+            (last_rect.w - pill.w).abs() < 12.0 && (last_rect.h - pill.h).abs() < 8.0,
+            "{name}: the last glass frame {last_rect:?} sits right back on the opener {pill:?}"
+        );
         let end = pop.morph_frame(Some(pill), panel, RAD).unwrap();
         assert_eq!((end.rect, end.radius, end.ground_alpha, end.opener_alpha), (pill, pill.h * 0.5, 0.0, 1.0),
             "{name}: the close lands on the opener's rect and corner, the opener whole");

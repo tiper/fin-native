@@ -824,6 +824,30 @@ struct Lift {
     spring: Spring,
 }
 
+/// The focused row's selection pill in screen coordinates, for a morphing menu's continuous
+/// focus-pill transition from the white opener button into the selected row highlight and back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FocusPill {
+    pub rect: Rect,
+    pub radius: f32,
+    pub fill: [f32; 4],
+    pub alpha: f32,
+}
+
+/// How an enclosing morphing menu overrides this table's focus pill and intermediate-row dimming
+/// while the morph runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphPill {
+    /// Gliding white pill's `(top, bottom)` in unzoomed `frame` coordinates.
+    pub y_band: (f32, f32),
+    /// Extra opacity multiplier (`0..=1`) applied to non-selected rows, headers, and dividers so
+    /// intermediate items dim ahead of the returning white pill on close.
+    pub non_selected_alpha: f32,
+    /// When `true` (closing), only the originally selected row flips to dark ink over the pill;
+    /// intermediate rows the pill passes over never falsely highlight.
+    pub selected_only_ink: bool,
+}
+
 pub struct TableView {
     pub sections: Vec<Section>,
     /// Optional empty-state copy; an empty string leaves it to the surrounding narrative.
@@ -1644,6 +1668,10 @@ impl TableView {
     /// asks, not with a second spring (the ink would start leading the fill). A table that does not
     /// hold focus draws no pill and so covers nothing. At rest on a row the answer is exactly 1.
     fn pill_cover(&self, cy: f32, h: f32) -> f32 {
+        self.pill_cover_band(cy, h, self.hl_top.pos, self.hl_bot.pos)
+    }
+
+    fn pill_cover_band(&self, cy: f32, h: f32, pill_top: f32, pill_bot: f32) -> f32 {
         if !self.shared_pill() {
             return 0.0;
         }
@@ -1652,7 +1680,7 @@ impl TableView {
         if bot <= top {
             return 0.0;
         }
-        ((self.hl_bot.pos.min(bot) - self.hl_top.pos.max(top)) / (bot - top)).clamp(0.0, 1.0)
+        ((pill_bot.min(bot) - pill_top.max(top)) / (bot - top)).clamp(0.0, 1.0)
     }
 
     /// Is the table's shared sliding pill on screen? It is while the list holds focus, EXCEPT under a
@@ -2007,10 +2035,52 @@ impl TableView {
         self.scroll.pos
     }
 
+    /// The focused row's selection pill in screen coordinates for `frame`, when this table draws
+    /// its shared sliding pill inside the visible viewport. Used by a morphing menu to flow the
+    /// white opener button continuously into the selected row's highlight pill and back.
+    pub fn focus_pill(&self, frame: Rect) -> Option<FocusPill> {
+        if self.n_rows() == 0 || !self.shared_pill() {
+            return None;
+        }
+        let top0 = frame.y + TOP_PAD;
+        let scroll = self.scroll.pos;
+        let py0 = top0 + self.hl_top.pos - scroll;
+        let py1 = top0 + self.hl_bot.pos - scroll;
+        let rect = Rect::new(
+            frame.x + SIDE,
+            py0,
+            frame.w - 2.0 * SIDE,
+            (py1 - py0).max(1.0),
+        );
+        if rect.y + rect.h <= frame.y || rect.y >= frame.y + frame.h {
+            return None;
+        }
+        let fade = Self::top_edge_alpha(py0 - PILL_INSET + ROW_INK_PAD, frame.y);
+        let group_a = if self.sections.get(self.section_of_row(self.sel)).is_some_and(|s| s.dim) {
+            GROUP_DIM_A
+        } else {
+            1.0
+        };
+        Some(FocusPill { rect, radius: self.pill_rad(), fill: self.focus_fill(), alpha: fade * group_a })
+    }
+
     /// Draw as a PANEL: a popover or menu whose `frame` is a real edge, so rows are scissored to it
     /// and fade out before the scissor can reach their ink ([`Self::bottom_edge_alpha`]).
     pub fn draw(&self, p: Painter, frame: Rect, measure: &dyn plx_machine::machine::Measure) {
-        self.draw_in(p, frame, false, measure)
+        self.draw_in(p, frame, false, None, measure)
+    }
+
+    /// [`Self::draw`] while an enclosing morphing menu draws the continuous white focus pill itself:
+    /// `morph_pill` supplies the gliding pill's unzoomed `frame` y-band and close-time dimming so
+    /// this table skips its own duplicate pill and never falsely highlights intermediate rows.
+    pub fn draw_with_pill_override(
+        &self,
+        p: Painter,
+        frame: Rect,
+        morph_pill: Option<MorphPill>,
+        measure: &dyn plx_machine::machine::Measure,
+    ) {
+        self.draw_in(p, frame, false, morph_pill, measure)
     }
 
     /// Draw as a PAGE's content column (`TablePart`, the Filmography page): `frame` ends at the
@@ -2019,10 +2089,17 @@ impl TableView {
     /// below it empty). The TOP still dissolves ([`Self::top_edge_alpha`]), and layout, scrolling
     /// and hit rects are the same as [`Self::draw`]'s — only what is DRAWN below `frame` differs.
     pub fn draw_page(&self, p: Painter, frame: Rect, measure: &dyn plx_machine::machine::Measure) {
-        self.draw_in(p, frame, true, measure)
+        self.draw_in(p, frame, true, None, measure)
     }
 
-    fn draw_in(&self, p: Painter, frame: Rect, page: bool, measure: &dyn plx_machine::machine::Measure) {
+    fn draw_in(
+        &self,
+        p: Painter,
+        frame: Rect,
+        page: bool,
+        pill_override: Option<MorphPill>,
+        measure: &dyn plx_machine::machine::Measure,
+    ) {
         if self.n_rows() == 0 {
             Label::new(
                 self.empty_text.as_ref().map_or_else(|| plx_os::i18n::msg::widgets_tracks_empty_c().as_ptr(), |s| s.as_ptr()),
@@ -2070,7 +2147,7 @@ impl TableView {
             frame.w - 2.0 * SIDE,
             (py1 - py0).max(1.0),
         );
-        if self.shared_pill() && pill.y + pill.h > vis_top && pill.y < vis_bot {
+        if pill_override.is_none() && self.shared_pill() && pill.y + pill.h > vis_top && pill.y < vis_bot {
             // fades with its row's ink under the top edge (focus keeps a row of context above it,
             // so this only shows while the scroll is still catching up)
             let fade = Self::top_edge_alpha(py0 - PILL_INSET + ROW_INK_PAD, vis_top);
@@ -2083,6 +2160,10 @@ impl TableView {
                 fill,
             );
         }
+        let (cover_top, cover_bot) = match pill_override {
+            Some(mp) => (mp.y_band.0 - top0 + scroll, mp.y_band.1 - top0 + scroll),
+            None => (self.hl_top.pos, self.hl_bot.pos),
+        };
 
         // ---- headers + rows ----
         // `late` is the second pass: only a LIFTED row is drawn in it, over every row it passes.
@@ -2091,6 +2172,15 @@ impl TableView {
             // walk, so header, accessory, rows, marks and read-outs can never dim out of step.
             let sy = top0 + cy - scroll;
             let p = self.event_painter(p, gi, si);
+            let p = match pill_override {
+                Some(mp) if gi != self.sel && mp.non_selected_alpha < 1.0 => {
+                    if mp.non_selected_alpha <= 0.0 {
+                        return;
+                    }
+                    p.alpha(mp.non_selected_alpha)
+                }
+                _ => p,
+            };
             if gi == WALK_DIVIDER {
                 // the hairline between this section and the one above, headed or not, centred in
                 // the `DIV_H` gap; it fades with the group like everything else in it
@@ -2247,8 +2337,16 @@ impl TableView {
             // the moment focus moved to the Sources panel's level pills. `focused` stays the
             // SELECTION (the marquee runs on the selected row).
             let focused = gi == self.sel && self.list_focused;
-            // under its own pill a lifted row is fully on it, whatever the shared pill is doing
-            let cover = if lifted { f32::from(u8::from(self.list_focused)) } else { self.pill_cover(cy, h) };
+            // under its own pill a lifted row is fully on it, whatever the shared pill is doing;
+            // during a menu close, intermediate rows the returning pill passes over keep light ink
+            // so they never read as newly selected.
+            let cover = if lifted {
+                f32::from(u8::from(self.list_focused))
+            } else if pill_override.is_some_and(|mp| mp.selected_only_ink && gi != self.sel) {
+                0.0
+            } else {
+                self.pill_cover_band(cy, h, cover_top, cover_bot)
+            };
             // `cross` at the ends is exact, so a row at rest on either side is the colour it always was
             let on_pill = |rest, over| Self::covered_color(rest, over, cover);
             // a disabled row keeps its soft ink under the pill (the ghost): secondary, not near-black

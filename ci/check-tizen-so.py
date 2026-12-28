@@ -689,7 +689,7 @@ SO_MAX_BYTES = {
     ("x86_64", "tvdev"): 55_000_000,
     ("x86_64", "release"): 40_000_000,
     ("armv7", "tvdev"): 55_000_000,
-    ("armv7", "release"): 32_500_000,
+    ("armv7", "release"): 32_500_000 + 1_000_000,  # FinNative: its Jellyfin layer on top
 }
 FFMPEG_MAX_TOTAL_BYTES = {
     "x86_64": 2_500_000,
