@@ -3117,6 +3117,9 @@ pub struct AppMounter {
     /// a seed like `player_hud_ms` and for the same reason: the canonical `PlayerOverlayArg` is the panel's
     /// KIND, so a rect of floats cannot ride on it. `None` mounts the menu at its own default.
     pub player_menu_anchor: Option<plx_ui::Rect>,
+    /// **The single HUD button the NEXT player menu morphs out of** (`PlayerScreen::menu_opener`),
+    /// consumed beside `player_menu_anchor` by the overlay mount.
+    pub player_menu_opener: Option<crate::player::overlay::PlayerMenuOpener>,
     /// **The folded rows the NEXT More menu lists** ([`plx_appkit::more_menu::folded_rows`], computed by the app at the
     /// press from the compiled package and the playing item's predicates): a seed beside the anchor, consumed by
     /// the same mount and for the same reason. Empty for classic, for a menu opened without a player HUD under it
@@ -3163,9 +3166,10 @@ where
             AppArg::WatchlistMenu(arg) => Box::new(crate::watchlist::menu::WatchlistMenuScreen::new(entry, *arg)),
             AppArg::PlayerOverlay(arg) => {
                 let offer_search = H::subtitle_search(cx).is_some();
-                Box::new(crate::player::overlay::PlayerOverlayScreen::new_captured(
+                Box::new(crate::player::overlay::PlayerOverlayScreen::new_captured_with_opener(
                     H::session(cx), H::metadata(cx), entry, arg.kind, offer_search,
-                    self.player_menu_anchor.take(), std::mem::take(&mut self.player_more_folds), H::screen_inputs(cx)))
+                    self.player_menu_anchor.take(), self.player_menu_opener.take(),
+                    std::mem::take(&mut self.player_more_folds), H::screen_inputs(cx)))
             }
             AppArg::AltSources(arg) => Box::new(
                 crate::alt_sources::AltSourcesScreen::new(entry, arg.clone(), H::metadata(cx)),

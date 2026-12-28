@@ -491,7 +491,7 @@ impl PlayerScreen {
             };
             for i in 0..g.len as u32 {
                 let elem = Self::elem_of(g.id, i);
-                let Some(p) = self.place_in(&geo, &elem, f.cx) else { continue };
+                let Some(p) = self.place_in(&geo, &elem, f.cx, At::Drawn) else { continue };
                 f.stop(
                     plx_ui::Painter::root(),
                     Stop {
@@ -2615,6 +2615,13 @@ impl PlayerScreen {
     /// region (the failure read-out's quality entry has no disc). `None` where the package has no state for
     /// the frame, and for a panel that is not a menu: the mount then uses the menu's own default.
     pub fn menu_anchor(&self, kind: overlay::OverlayKind, chapters: bool) -> Option<Rect> {
+        self.menu_opener(kind, chapters).map(|m| m.anchor)
+    }
+
+    /// [`Self::menu_anchor`] paired with the single HUD control (`PlayerMenuOpener`) the shared
+    /// morph grows out of and collapses back into (`None` when the failure read-out owns the frame
+    /// or the transport row is hidden).
+    pub fn menu_opener(&self, kind: overlay::OverlayKind, chapters: bool) -> Option<overlay::PlayerMenuAnchor> {
         let command = match kind {
             overlay::OverlayKind::Tracks { .. } => "open_tracks",
             overlay::OverlayKind::More { .. } => "open_more",
@@ -2629,8 +2636,45 @@ impl PlayerScreen {
             .and_then(|id| id.as_deref())
             .and_then(index_of)
             .filter(|&i| state.controls[i].command == command);
-        let opener = held.or_else(|| state.controls.iter().position(|c| c.command == command));
-        Some(opener.and_then(|i| state.menu_anchor(i)).unwrap_or(state.standin.row))
+        let anchor_opener = held.or_else(|| state.controls.iter().position(|c| c.command == command));
+        let anchor = anchor_opener.and_then(|i| state.menu_anchor(i)).unwrap_or(state.standin.row);
+        // For the morph's visual origin, match the specific tab's disc (Audio vs Subtitles) when
+        // opened by shortcut rather than by pressing a focused disc directly.
+        let tab_opener = match kind {
+            overlay::OverlayKind::Tracks { tab } => {
+                let want = if tab == 0 {
+                    plx_appkit::player_hud::command::TrackTab::Audio
+                } else {
+                    plx_appkit::player_hud::command::TrackTab::Subtitles
+                };
+                state.controls.iter().position(|c| {
+                    c.act == Some(plx_appkit::player_hud::command::HudCommand::OpenTracks(want))
+                })
+            }
+            _ => None,
+        };
+        let morph_opener = held.or(tab_opener).or(anchor_opener);
+        let opener = (!plx_appkit::player_hud::readout_owns_frame(self.busy) && self.middle_up())
+            .then(|| {
+                let c = state.controls.get(morph_opener?)?;
+                let row_i = state.row_ids.iter().position(|id| id.as_deref() == Some(c.id.as_str()))?;
+                let btn = i32::try_from(row_i).ok()?;
+                let s = self.row.scale(btn, Default::default());
+                let (w, h) = (c.rect.w * s, c.rect.h * s);
+                let rect = Rect::new(c.rect.cx() - w * 0.5, c.rect.cy() - h * 0.5, w, h);
+                let fill = match c.focus {
+                    plx_appkit::hud_format::compile::Focus::Accent => Some(plx_ui::theme::ACCENT),
+                    plx_appkit::hud_format::compile::Focus::Ring => None,
+                };
+                Some(overlay::PlayerMenuOpener {
+                    host: self.entry,
+                    elem: plx_appkit::player_hud::control_elem(btn),
+                    rect,
+                    fill,
+                })
+            })
+            .flatten();
+        Some(overlay::PlayerMenuAnchor { anchor, opener })
     }
 
     /// **The folded rows More's root lists** for the content playing: the commands the compiled package places in
@@ -2808,11 +2852,48 @@ impl PlayerScreen {
     /// Where `key` sits, read off the frame's [`HudGeometry`] and so measuring nothing itself: the
     /// scrubber's grab band, the row's item `i` at the rect it is DRAWN at (a disabled or absent
     /// disc has none), a tab's pill, or the failure read-out's control.
+    fn row_control_dy<H: PlayerLike + crate::registry::MetadataLike>(
+        &self,
+        cx: &Cx<'_, H>,
+        btn: i32,
+    ) -> f32 {
+        let ps = H::session(cx);
+        let now = cx.tick.ms;
+        let mut model = self.model;
+        model.skip_progress = (self.draw_slot().automatic_marker().is_some() && self.auto_skip.pending())
+            .then(|| self.auto_skip.progress());
+        let frame = plx_appkit::player_hud::render::Frame {
+            entry: self.entry,
+            press: plx_machine::machine::PressRead {
+                scale: cx.press.scale, identity: cx.press.identity,
+                live: cx.press.live, active: cx.press.active,
+                is_long: cx.press.is_long, held_ms: cx.press.held_ms,
+                owner: cx.press.owner.and_then(|k| k.elem.index().map(|elem| plx_machine::machine::FocusKey { entry: k.entry, elem })),
+            },
+            ps,
+            model: &model,
+            up: &self.up_next,
+            open: self.hud.sections.bits(),
+            slot: self.draw_slot(),
+            busy: self.room_line.busy(self.busy),
+            focus: self.hud.nav.focus,
+            btn: self.hud.nav.btn,
+            tab: self.hud.nav.tab,
+            now,
+            transport: self.middle_up(),
+            measure: cx.measure,
+            meta: H::metadata(cx),
+            room_line: self.route_notice.shown(now).or_else(|| self.room_line.shown(now)),
+        };
+        plx_appkit::player_hud::render::row_control_dy(&self.compiled, &frame, &self.row, btn)
+    }
+
     fn place_in<H: PlayerLike + crate::registry::MetadataLike>(
         &self,
         geo: &HudGeometry,
         key: &u32,
         cx: &Cx<'_, H>,
+        at: At,
     ) -> Option<Placed> {
         use player_hud::{ELEM_FAILURE_BASE, ELEM_FAILURE_END, ELEM_SCRUB, ELEM_TAB_BASE};
         if self.repair_alert.visible() {
@@ -2820,25 +2901,43 @@ impl PlayerScreen {
             let rect = self.repair_rect(*key == REPAIR_CONFIRM, cx.measure);
             return Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: None });
         }
-        let rect = match *key {
-            e if e == ELEM_SCRUB => geo.grab,
+        let (rect, rest_rect) = match *key {
+            e if e == ELEM_SCRUB => (geo.grab, geo.grab),
             e if let Some(index) = player_hud::row_index(e) => {
                 if !self.row_enabled(index) { return None; }
-                geo.items.get(index as usize).copied().flatten()?
+                let rest = geo.items.get(index as usize).copied().flatten()?;
+                let drawn = if at == At::Drawn {
+                    let press = plx_machine::machine::PressRead {
+                        scale: cx.press.scale, identity: cx.press.identity,
+                        live: cx.press.live, active: cx.press.active,
+                        is_long: cx.press.is_long, held_ms: cx.press.held_ms,
+                        owner: cx.press.owner.and_then(|k| k.elem.index().map(|elem| plx_machine::machine::FocusKey { entry: k.entry, elem })),
+                    };
+                    let s = self.row.scale(index, press);
+                    let dy = self.row_control_dy(cx, index);
+                    let (w, h) = (rest.w * s, rest.h * s);
+                    Rect::new(rest.cx() - w * 0.5, rest.cy() + dy - h * 0.5, w, h)
+                } else {
+                    rest
+                };
+                (drawn, rest)
             }
             e if (ELEM_TAB_BASE..ELEM_FAILURE_BASE).contains(&e) => {
-                geo.tabs.get((e - ELEM_TAB_BASE) as usize).copied().flatten()?
+                let r = geo.tabs.get((e - ELEM_TAB_BASE) as usize).copied().flatten()?;
+                (r, r)
             }
             e if (ELEM_FAILURE_BASE..ELEM_FAILURE_END).contains(&e) => {
-                self.presentation.failure.as_ref()?.frames(cx.measure)[(e - ELEM_FAILURE_BASE) as usize]?
+                let r = self.presentation.failure.as_ref()?.frames(cx.measure)[(e - ELEM_FAILURE_BASE) as usize]?;
+                (r, r)
             }
             e if (player_hud::ELEM_SECTION_BASE..player_hud::ELEM_SECTION_END).contains(&e) => {
                 let chapters = plx_appkit::chapters_panel::has_chapters(H::metadata(cx));
-                self.section_rects(chapters).get((e - player_hud::ELEM_SECTION_BASE) as usize).copied()?
+                let r = self.section_rects(chapters).get((e - player_hud::ELEM_SECTION_BASE) as usize).copied()?;
+                (r, r)
             }
             _ => return None,
         };
-        Some(Placed { rect, rest_rect: rect, clip: Rect::FULL, index: None })
+        Some(Placed { rect, rest_rect, clip: Rect::FULL, index: None })
     }
 
     /// The word that names item `i` of the control row in an id (`player_hud::geometry::row_word`): the
@@ -2992,7 +3091,7 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Focusable<H> for PlayerScree
             return self.row.strip_shelf()?.place(cx, &src, key, Self::strip_frame(&geo), at);
         }
         let geo = self.hud_geometry(cx);
-        self.place_in(&geo, key, cx)
+        self.place_in(&geo, key, cx, at)
     }
     fn reconcile(&self, want: FocusKey<u32>, _cx: &Cx<'_, H>) -> FocusKey<u32> {
         if player_hud::row_index(want.elem).is_some_and(|i| !self.row_enabled(i)) {
@@ -3318,6 +3417,42 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Screen<H> for PlayerScreen {
             self.repair_alert.draw(cancel, affirm, f.measure, f.route_navigation(), f.press);
         }
         self.record_stops(f, hud_drawn);
+    }
+    fn redraw_focused(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {
+        let Some(key) = focus.filter(|k| k.entry == self.entry) else { return };
+        let Some(btn) = plx_appkit::player_hud::row_index(key.elem) else { return };
+        let ps = H::session(f.cx);
+        let now = f.cx.tick.ms;
+        if plx_media::route::is_live(ps) || !self.hud_drawn(ps, now) {
+            return;
+        }
+        let mut model = self.model;
+        model.skip_progress = (self.draw_slot().automatic_marker().is_some() && self.auto_skip.pending())
+            .then(|| self.auto_skip.progress());
+        let frame = plx_appkit::player_hud::render::Frame {
+            entry: self.entry,
+            press: plx_machine::machine::PressRead {
+                scale: f.press.scale, identity: f.press.identity,
+                live: f.press.live, active: f.press.active,
+                is_long: f.press.is_long, held_ms: f.press.held_ms,
+                owner: f.press.owner,
+            },
+            ps,
+            model: &model,
+            up: &self.up_next,
+            open: self.hud.sections.bits(),
+            slot: self.draw_slot(),
+            busy: self.room_line.busy(self.busy),
+            focus: GROUP_ROW,
+            btn,
+            tab: self.hud.nav.tab,
+            now,
+            transport: self.middle_up(),
+            measure: f.measure,
+            meta: H::metadata(f.cx),
+            room_line: self.route_notice.shown(now).or_else(|| self.room_line.shown(now)),
+        };
+        plx_appkit::player_hud::render::draw_lifted_row_control(&self.compiled, &frame, &self.row, f.painter, btn);
     }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::VideoPlane

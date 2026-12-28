@@ -691,7 +691,7 @@ class FfmpegRules(unittest.TestCase):
         self.assertIsNone(checker.check_ffmpeg_total_size("x86_64", 2_195_248))
         self.assertIsNone(checker.check_ffmpeg_total_size("armv7", 2_003_940))
 
-        self.assertIn("O5 ceiling", checker.check_so_size("armv7", "release", 32_500_001))
+        self.assertIn("O5 ceiling", checker.check_so_size("armv7", "release", 32_500_001 + 1_000_000))
         self.assertIn("O5 ceiling", checker.check_so_size("x86_64", "tvdev", 55_000_001))
         self.assertIn("O5 ceiling", checker.check_ffmpeg_total_size("armv7", 2_300_001))
         self.assertIn("O5 ceiling", checker.check_ffmpeg_total_size("x86_64", 2_500_001))

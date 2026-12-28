@@ -28,7 +28,8 @@
 //! only BACK at the root dismisses; its replay canon carries the page path like Tracks'.
 //!
 //! **The `Focusable` half is real now (restructure phase 12, D2).** Each panel is the one menu component
-//! ([`plx_ui::menu::Menu`], `Host::Video`: a flat card over the picture, no glass and no morph), which answers the
+//! ([`plx_ui::menu::Menu`], `Host::Video`: a flat card over the picture, no glass; morphs from its HUD button via
+//! `Menu::set_video_morph` when opened from a visible control, else fades and rises), which answers the
 //! Engine's query protocol (§7.1) over its real row geometry, and the card, its stack of pages, its sizing and its
 //! radius are the component's, never this screen's; what stays here is the HUD's timing, the key ladder and the
 //! transport keys. And [`PlayerOverlayScreen::step`] no
@@ -224,10 +225,30 @@ pub enum Panel {
     Room(super::room_panel::RoomMenuState),
 }
 
+/// The HUD button a player menu grows out of and collapses back into (`Menu::set_video_morph`
+/// + `Screen::opener` / `Z::OPENER` lift).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerMenuOpener {
+    pub host: EntryId,
+    pub elem: u32,
+    pub rect: Rect,
+    pub fill: Option<[f32; 4]>,
+}
+
+/// Both halves a player menu mount reads from the compiled HUD: `anchor` (the widened segment
+/// rect that fixes settled placement under `Placement::PLAYER_MENU`) and `opener` (the single
+/// button disc/pill the morph grows out of, `None` when opened with no HUD control on screen).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerMenuAnchor {
+    pub anchor: Rect,
+    pub opener: Option<PlayerMenuOpener>,
+}
+
 pub struct PlayerOverlayScreen {
     entry: EntryId,
     kind: OverlayKind,
     panel: Panel,
+    opener: Option<PlayerMenuOpener>,
     /// The cadence a HELD direction walks this panel's list at. The loop's own client-side repeat
     /// timer used to do this at 110 ms for exactly these four panels; the dispatcher delivers the
     /// hardware's ~50 ms `Edge::Repeat` instead, so the surface applies the cadence itself
@@ -331,6 +352,21 @@ impl PlayerOverlayScreen {
         folded: Vec<plx_appkit::more_menu::FoldedRow>,
         inputs: &crate::registry::ScreenInputs,
     ) -> Self {
+        Self::new_captured_with_opener(ps, meta, entry, kind, offer_search, anchor, None, folded, inputs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_captured_with_opener(
+        ps: &plx_media::route::PlaybackSession,
+        meta: plx_data::metadata::MetadataView<'_>,
+        entry: EntryId,
+        kind: OverlayKind,
+        offer_search: bool,
+        anchor: Option<Rect>,
+        opener: Option<PlayerMenuOpener>,
+        folded: Vec<plx_appkit::more_menu::FoldedRow>,
+        inputs: &crate::registry::ScreenInputs,
+    ) -> Self {
         let anchor = anchor.unwrap_or_else(menu_anchor);
         let panel = match kind {
             OverlayKind::Tracks { tab } => Panel::Tracks(plx_base::diag::spans::span("tmnew", || {
@@ -342,8 +378,12 @@ impl PlayerOverlayScreen {
                     edge: inputs.preference::<SubtitleEdgePref>(),
                     background: inputs.preference::<SubtitleBackgroundPref>(),
                 };
-                plx_appkit::track_menu::TrackMenuState::new_with_preferences(ps, meta, tab, subtitle_yours_langs(ps, meta), offer_search,
-                                    prefs, inputs.system_face, anchor)
+                let mut tracks = plx_appkit::track_menu::TrackMenuState::new_with_preferences(ps, meta, tab, subtitle_yours_langs(ps, meta), offer_search,
+                                    prefs, inputs.system_face, anchor);
+                if let Some(op) = opener {
+                    tracks.set_morph_opener(op.rect, op.fill);
+                }
+                tracks
             })),
             // A quality entry is the ordinary menu under Force Direct Play, which offers no
             // Quality section so there is no rung to land on, and so is a Speed entry when the
@@ -351,18 +391,29 @@ impl PlayerOverlayScreen {
             OverlayKind::More { page } => {
                 let mut more = plx_appkit::more_menu::MoreMenuState::new_folded_with_quality(ps, page, folded, inputs.preference::<plx_plex::plex::session::QualityPref>(), anchor);
                 more.offer_room(ps, room_row(&inputs.watch_party, ps));
+                if let Some(op) = opener {
+                    more.set_morph_opener(op.rect, op.fill);
+                }
                 Panel::More(more)
             }
-            OverlayKind::WatchParty => Panel::Room(super::room_panel::RoomMenuState::new(std::sync::Arc::clone(&inputs.watch_party), anchor)),
+            OverlayKind::WatchParty => {
+                let mut room = super::room_panel::RoomMenuState::new(std::sync::Arc::clone(&inputs.watch_party), anchor);
+                if let Some(op) = opener {
+                    room.set_morph_opener(op.rect, op.fill);
+                }
+                Panel::Room(room)
+            }
             OverlayKind::Timing => {
                 let (lo, hi) = plx_media::player::subtitle_offset_range_ms();
                 Panel::Timing(TimingCapsule::new(plx_media::player::subtitle_offset_ms(), lo, hi))
             }
         };
+        let opener = (!matches!(kind, OverlayKind::Timing)).then_some(opener).flatten();
         Self {
             entry,
             kind,
             panel,
+            opener,
             repeat: RepeatGate::IDLE,
             suppressed: false,
         }
@@ -819,6 +870,24 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Machine<H> 
         // machine's decisions here and asks for a change through an effect, never by writing them.
         let ps = H::session(cx);
         match ev {
+            ScreenEvent::Mount => {
+                match &mut self.panel {
+                    Panel::Tracks(p) => { p.step(ps, H::metadata(cx), Event::Opening); }
+                    Panel::More(p) => { p.step(ps, Event::Opening); }
+                    Panel::Room(p) => { p.step(Event::Opening); }
+                    Panel::Timing(_) => {}
+                }
+                Handled::No
+            }
+            ScreenEvent::Closing => {
+                match &mut self.panel {
+                    Panel::Tracks(p) => { p.step(ps, H::metadata(cx), Event::Closing); }
+                    Panel::More(p) => { p.step(ps, Event::Closing); }
+                    Panel::Room(p) => { p.step(Event::Closing); }
+                    Panel::Timing(_) => {}
+                }
+                Handled::No
+            }
             ScreenEvent::App(crate::registry::AppMsg::PlayerOverlayTrackRow(row)) => {
                 if !self.seat_track_row(*row) { plx_base::eventlog::log("submenuosc: requested row is absent"); }
                 Handled::Yes
@@ -1196,6 +1265,33 @@ impl<H: crate::registry::PlayerLike + crate::registry::MetadataLike> Screen<H> f
             Panel::Tracks(p) => p.menu().pointer_held(),
             Panel::More(p) => p.menu().pointer_held(),
             Panel::Room(p) => p.menu().pointer_held(),
+            Panel::Timing(_) => false,
+        }
+    }
+    fn opener(&self) -> Option<(EntryId, Option<FocusKey<u32>>)> {
+        self.opener.map(|op| (op.host, Some(FocusKey { entry: op.host, elem: op.elem })))
+    }
+    fn opener_rect(&mut self, drawn: Rect) {
+        match &mut self.panel {
+            Panel::Tracks(p) => p.track_opener(drawn),
+            Panel::More(p) => p.track_opener(drawn),
+            Panel::Room(p) => p.track_opener(drawn),
+            Panel::Timing(_) => {}
+        }
+    }
+    fn opener_alpha(&self) -> f32 {
+        match &self.panel {
+            Panel::Tracks(p) => p.menu().opener_alpha(),
+            Panel::More(p) => p.menu().opener_alpha(),
+            Panel::Room(p) => p.menu().opener_alpha(),
+            Panel::Timing(_) => 1.0,
+        }
+    }
+    fn handed_back(&self) -> bool {
+        match &self.panel {
+            Panel::Tracks(p) => p.menu().handed_back(),
+            Panel::More(p) => p.menu().handed_back(),
+            Panel::Room(p) => p.menu().handed_back(),
             Panel::Timing(_) => false,
         }
     }

@@ -2017,13 +2017,14 @@ fn seed_menu_anchor(
     kind: plx_screens::player::overlay::OverlayKind,
 ) {
     let readdress = super::bridge::player_overlay_kind(pages).is_some_and(|up| up.slot() == kind.slot());
-    let anchor = (!readdress)
+    let seeded = (!readdress)
         .then(|| {
             let chapters = plx_appkit::chapters_panel::has_chapters(bridge.metadata_view());
-            super::bridge::player(pages)?.menu_anchor(kind, chapters)
+            super::bridge::player(pages)?.menu_opener(kind, chapters)
         })
         .flatten();
-    bridge.seed_player_menu_anchor(anchor);
+    bridge.seed_player_menu_anchor(seeded.map(|s| s.anchor));
+    bridge.seed_player_menu_opener(seeded.and_then(|s| s.opener));
     // The More menu's folded rows (R2) ride the same press, and are cleared by every other open for the same reason.
     let folded = (!readdress && matches!(kind, plx_screens::player::overlay::OverlayKind::More { .. }))
         .then(|| super::bridge::player(pages).map(|screen| screen.more_folds(bridge.metadata_view())))

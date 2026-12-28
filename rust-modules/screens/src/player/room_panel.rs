@@ -172,6 +172,16 @@ impl RoomMenuState {
         &self.menu
     }
 
+    /// Enable the shared morph animation from the player HUD button `opener`.
+    pub fn set_morph_opener(&mut self, opener: Rect, fill: Option<[f32; 4]>) {
+        self.menu.set_video_morph(opener, fill);
+    }
+
+    /// Track the live drawn rect of the HUD button this menu morphed from (`Screen::opener_rect`).
+    pub fn track_opener(&mut self, drawn: Rect) {
+        self.menu.track_opener(drawn);
+    }
+
     pub fn sel(&self) -> i32 {
         self.menu.form().table.sel
     }
