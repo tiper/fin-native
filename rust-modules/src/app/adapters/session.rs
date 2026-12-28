@@ -2600,6 +2600,8 @@ mod tests {
             .split("fn submit_erase(").next().unwrap();
         let submitted = begin.find("self.submit_erase()").unwrap();
         assert!(begin.find("plx_plex::plex::revoke_all()").unwrap() < submitted);
+        assert!(begin.find("plx_plex::plex::end_session()").unwrap() < begin.find("plx_plex::plex::revoke_all()").unwrap(),
+            "the server session ends while the plaintext grant it rides on is alive");
         assert!(begin.find("plx_plex::plex::session::revoke_cached_session()").unwrap() < submitted);
         let worker = source.split("fn submit_erase(").nth(1).unwrap()
             .split("pub(crate) fn take_erased(").next().unwrap();
