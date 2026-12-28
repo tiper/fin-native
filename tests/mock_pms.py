@@ -244,6 +244,17 @@ direct-play probe (`directPlay=1`) is answered as ever. It is how the app's last
 audio decode after every conversion was refused, S4) is reached on a television; flippable live
 through `POST /_mock/config` (`{"refuse_conversions": true}`).
 
+`--video-remux-only` models PMS *Settings → Transcoder → Disable video stream transcoding*
+(`TranscoderCanOnlyRemuxVideo=1`, `docs/pms-api.md` §6b): `GET /` (never `/identity`) includes
+`transcoderVideoRemuxOnly: true`, and any library `/decision` with `directPlay=0` that asks for a
+video re-encode (`directStream=0`, `subtitles=burn`, `videoResolution`, or `maxVideoBitrate`)
+answers `generalDecisionCode=2000` / `transcodeDecisionCode=4010` with PMS's simultaneous-limit
+text, while a plain copy remux (`directPlay=0&directStream=1&directStreamAudio=1`, no caps) still
+answers `1000`. `--video-transcode-limit` returns the identical `2000`/`4010` refusal on video
+re-encodes WITHOUT setting `transcoderVideoRemuxOnly` on `GET /` (modelling a busy simultaneous
+video-transcode cap). Both are flippable live via `POST /_mock/config`
+(`{"video_remux_only": true, "video_transcode_limit": false}`).
+
 Five fixed fixture movies (own section id 3, so ordinary section/rail counts and hashes over
 sections 1/2 are untouched, but each is reachable directly at its ratingKey) exercise the offering
 and fallback rules:
@@ -3484,6 +3495,11 @@ class MockPms:
         # `--refuse-conversions`: every /decision asking the server to convert (`directPlay=0`) is
         # refused with generalDecisionCode=2000; a direct-play probe is unaffected.
         self.refuse_conversions = False
+        # `--video-remux-only` / `--video-transcode-limit` (`docs/pms-api.md` §6b): refuse library
+        # `/decision` video re-encodes with 2000/4010 while allowing copy remuxes; only
+        # `video_remux_only` advertises `transcoderVideoRemuxOnly: true` on `GET /`.
+        self.video_remux_only = False
+        self.video_transcode_limit = False
         # `--transcode-fixture PATH`: serve this file (Range/206 supported) for every
         # /video/:/transcode/universal/start* request instead of the plain 404.
         self.transcode_fixture = None
@@ -3909,7 +3925,7 @@ class MockPms:
                 return j({"error": "invalid JSON body"}, 400)
             if not isinstance(patch, dict):
                 return j({"error": "body must be a JSON object"}, 400)
-            allowed = {"refuse_enhancements", "ignore_enhancements", "refuse_conversions", "plex_pass", "viewer_intro_skip", "viewer_credits_skip", "allow_media_deletion", "refuse_media_deletion", "fail_media_deletion"}
+            allowed = {"refuse_enhancements", "ignore_enhancements", "refuse_conversions", "video_remux_only", "video_transcode_limit", "plex_pass", "viewer_intro_skip", "viewer_credits_skip", "allow_media_deletion", "refuse_media_deletion", "fail_media_deletion"}
             unknown = set(patch) - allowed
             if unknown:
                 return j({"error": f"unknown config key(s): {sorted(unknown)}"}, 400)
@@ -4040,10 +4056,11 @@ class MockPms:
             return j(rows)
         catalog = isinstance(lib, CatalogLibrary)
         if p == "/" or p == "/identity":
+            extra = {"transcoderVideoRemuxOnly": True} if (p == "/" and self.video_remux_only) else {}
             return j(self.container(machineIdentifier=lib.machine, friendlyName=lib.friendly,
                                     version="1.41.0.0000-synthetic",
                                     myPlexSubscription=self.plex_pass, allowMediaDeletion=self.allow_media_deletion,
-                                    platform="Linux", myPlex=True))
+                                    platform="Linux", myPlex=True, **extra))
         if method == "DELETE" and len(segs) == 3 and segs[:2] == ["library", "metadata"]:
             if not self.allow_media_deletion or self.refuse_media_deletion:
                 return j({"error": "deletion not permitted"}, 403)
@@ -4441,6 +4458,24 @@ class MockPms:
                     transcodeDecisionCode=4020,
                     transcodeDecisionText="Server declined the conversion.",
                     mdeDecisionCode=2000, Metadata=[]))
+            # `--video-remux-only` / `--video-transcode-limit` (`docs/pms-api.md` §6b): refuse
+            # library `/decision` requests that ask to re-encode the video with PMS's 2000/4010
+            # pair, while letting plain copy remuxes (`directPlay=0&directStream=1`, no caps/burn)
+            # succeed with 1000.
+            if (self.video_remux_only or self.video_transcode_limit) and q.get("directPlay") == "0":
+                asks_video_transcode = (
+                    q.get("directStream") == "0"
+                    or q.get("subtitles") == "burn"
+                    or bool(q.get("videoResolution"))
+                    or bool(q.get("maxVideoBitrate"))
+                )
+                if asks_video_transcode:
+                    return j(self.container(
+                        generalDecisionCode=2000,
+                        generalDecisionText="Neither direct play nor conversion is available.",
+                        transcodeDecisionCode=4010,
+                        transcodeDecisionText="Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.",
+                        mdeDecisionCode=2000, Metadata=[]))
             # #266: a LIVE boostDialog=1 or normalizeLoudness=1 — a `0` or absent param is
             # byte-identical to the branches below, untouched. Measured against PMS 1.43.4 with
             # Plex Pass (design plan M1/M2): whether the request shape was the remux one
@@ -4847,7 +4882,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           plaintext_only_lan=False, advertise_ip=None, advertise_port=None, insecure_fail_mode="handshake",
           authorize_after=None, plex_pass=True, loudness_analysis=True,
           refuse_enhancements=False, ignore_enhancements=False, transcode_fixture=None,
-          refuse_conversions=False, cut_part_after=None, part_range_answers_200=False,
+          refuse_conversions=False, video_remux_only=False, video_transcode_limit=False,
+          cut_part_after=None, part_range_answers_200=False,
           home_hubs=0, home_seasons=False, section_hubs=0, section_hubs_linked=0, decision_delay_ms=0,
           home_users=1, second_account=False, link=(), link_faults=(), shows=6, seasons=2, episodes=6,
           resume_fixture=False, media_next_episode=False, next_episode_remux=False,
@@ -4942,6 +4978,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
     pms.refuse_enhancements = refuse_enhancements
     pms.ignore_enhancements = ignore_enhancements
     pms.refuse_conversions = refuse_conversions
+    pms.video_remux_only = video_remux_only
+    pms.video_transcode_limit = video_transcode_limit
     pms.transcode_fixture = pathlib.Path(transcode_fixture) if transcode_fixture else None
     pms.cut_part_after = cut_part_after
     pms.part_range_answers_200 = part_range_answers_200
@@ -5927,6 +5965,14 @@ def main():
                     help="S4: every /decision that asks the server to convert (directPlay=0) gets the "
                          "server-refusal shape (generalDecisionCode=2000); the direct-play probe is "
                          "answered as ever; also flippable live via POST /_mock/config")
+    ap.add_argument("--video-remux-only", action="store_true",
+                    help="model PMS 'Disable video stream transcoding': emit transcoderVideoRemuxOnly=true "
+                         "on GET / only and answer video-re-encode /decision requests with 2000/4010 while "
+                         "allowing plain copy remuxes; also flippable live via POST /_mock/config")
+    ap.add_argument("--video-transcode-limit", action="store_true",
+                    help="model a busy simultaneous video-transcode cap: answer video-re-encode /decision "
+                         "requests with 2000/4010 without emitting transcoderVideoRemuxOnly on GET /; "
+                         "also flippable live via POST /_mock/config")
     ap.add_argument("--ignore-enhancements", action="store_true",
                     help="#266: a live boostDialog=1/normalizeLoudness=1 is accepted but the "
                          "audio decision stays \"copy\" — an old server that does not act on the "
@@ -6080,6 +6126,8 @@ def main():
                          refuse_enhancements=a.refuse_enhancements,
                          ignore_enhancements=a.ignore_enhancements,
                          refuse_conversions=a.refuse_conversions,
+                         video_remux_only=a.video_remux_only,
+                         video_transcode_limit=a.video_transcode_limit,
                          transcode_fixture=a.transcode_fixture,
                          cut_part_after=a.cut_part_after,
                          part_range_answers_200=a.part_range_answers_200, home_hubs=a.home_hubs,

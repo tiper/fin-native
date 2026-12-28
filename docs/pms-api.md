@@ -1451,6 +1451,62 @@ bare ask.
 
 ---
 
+## 6b. `/decision` refusals and the server's video-transcoding switch (`transcoderVideoRemuxOnly`, PMS 1.43.6.11212)
+
+### Server root flag — `GET /` `transcoderVideoRemuxOnly`
+
+When a PMS owner enables **Settings → Transcoder → Disable video stream transcoding**
+(`TranscoderCanOnlyRemuxVideo=1`), `GET /` (the server root `MediaContainer`) carries:
+
+```json
+"transcoderVideoRemuxOnly": true
+```
+
+Probed live against PMS `1.43.6.11212` for **both owner and guest** accounts:
+- Present as JSON `true` when *Disable video stream transcoding* is on, and **omitted** when off.
+- Carried on `GET /` only (not `/identity`).
+- Read once per server registration in `plx_plex::serverinfo` (leniently deserialized via
+  `de_opt_i64` into `video_remux_only: bool`; absent, `false`, `0`, or a failed fetch all read as
+  `false`).
+
+### Observed `/video/:/transcode/universal/decision` refusal codes
+
+The vendored OpenAPI spec documents only the code classes (`1xxx` playback ok, `2xxx` general
+error, `3xxx` direct-play error, `4xxx` transcode error). The specific refusal codes observed in
+this repository are:
+
+| code | field | meaning / observed PMS wording |
+|---|---|---|
+| `2000` | `generalDecisionCode` | General refusal: *"Neither direct play nor conversion is available."* Terminal refusal on `/decision` except under Force Direct Play when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005`. |
+| `2003` | `transcodeDecisionCode` | Unplayable media / unsupported profile: e.g. *"File is unplayable. DoVi (Profile 5) color space is not supported."* (§4). |
+| `2007` | `generalDecisionCode` | Simultaneous stream limit reached for the user/account. Unconditional refusal (`route::plan::DECISION_STREAM_LIMIT`). |
+| `4007` | `transcodeDecisionCode` | Transcoder cannot convert this item: e.g. *"Cannot convert this item. Implementation for video encoder 'vp9' not found."* (PMS 1.43.3). |
+| `4010` | `transcodeDecisionCode` | Paired with `generalDecisionCode: 2000` and *"Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes."* (probed live on PMS `1.43.6.11212`, owner and guest). |
+
+PMS models *Disable video stream transcoding* as a maximum simultaneous video-transcode limit of 0
+and answers any request that requires re-encoding the video (quality down-switch, subtitle burn-in,
+or codec conversion) with the same `2000`/`4010` pair and limit sentence. The client distinguishes
+"video transcoding disabled on server" from "simultaneous video transcode limit reached" by pairing
+`4010` with the server's cached `transcoderVideoRemuxOnly` flag from `GET /`.
+
+**Unmeasured details:**
+- Whether a video-copy remux (`directPlay=0&directStream=1`, no burn-in, no resolution/bitrate cap)
+  still answers `1000` while `TranscoderCanOnlyRemuxVideo=1` is set (implied by the setting name
+  and modeled that way in `tests/mock_pms.py`, not yet probed live).
+- Whether a non-zero simultaneous video-transcode cap (`TranscoderCanOnlyRemuxVideo=0`, all slots
+  busy) emits the identical `2000`/`4010` text (any `4010` without `transcoderVideoRemuxOnly` falls
+  back to the limit wording regardless).
+- Whether any PMS build emits `"transcoderVideoRemuxOnly": false` or `0` instead of omitting it
+  (the parser treats absent, `false`, and `0` identically).
+
+### Visibility / UI-only rule (zero routing changes)
+
+`video_remux_only` (`plx_plex::serverinfo::video_remux_only_of`) is strictly **visibility and UI
+wording only** — identical to `serverinfo::subscription`'s rule. It never suppresses a `/decision`
+request, alters profile or flavour selection, changes ABR/fallback behavior, or skips retries.
+
+---
+
 ## 7. Progress reporting — `/:/timeline` (DOCUMENTED ONLY, not called live)
 
 Sources: python-plexapi `plexapi/base.py` (`Playable.updateTimeline`,

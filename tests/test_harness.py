@@ -10110,6 +10110,21 @@ impl PersonOwnerGateFixture {
         self.assertIn(base + "alias.rs:1", out)
 
     @_grades("globals")
+    def test_globals_ledger_sees_the_video_remux_only_reader(self):
+        """`serverinfo::video_remux_only_of` reads process-global server facts: a machine takes it as a snapshot value."""
+        r = self._plant_many({
+            "_check_deps_remux_only_direct.rs": "fn read() { plx_plex::plex::serverinfo::video_remux_only_of(sid); }\n",
+            "_check_deps_remux_only_bare.rs": "use plx_plex::plex::serverinfo::video_remux_only_of;\nfn read() { video_remux_only_of(sid); }\n",
+            "_check_deps_remux_only_alias.rs": "use plx_plex::plex::serverinfo::video_remux_only_of as hidden;\nfn read() { hidden(sid); }\n",
+        }, "screens")
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        base = "rust-modules/screens/src/_check_deps_remux_only_"
+        self.assertIn(base + "direct.rs::read::", out)
+        self.assertIn(base + "bare.rs::read::video_remux_only_of", out)
+        self.assertIn(base + "alias.rs:1", out)
+
+    @_grades("globals")
     def test_globals_ledger_sees_the_registry_readers_the_old_closed_list_missed(self):
         """RED: the server registry's roster readers (`server_ids`, `server_roster_gen`, `server_facts_gen`,
         `server_probe_result`), the session cache's two readers (`session::peek_settled`, `session::current_gen`)

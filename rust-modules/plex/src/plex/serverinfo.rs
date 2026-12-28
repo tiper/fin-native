@@ -12,6 +12,9 @@
 //! see [`subscription`]'s doc for why that is a rule and not a gap. "Visibility" includes whether
 //! a Plex Pass feature is OFFERED at all (issue #266's audio enhancement, `route::enhancements_offered`):
 //! the subscription decides that a toggle exists, and never which flavour or profile a stream gets.
+//! Likewise, `video_remux_only` (`transcoderVideoRemuxOnly` on `GET /`) names the cause of a
+//! refusal the server already made and shapes UI visibility/wording only — it never gates a
+//! decision request or alters routing.
 //!
 //! **PER SERVER, keyed the way the registry is.** This was one process-global answer, justified
 //! by "host/port fix at the first install (a later install is only a token swap)" — a premise
@@ -26,10 +29,11 @@
 //!
 //! One fetch per registration: `servers::register` calls [`refresh`] for the server it just
 //! registered — own or shared — so no caller has to remember to. The fetch is `GET /` on that
-//! PMS — probed live against PMS 1.43.3 (2026-08-10): the root `MediaContainer` carries
-//! `"myPlexSubscription": true|false` and `"version": "1.43.3.10861-…"`. Both ride the ordinary
-//! typed client (`get_json`, JSON Accept + the `with_token` choke point), so nothing new touches
-//! the transport and no token can appear here or in the log line.
+//! PMS — probed live against PMS 1.43.3 (2026-08-10) and 1.43.6.11212: the root `MediaContainer`
+//! carries `"myPlexSubscription": true|false`, `"version": "1.43.3.10861-…"`, and (when *Disable
+//! video stream transcoding* is enabled, omitted when off) `"transcoderVideoRemuxOnly": true`.
+//! All ride the ordinary typed client (`get_json`, JSON Accept + the `with_token` choke point), so
+//! nothing new touches the transport and no token can appear here or in the log line.
 
 use super::client::Client;
 use super::servers::ServerId;
@@ -66,6 +70,9 @@ impl Subscription {
 #[derive(Default)]
 struct Entry {
     allow_media_deletion: bool,
+    /// Whether the server advertises `transcoderVideoRemuxOnly` ("Disable video stream
+    /// transcoding") on `GET /`. Visibility/UI wording only; `false` until a fetch reports true.
+    video_remux_only: bool,
     /// The owner's Plex Pass answer, `Unknown` until a fetch lands.
     sub: Subscription,
     /// The server's full build string ("1.43.3.10861-cd85035e7"), "" until its fetch lands.
@@ -75,6 +82,15 @@ struct Entry {
     /// rather than global because two servers' fetches are different questions — a shared server
     /// registered while our own is mid-fetch must not be silently skipped.
     inflight: bool,
+}
+
+/// Complete server-root answer written in one atomic critical section so [`facts_of`] never
+/// observes a torn update across fields.
+struct ServerRoot<'a> {
+    sub: Subscription,
+    version: &'a str,
+    allow_media_deletion: bool,
+    video_remux_only: bool,
 }
 
 /// Every server's [`Entry`], keyed by its registry slot number. A map, not an array indexed by the
@@ -108,6 +124,7 @@ pub fn subscription_of(id: ServerId) -> Subscription {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ServerInfoFacts {
     pub allow_media_deletion: bool,
+    pub video_remux_only: bool,
     pub subscription: Subscription,
     pub version: std::sync::Arc<str>,
 }
@@ -116,9 +133,30 @@ pub fn facts_of(id: ServerId) -> ServerInfoFacts {
     if super::client_for(id).is_none() {
         return ServerInfoFacts::default();
     }
-    with_table(|t| t.get(&id.raw()).map(|e| ServerInfoFacts {
-        subscription: e.sub, version: e.version.clone(), allow_media_deletion: e.allow_media_deletion,
-    }).unwrap_or_default())
+    with_table(|t| {
+        t.get(&id.raw())
+            .map(|e| ServerInfoFacts {
+                subscription: e.sub,
+                version: e.version.clone(),
+                allow_media_deletion: e.allow_media_deletion,
+                video_remux_only: e.video_remux_only,
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Whether a NAMED server reported `transcoderVideoRemuxOnly` (*Disable video stream transcoding*)
+/// on `GET /`. Returns `false` when no client exists, the fetch has not landed, or the server
+/// omitted/cleared the flag.
+///
+/// **Visibility/UI wording only, never routing:** this value only explains refusals PMS already
+/// returned and informs UI visibility; it never gates a `/decision` request or alters playback
+/// routing.
+pub fn video_remux_only_of(id: ServerId) -> bool {
+    if super::client_for(id).is_none() {
+        return false;
+    }
+    with_table(|t| t.get(&id.raw()).is_some_and(|e| e.video_remux_only))
 }
 
 /// [`version`] for a NAMED server; "" while unknown.
@@ -248,19 +286,25 @@ fn fetch_once(id: ServerId, c: &Client) {
         plx_base::eventlog::log("pms: /tmp/plxnative-nopass — reporting subscription as No");
         sub = Subscription::No;
     }
-    store(id, sub, &mc.version);
-    with_table(|t| {
-        if let Some(entry) = t.get_mut(&id.raw()) {
-            entry.allow_media_deletion = mc.allow_media_deletion.is_some_and(|v| v != 0);
-        }
-    });
-    // The version + subscription bit identify a RELEASE, not a household — safe to log, and safe
-    // for the stats panel to photograph. The SLOT number names which server said it, because the
-    // `machineIdentifier` that really identifies one is a permanent household fingerprint
-    // (`servers::register` keeps it out of the log for the same reason), and the address is the
-    // owner's. The token never appears: the URL is built and consumed inside `get_json`.
+    let allow_media_deletion = mc.allow_media_deletion.is_some_and(|v| v != 0);
+    let video_remux_only = mc.transcoder_video_remux_only.is_some_and(|v| v != 0);
+    store(
+        id,
+        ServerRoot {
+            sub,
+            version: &mc.version,
+            allow_media_deletion,
+            video_remux_only,
+        },
+    );
+    // The version + subscription + remux-only bits identify a RELEASE/capability, not a household
+    // — safe to log, and safe for the stats panel to photograph. The SLOT number names which
+    // server said it, because the `machineIdentifier` that really identifies one is a permanent
+    // household fingerprint (`servers::register` keeps it out of the log for the same reason), and
+    // the address is the owner's. The token never appears: the URL is built and consumed inside
+    // `get_json`.
     plx_base::eventlog::log(&format!(
-        "pms: server {i} version={} plexPass={}",
+        "pms: server {i} version={} plexPass={} videoRemuxOnly={}",
         if mc.version.is_empty() {
             "unknown"
         } else {
@@ -270,7 +314,8 @@ fn fetch_once(id: ServerId, c: &Client) {
             Subscription::Yes => "true",
             Subscription::No => "false",
             Subscription::Unknown => "unknown",
-        }
+        },
+        video_remux_only,
     ));
 }
 
@@ -282,7 +327,7 @@ fn fetch_once(id: ServerId, c: &Client) {
 /// This worker publishes addressed server facts only. The app captures [`facts_of`] before
 /// admission and attributes changed facts to its owned Page gate, including arrivals while a
 /// settled page or a surface is visible. No worker claims UI provenance.
-fn store(id: ServerId, sub: Subscription, version: &str) {
+fn store(id: ServerId, root: ServerRoot<'_>) {
     if !id.is_set() {
         return;
     }
@@ -292,13 +337,16 @@ fn store(id: ServerId, sub: Subscription, version: &str) {
             return;
         }
         let e = t.entry(id.raw()).or_default();
-        e.sub = sub;
-        e.version = version.into();
+        e.sub = root.sub;
+        e.version = root.version.into();
+        e.allow_media_deletion = root.allow_media_deletion;
+        e.video_remux_only = root.video_remux_only;
     });
-
 }
 
-/// Test-only: publish one server's answer without a round trip.
+/// Test-only: publish one server's answer without a round trip, resetting `allow_media_deletion`
+/// and `video_remux_only` to `false` so slot reuse across tests never leaks booleans from an
+/// earlier test.
 ///
 /// [`store`] is this module's private seam, and the suites that need it are the ones grading its
 /// READERS — `player::playing_subscription` and `screens::detail::hero::item_subscription`, both of which
@@ -308,7 +356,28 @@ fn store(id: ServerId, sub: Subscription, version: &str) {
 /// must seed every slot it reads rather than assume a boot state.
 #[cfg(any(test, feature = "test-support"))]
 pub fn store_for_test(id: ServerId, sub: Subscription, version: &str) {
-    store(id, sub, version);
+    store_facts_for_test(id, sub, version, false, false);
+}
+
+/// Test-only: publish a server's full root facts without a round trip, including
+/// `allow_media_deletion` and `video_remux_only`. Callers must hold `plx_base::testlock::serial()`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn store_facts_for_test(
+    id: ServerId,
+    sub: Subscription,
+    version: &str,
+    allow_media_deletion: bool,
+    video_remux_only: bool,
+) {
+    store(
+        id,
+        ServerRoot {
+            sub,
+            version,
+            allow_media_deletion,
+            video_remux_only,
+        },
+    );
 }
 
 impl Client {
@@ -400,13 +469,13 @@ mod tests {
             .collect();
         let far = *ids.last().unwrap();
         assert!(far.raw() >= 16);
-        store(far, Subscription::Yes, "1.43.3.10861-cd85035e7");
+        store_for_test(far, Subscription::Yes, "1.43.3.10861-cd85035e7");
         assert!(with_table(|t| t.contains_key(&far.raw())));
 
         servers::revoke_all();
         assert!(!with_table(|t| t.contains_key(&far.raw())), "the signed-out server's row is gone");
         // and the worker that was still out cannot bring it back
-        store(far, Subscription::Yes, "late");
+        store_for_test(far, Subscription::Yes, "late");
         set_inflight(far, false);
         assert!(!with_table(|t| t.contains_key(&far.raw())));
         servers::reset_for_test();
@@ -428,10 +497,10 @@ mod tests {
         let (a, b) = (reg("mach-A", "10.0.0.1"), reg("mach-B", "10.0.0.2"));
         // the per-server table outlives `reset_for_test` (it is keyed on the slot, not the client),
         // so start from the boot state explicitly rather than from what an earlier test left
-        store(a, Subscription::Unknown, "");
-        store(b, Subscription::Unknown, "");
+        store_for_test(a, Subscription::Unknown, "");
+        store_for_test(b, Subscription::Unknown, "");
 
-        store(a, Subscription::Yes, "1.43.3.10861-cd85035e7");
+        store_for_test(a, Subscription::Yes, "1.43.3.10861-cd85035e7");
         assert_eq!(subscription_of(a), Subscription::Yes);
         assert_eq!(version_of(a), "1.43.3.10861-cd85035e7");
         assert_eq!(
@@ -441,7 +510,7 @@ mod tests {
         );
         assert_eq!(version_of(b), "", "and it has no build string either");
 
-        store(b, Subscription::No, "1.32.0.6918-free");
+        store_for_test(b, Subscription::No, "1.32.0.6918-free");
         assert_eq!(
             subscription_of(a),
             Subscription::Yes,
@@ -468,8 +537,8 @@ mod tests {
         assert_eq!(version_of(ServerId::UNSET), "");
         let unregistered = ServerId::from_raw(u16::MAX - 1);
         assert_eq!(subscription_of(unregistered), Subscription::Unknown);
-        store(ServerId::UNSET, Subscription::Yes, "nowhere");
-        store(unregistered, Subscription::Yes, "nowhere");
+        store_for_test(ServerId::UNSET, Subscription::Yes, "nowhere");
+        store_for_test(unregistered, Subscription::Yes, "nowhere");
         assert_eq!(subscription_of(a), Subscription::Yes);
         assert_eq!(
             subscription_of(b),
@@ -512,7 +581,7 @@ mod tests {
             .collect();
         let far = ids[40];
         assert_eq!(far.raw(), 40);
-        store(far, Subscription::Yes, "1.43.3.10861-far");
+        store_for_test(far, Subscription::Yes, "1.43.3.10861-far");
         assert_eq!(subscription_of(far), Subscription::Yes);
         assert_eq!(version_of(far), "1.43.3.10861-far");
         assert_eq!(subscription_of(ids[3]), Subscription::Unknown, "slot 3 did not answer");
@@ -531,7 +600,7 @@ mod tests {
         let mut present = Present::new();
         present.take(0);
         present.acknowledge(0);
-        store(id, Subscription::No, "1.32.0.6918-free");
+        store_for_test(id, Subscription::No, "1.32.0.6918-free");
         assert!(!present.take(1), "publication alone cannot attribute UI damage");
         let after = facts_of(id);
         assert_ne!(before, after);
@@ -542,9 +611,165 @@ mod tests {
         assert!(present.take(1), "main-thread observation repaints without keepalive");
         present.acknowledge(1);
         let before = facts_of(id);
-        store(ServerId::UNSET, Subscription::Yes, "nowhere");
+        store_for_test(ServerId::UNSET, Subscription::Yes, "nowhere");
         assert_eq!(before, facts_of(id));
         assert!(!present.take(2));
         super::super::servers::reset_for_test();
+    }
+
+    #[test]
+    fn the_root_envelope_survives_every_encoding_of_transcoder_video_remux_only() {
+        for (label, body, want) in [
+            (
+                "bool true",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":true}}"#.as_slice(),
+                true,
+            ),
+            (
+                "string 1",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":"1"}}"#.as_slice(),
+                true,
+            ),
+            (
+                "int 1",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":1}}"#.as_slice(),
+                true,
+            ),
+            (
+                "absent",
+                br#"{"MediaContainer":{"version":"1.43.6.11212"}}"#.as_slice(),
+                false,
+            ),
+            (
+                "bool false",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":false}}"#.as_slice(),
+                false,
+            ),
+            (
+                "int 0",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":0}}"#.as_slice(),
+                false,
+            ),
+            (
+                "string 0",
+                br#"{"MediaContainer":{"version":"1.43.6.11212","transcoderVideoRemuxOnly":"0"}}"#.as_slice(),
+                false,
+            ),
+        ] {
+            let env: Envelope = serde_json::from_slice(body).expect(label);
+            let parsed = env
+                .media_container
+                .transcoder_video_remux_only
+                .is_some_and(|v| v != 0);
+            assert_eq!(parsed, want, "{label}");
+            assert_eq!(env.media_container.version, "1.43.6.11212", "{label}");
+        }
+    }
+
+    #[test]
+    fn video_remux_only_is_per_server_exposed_in_facts_and_reset_by_store_for_test() {
+        use super::super::servers;
+        struct Fresh(#[allow(dead_code)] plx_base::testlock::Serial);
+        impl Drop for Fresh {
+            fn drop(&mut self) {
+                servers::reset_for_test();
+            }
+        }
+        let _g = Fresh(plx_base::testlock::serial());
+        servers::reset_for_test();
+        let a = servers::register_with_client_id("remux-A", "10.0.0.1", 32400, "tok", "cid");
+        let b = servers::register_with_client_id("remux-B", "10.0.0.2", 32400, "tok", "cid");
+        store_for_test(a, Subscription::Unknown, "");
+        store_for_test(b, Subscription::Unknown, "");
+
+        assert!(!video_remux_only_of(a));
+        assert!(!video_remux_only_of(b));
+        assert!(!video_remux_only_of(ServerId::UNSET));
+        assert!(!video_remux_only_of(ServerId::from_raw(u16::MAX - 1)));
+
+        store_facts_for_test(a, Subscription::Yes, "1.43.6.11212", true, true);
+        assert!(video_remux_only_of(a));
+        assert!(!video_remux_only_of(b));
+        let facts_a = facts_of(a);
+        assert!(facts_a.allow_media_deletion);
+        assert!(facts_a.video_remux_only);
+        assert_eq!(facts_a.subscription, Subscription::Yes);
+        assert_eq!(&*facts_a.version, "1.43.6.11212");
+
+        // Re-seeding a reused slot with `store_for_test` resets both booleans to false so an
+        // earlier test's `store_facts_for_test(..., true, true)` cannot leak into later tests.
+        store_for_test(a, Subscription::No, "1.43.6.11212");
+        assert!(!video_remux_only_of(a));
+        let reset_a = facts_of(a);
+        assert!(!reset_a.allow_media_deletion);
+        assert!(!reset_a.video_remux_only);
+        assert_eq!(reset_a.subscription, Subscription::No);
+    }
+
+    #[test]
+    fn fetch_once_populates_video_remux_only_and_retains_it_on_failed_refresh() {
+        use super::super::servers;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        struct Fresh(#[allow(dead_code)] plx_base::testlock::Serial);
+        impl Drop for Fresh {
+            fn drop(&mut self) {
+                servers::reset_for_test();
+            }
+        }
+        let _g = Fresh(plx_base::testlock::serial());
+        servers::reset_for_test();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let responses = [
+                concat!(
+                    "HTTP/1.1 200 OK\r\n",
+                    "Content-Type: application/json\r\n",
+                    "Connection: close\r\n\r\n",
+                    "{\"MediaContainer\":{\"version\":\"1.43.6.11212\",\"myPlexSubscription\":true,",
+                    "\"allowMediaDeletion\":true,\"transcoderVideoRemuxOnly\":true}}"
+                ),
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ];
+            for resp in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                stream.write_all(resp.as_bytes()).expect("write");
+            }
+        });
+
+        let id = servers::register_with_client_id("remux-fetch", "127.0.0.1", i32::from(port), "tok", "cid");
+        store_for_test(id, Subscription::Unknown, "");
+        let client = super::super::client_for(id).expect("registered client");
+
+        plx_base::eventlog::with_private_log(|| {
+            fetch_once(id, client);
+            assert!(video_remux_only_of(id));
+            let facts = facts_of(id);
+            assert!(facts.video_remux_only);
+            assert!(facts.allow_media_deletion);
+            assert_eq!(facts.subscription, Subscription::Yes);
+            assert_eq!(&*facts.version, "1.43.6.11212");
+
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+            assert!(
+                log.contains(&format!(
+                    "pms: server {} version=1.43.6.11212 plexPass=true videoRemuxOnly=true",
+                    id.raw()
+                )),
+                "unexpected serverinfo log: {log}"
+            );
+
+            // Second round-trip fails (HTTP 500): previously stored facts must be retained.
+            fetch_once(id, client);
+            assert!(video_remux_only_of(id));
+            assert_eq!(facts_of(id), facts);
+        });
+
+        server.join().expect("server thread");
     }
 }
