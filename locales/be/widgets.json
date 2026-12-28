@@ -282,5 +282,14 @@
   "widgets.player.refused_subtitles": "Ваш сервер Plex не змог пераключыць субцітры.",
   "widgets.player.refused_audio": "Ваш сервер Plex не змог пераключыць аўдыя.",
   "widgets.player.refused_quality": "Ваш сервер Plex не змог змяніць якасць відэа.",
-  "widgets.player.refused_change": "Ваш сервер Plex не змог ужыць гэтую змену."
+  "widgets.player.refused_change": "Ваш сервер Plex не змог ужыць гэтую змену.",
+  "widgets.player.refused_video_transcoding_off": "Транскадзіраванне відэа адключана на вашым серверы Plex.",
+  "widgets.player.refused_video_transcoding_limit": "На вашым серверы Plex дасягнуты ліміт транскадзіравання відэа.",
+  "widgets.menu.quality_transcoding_off_note": "Транскадзіраванне відэа адключана на вашым серверы Plex, таму даступны толькі Арыгінал і Аўтаматычна.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Транскадзіраванне відэа адключана на вашым серверы Plex, таму абраныя субцітры нельга паказаць.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Транскадзіраванне відэа адключана на вашым серверы Plex, таму субцітры для гэтага серыяла нельга паказаць.",
+  "widgets.reason.stream_limit": "Ваш сервер Plex ужо прайгравае максімум дазволеных патокаў",
+  "widgets.reason.video_transcoding_limit": "Ваш сервер Plex ужо транскадзіруе максімум дазволеных відэа",
+  "widgets.reason.video_transcoding_off": "Гэтаму відэа патрэбна транскадзіраванне, але яно адключана на вашым серверы Plex",
+  "widgets.reason.video_transcoding_off_help": "Уладальнік сервера можа ўключыць транскадзіраванне ў Налады Plex → Transcoder, або паспрабуйце Арыгінал ці іншую версію."
 }

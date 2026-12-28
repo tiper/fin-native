@@ -71,8 +71,9 @@ impl Subscription {
 struct Entry {
     allow_media_deletion: bool,
     /// Whether the server advertises `transcoderVideoRemuxOnly` ("Disable video stream
-    /// transcoding") on `GET /`. Visibility/UI wording only; `false` until a fetch reports true.
-    video_remux_only: bool,
+    /// transcoding") on `GET /`. Visibility/UI wording only; `None` until a `GET /` fetch lands
+    /// so an in-flight or failed fetch is never mistaken for a confirmed `false`.
+    video_remux_only: Option<bool>,
     /// The owner's Plex Pass answer, `Unknown` until a fetch lands.
     sub: Subscription,
     /// The server's full build string ("1.43.3.10861-cd85035e7"), "" until its fetch lands.
@@ -90,7 +91,7 @@ struct ServerRoot<'a> {
     sub: Subscription,
     version: &'a str,
     allow_media_deletion: bool,
-    video_remux_only: bool,
+    video_remux_only: Option<bool>,
 }
 
 /// Every server's [`Entry`], keyed by its registry slot number. A map, not an array indexed by the
@@ -139,7 +140,7 @@ pub fn facts_of(id: ServerId) -> ServerInfoFacts {
                 subscription: e.sub,
                 version: e.version.clone(),
                 allow_media_deletion: e.allow_media_deletion,
-                video_remux_only: e.video_remux_only,
+                video_remux_only: e.video_remux_only.unwrap_or(false),
             })
             .unwrap_or_default()
     })
@@ -153,10 +154,21 @@ pub fn facts_of(id: ServerId) -> ServerInfoFacts {
 /// returned and informs UI visibility; it never gates a `/decision` request or alters playback
 /// routing.
 pub fn video_remux_only_of(id: ServerId) -> bool {
+    video_remux_only_known_of(id).unwrap_or(false)
+}
+
+/// Tristate form of [`video_remux_only_of`] for refusal classification: `None` when no client
+/// exists or no `GET /` root reply has landed yet (pending or failed), `Some(true)` when the
+/// server confirmed `transcoderVideoRemuxOnly`, and `Some(false)` when a `GET /` reply landed
+/// without it. Distinguishing `None` from `Some(false)` prevents a `4010` refusal during a cold
+/// boot race from being mislabeled as a simultaneous transcode limit on a disabled server.
+///
+/// **Visibility/UI wording only, never routing.**
+pub fn video_remux_only_known_of(id: ServerId) -> Option<bool> {
     if super::client_for(id).is_none() {
-        return false;
+        return None;
     }
-    with_table(|t| t.get(&id.raw()).is_some_and(|e| e.video_remux_only))
+    with_table(|t| t.get(&id.raw()).and_then(|e| e.video_remux_only))
 }
 
 /// [`version`] for a NAMED server; "" while unknown.
@@ -294,7 +306,7 @@ fn fetch_once(id: ServerId, c: &Client) {
             sub,
             version: &mc.version,
             allow_media_deletion,
-            video_remux_only,
+            video_remux_only: Some(video_remux_only),
         },
     );
     // The version + subscription + remux-only bits identify a RELEASE/capability, not a household
@@ -356,7 +368,20 @@ fn store(id: ServerId, root: ServerRoot<'_>) {
 /// must seed every slot it reads rather than assume a boot state.
 #[cfg(any(test, feature = "test-support"))]
 pub fn store_for_test(id: ServerId, sub: Subscription, version: &str) {
-    store_facts_for_test(id, sub, version, false, false);
+    let known_remux_only = if sub == Subscription::Unknown && version.is_empty() {
+        None
+    } else {
+        Some(false)
+    };
+    store(
+        id,
+        ServerRoot {
+            sub,
+            version,
+            allow_media_deletion: false,
+            video_remux_only: known_remux_only,
+        },
+    );
 }
 
 /// Test-only: publish a server's full root facts without a round trip, including
@@ -375,7 +400,7 @@ pub fn store_facts_for_test(
             sub,
             version,
             allow_media_deletion,
-            video_remux_only,
+            video_remux_only: Some(video_remux_only),
         },
     );
 }
@@ -684,12 +709,18 @@ mod tests {
 
         assert!(!video_remux_only_of(a));
         assert!(!video_remux_only_of(b));
+        assert_eq!(video_remux_only_known_of(a), None);
+        assert_eq!(video_remux_only_known_of(b), None);
         assert!(!video_remux_only_of(ServerId::UNSET));
+        assert_eq!(video_remux_only_known_of(ServerId::UNSET), None);
         assert!(!video_remux_only_of(ServerId::from_raw(u16::MAX - 1)));
+        assert_eq!(video_remux_only_known_of(ServerId::from_raw(u16::MAX - 1)), None);
 
         store_facts_for_test(a, Subscription::Yes, "1.43.6.11212", true, true);
         assert!(video_remux_only_of(a));
+        assert_eq!(video_remux_only_known_of(a), Some(true));
         assert!(!video_remux_only_of(b));
+        assert_eq!(video_remux_only_known_of(b), None);
         let facts_a = facts_of(a);
         assert!(facts_a.allow_media_deletion);
         assert!(facts_a.video_remux_only);
@@ -700,10 +731,15 @@ mod tests {
         // earlier test's `store_facts_for_test(..., true, true)` cannot leak into later tests.
         store_for_test(a, Subscription::No, "1.43.6.11212");
         assert!(!video_remux_only_of(a));
+        assert_eq!(video_remux_only_known_of(a), Some(false));
         let reset_a = facts_of(a);
         assert!(!reset_a.allow_media_deletion);
         assert!(!reset_a.video_remux_only);
         assert_eq!(reset_a.subscription, Subscription::No);
+
+        // Resetting with Unknown + "" returns to the unfetched `None` state.
+        store_for_test(a, Subscription::Unknown, "");
+        assert_eq!(video_remux_only_known_of(a), None);
     }
 
     #[test]
@@ -747,8 +783,10 @@ mod tests {
         let client = super::super::client_for(id).expect("registered client");
 
         plx_base::eventlog::with_private_log(|| {
+            assert_eq!(video_remux_only_known_of(id), None);
             fetch_once(id, client);
             assert!(video_remux_only_of(id));
+            assert_eq!(video_remux_only_known_of(id), Some(true));
             let facts = facts_of(id);
             assert!(facts.video_remux_only);
             assert!(facts.allow_media_deletion);
@@ -767,6 +805,7 @@ mod tests {
             // Second round-trip fails (HTTP 500): previously stored facts must be retained.
             fetch_once(id, client);
             assert!(video_remux_only_of(id));
+            assert_eq!(video_remux_only_known_of(id), Some(true));
             assert_eq!(facts_of(id), facts);
         });
 

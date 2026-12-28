@@ -488,6 +488,75 @@ row [play_automatically,back] <- r1l1t0i1 r1l1t0i0
 row [play_automatically,change_tracks,back] <- r1l1t1i1 r1l1t1i0
 view ServerBadgeXmark | "The server cannot play or convert this file" | Some("Cannot convert this item. Implementation for video encoder \'hevc\' not found.") | footer carries the code=true <- idle,running,repaired,failed
 
+## arm:limit_2007 / auto
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous stream limit reached (2007)" | "Your Plex server is already playing as many streams as it allows" | "Playback stopped due to stream limit" | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0 r1l1t0i1 r1l1t0i0
+row [change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already playing as many streams as it allows" | Some("Playback stopped due to stream limit") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:limit_2007 / forced
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous stream limit reached (2007)" | "Your Plex server is already playing as many streams as it allows" | "Playback stopped due to stream limit" | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1l1t0i0 r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already playing as many streams as it allows" | Some("Playback stopped due to stream limit") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:limit_2007 / disabled
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous stream limit reached (2007)" | "Your Plex server is already playing as many streams as it allows" | "Playback stopped due to stream limit" | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [play_automatically,change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [play_automatically,back] <- r1l1t0i1 r1l1t0i0
+row [play_automatically,change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already playing as many streams as it allows" | Some("Playback stopped due to stream limit") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:limit_4010 / auto
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous video transcode limit reached (4010)" | "Your Plex server is already transcoding as many videos as it allows" | "Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0 r1l1t0i1 r1l1t0i0
+row [change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already transcoding as many videos as it allows" | Some("Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:limit_4010 / forced
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous video transcode limit reached (4010)" | "Your Plex server is already transcoding as many videos as it allows" | "Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1l1t0i0 r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already transcoding as many videos as it allows" | Some("Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:limit_4010 / disabled
+decision_refused | "Playback failed" | "the server refused at /decision: simultaneous video transcode limit reached (4010)" | "Your Plex server is already transcoding as many videos as it allows" | "Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [play_automatically,change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [play_automatically,back] <- r1l1t0i1 r1l1t0i0
+row [play_automatically,change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "Your Plex server is already transcoding as many videos as it allows" | Some("Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:transcoding_off / auto
+decision_refused | "Playback failed" | "the server refused at /decision: video transcoding is disabled on the server (transcoderVideoRemuxOnly, 4010)" | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | "The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0 r1l1t0i1 r1l1t0i0
+row [change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | Some("The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version.") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:transcoding_off / forced
+decision_refused | "Playback failed" | "the server refused at /decision: video transcoding is disabled on the server (transcoderVideoRemuxOnly, 4010)" | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | "The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1l1t0i0 r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | Some("The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version.") | footer carries the code=true <- idle,running,repaired,failed
+
+## arm:transcoding_off / disabled
+decision_refused | "Playback failed" | "the server refused at /decision: video transcoding is disabled on the server (transcoderVideoRemuxOnly, 4010)" | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | "The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
+row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
+row [play_automatically,change_quality,back] <- r1l0t0i1 r1l0t0i0
+row [play_automatically,change_quality,change_tracks,back] <- r1l0t1i1 r1l0t1i0
+row [play_automatically,back] <- r1l1t0i1 r1l1t0i0
+row [play_automatically,change_tracks,back] <- r1l1t1i1 r1l1t1i0
+view ServerBadgeXmark | "This video needs transcoding to play here, and video transcoding is disabled on your Plex server" | Some("The server’s owner can enable video transcoding in Plex Settings → Transcoder, or try Original quality or another version.") | footer carries the code=true <- idle,running,repaired,failed
+
 ## verdict:server / auto
 decision_refused | "Playback failed — the server cannot play or convert this file" | "the server refused the item at /decision — it can neither direct play nor convert it" | "The server cannot play or convert this file" | "Cannot convert this item." | DecisionRefused | pass=false | Failure { stage: Planning, cause: Refused }
 row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0 r1l1t0i1 r1l1t0i0

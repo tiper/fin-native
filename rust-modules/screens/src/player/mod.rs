@@ -4072,9 +4072,7 @@ pub(crate) mod step_ladder_tests {
         let mut ps = plx_media::route::PlaybackSession::IDLE;
         plx_media::route::set_route_notice_for_test(
             &mut ps,
-            plx_media::route::RouteNoticeKind::SubtitleRefused(plx_media::route::RetranscodeRefusal::Server(
-                plx_media::route::DecisionCodes { general: Some(2000), transcode: Some(4007) },
-            )),
+            plx_media::route::RouteNoticeKind::SubtitleRefused(plx_media::route::RefusalCause::Unexplained),
         );
         fn cx_at<'a>(ps: &'a plx_media::route::PlaybackSession, ms: u32) -> Cx<'a, TestHost> {
             Cx {
@@ -4116,19 +4114,31 @@ pub(crate) mod step_ladder_tests {
         assert_eq!(page.route_notice.shown(after), None);
         assert_ne!(page.clock_fingerprint(&ps, after), fp_shown, "expiry must change clock_fingerprint");
 
-        // Stream-limit refusal uses the dedicated stream-limit message.
-        plx_media::route::set_route_notice_for_test(
-            &mut ps,
-            plx_media::route::RouteNoticeKind::SubtitleRefused(plx_media::route::RetranscodeRefusal::StreamLimit),
-        );
-        let cx2 = cx_at(&ps, after + 100);
-        let mut buf2 = Vec::new();
-        let mut fx2 = Effects::new(&mut buf2, plx_machine::machine::MachineId::Instance(InstanceId(1)), &mut present);
-        Machine::<TestHost>::step(&mut page, &ScreenEvent::Tick(cx2.tick), &cx2, &mut fx2);
-        assert_eq!(
-            page.route_notice.shown(after + 100),
-            Some(plx_os::i18n::msg::widgets_player_refused_stream_limit())
-        );
+        // Stream-limit, video-transcoding-off, and video-transcoding-limit refusals use dedicated messages.
+        for (cause, expected_msg) in [
+            (
+                plx_media::route::RefusalCause::StreamLimit,
+                plx_os::i18n::msg::widgets_player_refused_stream_limit(),
+            ),
+            (
+                plx_media::route::RefusalCause::VideoTranscodingOff,
+                plx_os::i18n::msg::widgets_player_refused_video_transcoding_off(),
+            ),
+            (
+                plx_media::route::RefusalCause::VideoTranscodingLimit,
+                plx_os::i18n::msg::widgets_player_refused_video_transcoding_limit(),
+            ),
+        ] {
+            plx_media::route::set_route_notice_for_test(
+                &mut ps,
+                plx_media::route::RouteNoticeKind::SubtitleRefused(cause),
+            );
+            let cx2 = cx_at(&ps, after + 100);
+            let mut buf2 = Vec::new();
+            let mut fx2 = Effects::new(&mut buf2, plx_machine::machine::MachineId::Instance(InstanceId(1)), &mut present);
+            Machine::<TestHost>::step(&mut page, &ScreenEvent::Tick(cx2.tick), &cx2, &mut fx2);
+            assert_eq!(page.route_notice.shown(after + 100), Some(expected_msg), "{cause:?}");
+        }
 
         // When playback stops or advances to the next queue item on a reused PlayerScreen, the
         // session clears its notice publication (`None`); the cached notice must clear on the next
@@ -4161,9 +4171,7 @@ pub(crate) mod step_ladder_tests {
         let mut ps = plx_media::route::PlaybackSession::IDLE;
         plx_media::route::set_route_notice_for_test(
             &mut ps,
-            plx_media::route::RouteNoticeKind::SubtitleRefused(plx_media::route::RetranscodeRefusal::Server(
-                plx_media::route::DecisionCodes { general: Some(2000), transcode: Some(4007) },
-            )),
+            plx_media::route::RouteNoticeKind::SubtitleRefused(plx_media::route::RefusalCause::Unexplained),
         );
         let cx = Cx {
             views: &ps,

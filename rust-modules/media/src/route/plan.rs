@@ -1259,16 +1259,44 @@ pub(super) fn copied_video_dv(
 /// rather than another fallback (`refusal` treats it as terminal), except in Force Direct Play
 /// when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005` (`mde_verdict` admits
 /// direct play because conversion failed only for lack of a transcode target).
-pub(super) const DECISION_UNPLAYABLE: i64 = 2000;
+pub(crate) const DECISION_UNPLAYABLE: i64 = 2000;
 /// `generalDecisionCode` 2007 — simultaneous stream limit reached for the user/account.
 /// Treated as an unconditional server refusal (never falls back into conversion/enhancement retry).
-pub(super) const DECISION_STREAM_LIMIT: i64 = 2007;
+pub(crate) const DECISION_STREAM_LIMIT: i64 = 2007;
 /// `directPlayDecisionCode` 1000 — "Direct play OK."
 pub(super) const DECISION_DIRECT_PLAY_OK: i64 = 1000;
 /// `transcodeDecisionCode` 4005 — no conversion profile/encoders found in the client profile
 /// (expected when `forced_direct_profile_for` deliberately omits `add-transcode-target`).
 pub(super) const DECISION_NO_CONVERSION_PROFILE: i64 = 4005;
+/// `transcodeDecisionCode` 4010 — PMS refused video re-encoding because either simultaneous video
+/// transcodes reached the configured cap, or *Disable video stream transcoding*
+/// (`transcoderVideoRemuxOnly` on `GET /`) is enabled on the server.
+pub(crate) const DECISION_VIDEO_TRANSCODE_LIMIT: i64 = 4010;
 
+
+/// Classified cause of a PMS `/decision` refusal for user-facing wording and one-shot logging.
+///
+/// Visibility/wording only — never gates routing, retries, or fallback behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalCause {
+    StreamLimit,
+    VideoTranscodingOff,
+    VideoTranscodingLimit,
+    Enhancement,
+    Unexplained,
+}
+
+impl RefusalCause {
+    pub(super) fn log_name(self) -> &'static str {
+        match self {
+            Self::StreamLimit => "stream_limit",
+            Self::VideoTranscodingOff => "video_transcoding_off",
+            Self::VideoTranscodingLimit => "video_transcoding_limit",
+            Self::Enhancement => "enhancement",
+            Self::Unexplained => "unexplained",
+        }
+    }
+}
 
 /// The two verdict NUMBERS of a `/decision` body — `generalDecisionCode` and `transcodeDecisionCode`
 /// — kept as the integers PMS sent (`None` = the body carried none; never a defaulted 0).
@@ -1290,6 +1318,20 @@ impl DecisionCodes {
         Self {
             general: mc.general_decision_code,
             transcode: mc.transcode_decision_code,
+        }
+    }
+
+    pub fn cause(self, video_remux_only: Option<bool>) -> RefusalCause {
+        if self.general == Some(DECISION_STREAM_LIMIT) {
+            RefusalCause::StreamLimit
+        } else if self.transcode == Some(DECISION_VIDEO_TRANSCODE_LIMIT) {
+            match video_remux_only {
+                Some(true) => RefusalCause::VideoTranscodingOff,
+                Some(false) => RefusalCause::VideoTranscodingLimit,
+                None => RefusalCause::Unexplained,
+            }
+        } else {
+            RefusalCause::Unexplained
         }
     }
 }
@@ -1618,6 +1660,10 @@ pub struct ResolveEnv {
     /// `serverinfo::subscription_of(sid)` at the request — for the OFFERING of the enhancement only
     /// (I1/I8), never a flavour or profile input.
     pub pass: plx_plex::plex::serverinfo::Subscription,
+    /// `serverinfo::video_remux_only_known_of(sid)` at the request (`None` while `GET /` is
+    /// pending or failed, `Some(bool)` once known) — visibility/UI wording only, never a routing,
+    /// flavour, or profile input.
+    pub video_remux_only: Option<bool>,
     /// **What this profile remembered on this server** (`track_memory`, the whole list for the
     /// profile and server: a play raised off a shelf does not know its show until the item is
     /// fetched, so the worker picks the entry by `playing.show_rk`). Captured on the main thread
@@ -1776,6 +1822,10 @@ pub struct Plan {
     /// whatever became current while the worker ran. `UNSET` only on the default `Plan` a panicking
     /// resolve lands, which carries no URL either and so never starts an engine.
     pub sid: ServerId,
+    /// Snapshot of `ResolveEnv::video_remux_only` carried alongside `sid` into `PlaybackSession`
+    /// by `apply_plan` (`None` when the root fetch had not landed) — visibility/UI wording only,
+    /// never routing.
+    pub video_remux_only: Option<bool>,
     pub url: String,
     /// Source intent is shared by URI and Feed; effective Feed streams may differ.
     pub source_selection: Option<SourceSelection>,
@@ -2038,6 +2088,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         // for a picked version, including the Part used for track selection requests.
         let base_plan = || Plan {
             sid: env.sid,
+            video_remux_only: env.video_remux_only,
             direct_play_mode: env.direct_play_mode,
             part_id: part_id_of(part),
             part: part.to_owned(),

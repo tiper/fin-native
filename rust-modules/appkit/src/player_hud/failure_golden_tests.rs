@@ -73,7 +73,7 @@ enum Cause {
 fn causes() -> Vec<(String, Cause)> {
     let mut out = Vec::new();
     for arm in ["verdict", "audio", "novideo", "stream", "connection", "tv", "load_timeout", "jail", "policy", "disabled",
-        "no_backend", "none", "an-unknown-arm"] {
+        "no_backend", "none", "an-unknown-arm", "limit_2007", "limit_4010", "transcoding_off"] {
         out.push((format!("arm:{arm}"), Cause::Arm(arm)));
     }
     for (name, v) in [

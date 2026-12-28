@@ -1466,8 +1466,9 @@ Probed live against PMS `1.43.6.11212` for **both owner and guest** accounts:
 - Present as JSON `true` when *Disable video stream transcoding* is on, and **omitted** when off.
 - Carried on `GET /` only (not `/identity`).
 - Read once per server registration in `plx_plex::serverinfo` (leniently deserialized via
-  `de_opt_i64` into `video_remux_only: bool`; absent, `false`, `0`, or a failed fetch all read as
-  `false`).
+  `de_opt_i64`; `video_remux_only_of` returns `bool` (`false` when absent/false/0/unfetched), and
+  `video_remux_only_known_of` returns `Option<bool>` so refusal classification keeps a pending or
+  failed `GET /` (`None`) distinct from a confirmed `Some(false)`).
 
 ### Observed `/video/:/transcode/universal/decision` refusal codes
 

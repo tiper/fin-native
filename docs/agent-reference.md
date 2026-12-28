@@ -2691,7 +2691,7 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   without `owprelay`, so a developer build never reaches the public relays, the page's Create room and
   Join room included; the outcomes, events and state are logged as `watchparty:` lines, and
   [owp-session.md](owp-session.md) has the recipe),
-  `/tmp/plxnative-failtest[=verdict|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
+  `/tmp/plxnative-failtest[=verdict|limit_2007|limit_4010|transcoding_off|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
   variant of the full-screen **failure read-out** — the one screen that cannot be reached on
   purpose, since it needs a server that refuses, and the one most meant to be LOOKED at: it is
   shaped to survive a phone photograph in an issue thread. Live-read, so arming it mid-playback

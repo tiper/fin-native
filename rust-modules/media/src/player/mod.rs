@@ -1425,7 +1425,9 @@ fn jail_error_shape() -> ErrorShape {
 /// including the two the server never made.
 ///
 /// * `Server`: the server's own sentence, quoted verbatim beneath our static words. The only arm that
-///   blames the server.
+///   blames the server (`cause_of` refines it via [`with_refusal_cause`] when the decision codes
+///   classify [`RefusalCause::StreamLimit`], [`RefusalCause::VideoTranscodingOff`], or
+///   [`RefusalCause::VideoTranscodingLimit`]).
 /// * `Forced`: stays [`DecisionRefused`](FailureKind::DecisionRefused) HERE, because
 ///   [`with_forced_playback_context`] is what turns a refusal under Force into
 ///   [`PlaybackPolicy`](FailureKind::PlaybackPolicy) (and it needs the session's mode to do it).
@@ -1606,12 +1608,67 @@ fn playing_subscription(ps: &crate::route::PlaybackSession) -> plx_plex::plex::s
     plx_plex::plex::serverinfo::subscription_of(crate::route::cur_sid(ps))
 }
 
+/// Refine a `DecisionRefused` shape built from `PlayVerdict::Server(_, codes)` when `codes.cause`
+/// identifies a specific server refusal (`2007` stream limit, `4010` video transcoding limit, or
+/// `4010` with `transcoderVideoRemuxOnly`). Leaves every other verdict and unexplained `Server`
+/// codes untouched so existing shapes stay byte-identical.
+///
+/// `caption` stays `widgets.status.failed` (unrendered on `StatusKind::Failed`); `detail` keeps
+/// PMS's verbatim sentence for `StreamLimit` and `VideoTranscodingLimit`, and replaces PMS's
+/// misleading simultaneous-limit wording with Plex Settings guidance for `VideoTranscodingOff`.
+fn with_refusal_cause(
+    mut shape: ErrorShape,
+    verdict: Option<&crate::route::PlayVerdict>,
+    video_remux_only: Option<bool>,
+) -> ErrorShape {
+    if shape.kind != FailureKind::DecisionRefused {
+        return shape;
+    }
+    let Some(crate::route::PlayVerdict::Server(_, codes)) = verdict else {
+        return shape;
+    };
+    match codes.cause(video_remux_only) {
+        crate::route::RefusalCause::StreamLimit => {
+            shape.caption = plx_os::i18n::msg::widgets_status_failed_c();
+            shape.panel = plx_os::i18n::msg::widgets_panel_stream_limit();
+            shape.readout = plx_os::i18n::msg::widgets_reason_stream_limit();
+        }
+        crate::route::RefusalCause::VideoTranscodingLimit => {
+            shape.caption = plx_os::i18n::msg::widgets_status_failed_c();
+            shape.panel = plx_os::i18n::msg::widgets_panel_video_transcoding_limit();
+            shape.readout = plx_os::i18n::msg::widgets_reason_video_transcoding_limit();
+        }
+        crate::route::RefusalCause::VideoTranscodingOff => {
+            shape.caption = plx_os::i18n::msg::widgets_status_failed_c();
+            shape.panel = plx_os::i18n::msg::widgets_panel_video_transcoding_off();
+            shape.readout = plx_os::i18n::msg::widgets_reason_video_transcoding_off();
+            shape.detail = std::borrow::Cow::Borrowed(
+                plx_os::i18n::msg::widgets_reason_video_transcoding_off_help(),
+            );
+        }
+        crate::route::RefusalCause::Enhancement | crate::route::RefusalCause::Unexplained => {}
+    }
+    shape
+}
+
 /// Keep the runtime diagnosis while making the active override and its recovery path visible.
 /// A failed strict-original request is a policy failure, not evidence that PMS cannot convert
 /// the file: conversion was never allowed. The mode snapshot supplies that distinction; no
 /// user-facing sentence or firmware error string is parsed to decide it.
-fn with_forced_playback_context(mut shape: ErrorShape, forced: bool) -> ErrorShape {
+///
+/// An account stream-limit refusal (`2007`, [`crate::route::RefusalCause::StreamLimit`]) is an
+/// account cap rather than the Force policy's doing, so it keeps `DecisionRefused` and its
+/// stream-limit wording.
+fn with_forced_playback_context(
+    mut shape: ErrorShape,
+    forced: bool,
+    refusal_cause: Option<crate::route::RefusalCause>,
+) -> ErrorShape {
     if !forced { return shape; }
+    if refusal_cause == Some(crate::route::RefusalCause::StreamLimit) {
+        shape.no_pass = false;
+        return shape;
+    }
     // `NoQualifiedBackend` under Force is the same refusal: a URI qualification is not possible under
     // Force (`pms_uri_possible = !forced && ..`), so on a build without a Feed the policy is what left
     // no backend, and switching to Auto is the fix, not "this TV can't".
@@ -1681,18 +1738,28 @@ fn cause_of(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>) -> Err
     if let Some(reason) = with_server_stop(crate::route::playback_session_id(ps), |note| note.reason.clone()) {
         return server_stop_shape(reason);
     }
-    let shape = error_shape(
-        ps.attempt_view().facts().no_video.unwrap_or(false),
-        crate::route::is_transcoding(ps),
-        playing_subscription(&ps),
-        crate::route::play_verdict_typed(ps),
-        // The cause a released Engine left behind, else the live worker signals.
-        crate::route::engine_failure(ps).unwrap_or_else(|| live_runtime_failure(ps)),
+    let verdict = crate::route::play_verdict_typed(ps);
+    let video_remux_only = crate::route::cur_video_remux_only_state(ps);
+    let refusal_cause = match verdict {
+        Some(crate::route::PlayVerdict::Server(_, codes)) => Some(codes.cause(video_remux_only)),
+        _ => None,
+    };
+    let shape = with_refusal_cause(
+        error_shape(
+            ps.attempt_view().facts().no_video.unwrap_or(false),
+            crate::route::is_transcoding(ps),
+            playing_subscription(&ps),
+            verdict,
+            // The cause a released Engine left behind, else the live worker signals.
+            crate::route::engine_failure(ps).unwrap_or_else(|| live_runtime_failure(ps)),
+        ),
+        verdict,
+        video_remux_only,
     );
     if shape.kind == FailureKind::ServerStopped {
         return shape;
     }
-    with_forced_playback_context(shape, crate::route::forced_direct_play(ps))
+    with_forced_playback_context(shape, crate::route::forced_direct_play(ps), refusal_cause)
 }
 
 fn server_stop_shape(reason: String) -> ErrorShape {
@@ -1795,7 +1862,10 @@ const FAILTEST_VERDICT: &str =
 /// photograph, because a maintainer triaging a report from someone else's television is its whole
 /// audience. So the arms are selectable, and there is no other way to grade them on a panel.
 ///
-/// Arms: `verdict` (the pre-flight refusal, with the server's own sentence quoted), `audio` (the
+/// Arms: `verdict` (the pre-flight refusal, with the server's own sentence quoted), `limit_2007`
+/// (server simultaneous stream limit, `generalDecisionCode 2007`), `limit_4010` (server simultaneous
+/// video transcode limit, `transcodeDecisionCode 4010`), `transcoding_off` (server has *Disable
+/// video stream transcoding* on, `4010` + `transcoderVideoRemuxOnly`), `audio` (the
 /// audio-only transcode — pair with `/tmp/plxnative-nopass` for the PLEX PASS capsule), `novideo`
 /// (an audio-only file that direct-played), `stream` (no usable media), `connection` (an interrupted
 /// transfer), `tv` (the native pipeline refused Load), `jail` (this device's jail is missing
@@ -1831,7 +1901,38 @@ fn failtest_arm(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>) ->
                 Some(&crate::route::PlayVerdict::Forced(crate::route::ForcedFailure::Video)),
                 RuntimeFailure::Unknown),
             true,
+            None,
         ),
+        "limit_2007" => {
+            let v = crate::route::PlayVerdict::Server(
+                "Playback stopped due to stream limit".into(),
+                crate::route::DecisionCodes {
+                    general: Some(crate::route::DECISION_STREAM_LIMIT),
+                    transcode: None,
+                },
+            );
+            with_refusal_cause(error_shape(false, true, sub, Some(&v), RuntimeFailure::Unknown), Some(&v), Some(false))
+        }
+        "limit_4010" => {
+            let v = crate::route::PlayVerdict::Server(
+                "Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.".into(),
+                crate::route::DecisionCodes {
+                    general: Some(crate::route::DECISION_UNPLAYABLE),
+                    transcode: Some(crate::route::DECISION_VIDEO_TRANSCODE_LIMIT),
+                },
+            );
+            with_refusal_cause(error_shape(false, true, sub, Some(&v), RuntimeFailure::Unknown), Some(&v), Some(false))
+        }
+        "transcoding_off" => {
+            let v = crate::route::PlayVerdict::Server(
+                "Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.".into(),
+                crate::route::DecisionCodes {
+                    general: Some(crate::route::DECISION_UNPLAYABLE),
+                    transcode: Some(crate::route::DECISION_VIDEO_TRANSCODE_LIMIT),
+                },
+            );
+            with_refusal_cause(error_shape(false, true, sub, Some(&v), RuntimeFailure::Unknown), Some(&v), Some(true))
+        }
         // The app's own refusals, through the real resolver: Direct Play set to Disabled (the
         // viewer's setting) and a build that composed no backend for the item (on Tizen, every
         // refused play). Neither names the server.
@@ -3088,6 +3189,7 @@ pub fn failtest_policy_shape_for_test(verdict: &crate::route::PlayVerdict) -> Er
     with_forced_playback_context(
         error_shape(false, false, plx_plex::plex::serverinfo::Subscription::Yes, Some(verdict), RuntimeFailure::Unknown),
         true,
+        None,
     )
 }
 
@@ -3648,7 +3750,7 @@ mod tests {
         for runtime in [RuntimeFailure::Unknown, RuntimeFailure::MediaSource,
             RuntimeFailure::PlaybackInterrupted, RuntimeFailure::TvPipeline, RuntimeFailure::LoadTimeout] {
             let normal = error_shape(false, false, Sub::No, None, runtime);
-            let forced = with_forced_playback_context(error_shape(false, false, Sub::No, None, runtime), true);
+            let forced = with_forced_playback_context(error_shape(false, false, Sub::No, None, runtime), true, None);
             assert_eq!(forced.kind, normal.kind);
             assert_eq!(forced.readout, normal.readout);
             assert!(forced.detail.contains("Force Direct Play is on"));
@@ -3656,7 +3758,7 @@ mod tests {
             // so the sentence says what happened and why, and no longer points into Settings.
             assert!(!forced.detail.contains("Settings"), "{}", forced.detail);
             assert!(!forced.no_pass);
-            let ordinary = with_forced_playback_context(normal, false);
+            let ordinary = with_forced_playback_context(normal, false, None);
             assert!(ordinary.detail.is_empty(), "Auto/Disabled retain their ordinary error detail");
         }
     }
@@ -3668,7 +3770,7 @@ mod tests {
         let reason = "Force Direct Play is on, and this audio format can’t play without conversion.";
         assert_eq!(verdict.text(), reason);
         let forced = with_forced_playback_context(
-            error_shape(false, false, Sub::No, Some(&verdict), RuntimeFailure::Unknown), true);
+            error_shape(false, false, Sub::No, Some(&verdict), RuntimeFailure::Unknown), true, None);
         assert_eq!(forced.kind, FailureKind::PlaybackPolicy);
         assert_eq!(forced.kind.code(), "playback_policy");
         assert_eq!(forced.detail, reason);
@@ -3678,7 +3780,7 @@ mod tests {
         assert!(!forced.no_pass);
         let refused = crate::route::PlayVerdict::Server("PMS cannot convert this item".into(), crate::route::DecisionCodes::default());
         let server = with_forced_playback_context(
-            error_shape(false, true, Sub::No, Some(&refused), RuntimeFailure::Unknown), false);
+            error_shape(false, true, Sub::No, Some(&refused), RuntimeFailure::Unknown), false, None);
         assert_eq!(server.kind, FailureKind::DecisionRefused);
         assert!(server.readout.contains("server"));
     }
@@ -3699,7 +3801,7 @@ mod tests {
         assert_eq!(verdict, up_front.text());
         assert!(verdict.contains("DTS"), "{verdict}");
         let shape = with_forced_playback_context(
-            error_shape(false, false, Sub::No, Some(&standing), RuntimeFailure::TvPipeline), true);
+            error_shape(false, false, Sub::No, Some(&standing), RuntimeFailure::TvPipeline), true, None);
         assert_eq!(shape.kind, FailureKind::PlaybackPolicy);
         assert_eq!(shape.detail, verdict);
     }
@@ -3786,6 +3888,91 @@ mod tests {
             let by_resolver = shape_of(verdict, auto);
             assert_eq!((by_verdict.kind, by_verdict.caption, by_verdict.readout),
                 (by_resolver.kind, by_resolver.caption, by_resolver.readout));
+        }
+    }
+
+    #[test]
+    fn refusal_causes_explain_stream_limit_and_video_transcoding_cap() {
+        use crate::route::{DecisionCodes, PlayVerdict as V};
+        use plx_os::i18n::msg;
+        use plx_plex::plex::session::DirectPlayMode;
+        let _guard = plx_base::testlock::serial();
+
+        // 2007 stream limit: distinct reason in Auto, and stays DecisionRefused under Force.
+        for mode in [DirectPlayMode::Auto, DirectPlayMode::Forced] {
+            let mut ps = crate::route::PlaybackSession::IDLE;
+            crate::route::set_direct_play_mode_for_test(&mut ps, mode);
+            crate::route::refuse_for_test(
+                &mut ps,
+                V::Server(
+                    "Playback stopped due to stream limit".into(),
+                    DecisionCodes { general: Some(2007), transcode: None },
+                ),
+            );
+            let shape = cause_of(&ps, None);
+            assert_eq!(shape.kind, FailureKind::DecisionRefused, "mode={mode:?}");
+            assert_eq!(shape.readout, msg::widgets_reason_stream_limit(), "mode={mode:?}");
+            assert_eq!(shape.panel, msg::widgets_panel_stream_limit(), "mode={mode:?}");
+            assert_eq!(shape.detail, "Playback stopped due to stream limit", "mode={mode:?}");
+        }
+
+        // 4010 while GET / is still pending/failed (unknown): stays generic DecisionRefused
+        // rather than mislabeling a disabled server as a simultaneous transcode limit.
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::refuse_for_test(
+            &mut ps,
+            V::Server(
+                "The server has reached its configured limit for maximum simultaneous video transcodes.".into(),
+                DecisionCodes { general: Some(2000), transcode: Some(4010) },
+            ),
+        );
+        let unknown_shape = cause_of(&ps, None);
+        assert_eq!(unknown_shape.kind, FailureKind::DecisionRefused);
+        assert_eq!(unknown_shape.caption, msg::widgets_failure_refused_c());
+        assert_eq!(unknown_shape.readout, msg::widgets_reason_refused());
+        assert_eq!(unknown_shape.panel, msg::widgets_panel_refused());
+        assert_eq!(
+            unknown_shape.detail,
+            "The server has reached its configured limit for maximum simultaneous video transcodes."
+        );
+
+        // 4010 with confirmed video_remux_only=false: simultaneous video transcoding limit.
+        crate::route::set_cur_video_remux_only_for_test(&mut ps, false);
+        let shape = cause_of(&ps, None);
+        assert_eq!(shape.kind, FailureKind::DecisionRefused);
+        assert_eq!(shape.caption, msg::widgets_status_failed_c());
+        assert_eq!(shape.readout, msg::widgets_reason_video_transcoding_limit());
+        assert_eq!(shape.panel, msg::widgets_panel_video_transcoding_limit());
+        assert_eq!(
+            shape.detail,
+            "The server has reached its configured limit for maximum simultaneous video transcodes."
+        );
+
+        // 4010 with video_remux_only: video transcoding disabled replaces PMS's misleading limit prose.
+        crate::route::set_cur_video_remux_only_for_test(&mut ps, true);
+        let shape = cause_of(&ps, None);
+        assert_eq!(shape.kind, FailureKind::DecisionRefused);
+        assert_eq!(shape.caption, msg::widgets_status_failed_c());
+        assert_eq!(shape.readout, msg::widgets_reason_video_transcoding_off());
+        assert_eq!(shape.panel, msg::widgets_panel_video_transcoding_off());
+        assert_eq!(shape.detail, msg::widgets_reason_video_transcoding_off_help());
+
+        // Unexplained server codes (4007 / default) keep existing refusal wording verbatim, and
+        // Force + 4007 still relabels to PlaybackPolicy.
+        for codes in [DecisionCodes { general: Some(2000), transcode: Some(4007) }, DecisionCodes::default()] {
+            let mut ps = crate::route::PlaybackSession::IDLE;
+            crate::route::set_cur_video_remux_only_for_test(&mut ps, true);
+            crate::route::refuse_for_test(&mut ps, V::Server("encoder missing".into(), codes));
+            let shape = cause_of(&ps, None);
+            assert_eq!(shape.kind, FailureKind::DecisionRefused);
+            assert_eq!(shape.caption, msg::widgets_failure_refused_c());
+            assert_eq!(shape.readout, msg::widgets_reason_refused());
+            assert_eq!(shape.panel, msg::widgets_panel_refused());
+            assert_eq!(shape.detail, "encoder missing");
+
+            crate::route::set_direct_play_mode_for_test(&mut ps, DirectPlayMode::Forced);
+            let forced = cause_of(&ps, None);
+            assert_eq!(forced.kind, FailureKind::PlaybackPolicy);
         }
     }
 

@@ -278,5 +278,14 @@
   "widgets.player.refused_subtitles": "El teu servidor Plex no ha pogut canviar els subtítols.",
   "widgets.player.refused_audio": "El teu servidor Plex no ha pogut canviar l’àudio.",
   "widgets.player.refused_quality": "El teu servidor Plex no ha pogut canviar la qualitat del vídeo.",
-  "widgets.player.refused_change": "El teu servidor Plex no ha pogut aplicar aquest canvi."
+  "widgets.player.refused_change": "El teu servidor Plex no ha pogut aplicar aquest canvi.",
+  "widgets.player.refused_video_transcoding_off": "La transcodificació de vídeo està desactivada al teu servidor Plex.",
+  "widgets.player.refused_video_transcoding_limit": "S’ha arribat al límit de transcodificació de vídeo al teu servidor Plex.",
+  "widgets.menu.quality_transcoding_off_note": "La transcodificació de vídeo està desactivada al teu servidor Plex, així que només es poden reproduir Original i Automàtic.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "La transcodificació de vídeo està desactivada al teu servidor Plex, així que no es poden mostrar els subtítols triats.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "La transcodificació de vídeo està desactivada al teu servidor Plex, així que no es poden mostrar els subtítols triats per a aquesta sèrie.",
+  "widgets.reason.stream_limit": "El teu servidor Plex ja reprodueix el màxim de fluxos permesos",
+  "widgets.reason.video_transcoding_limit": "El teu servidor Plex ja transcodifica el màxim de vídeos permesos",
+  "widgets.reason.video_transcoding_off": "Aquest vídeo necessita transcodificació, però està desactivada al teu servidor Plex",
+  "widgets.reason.video_transcoding_off_help": "El propietari del servidor la pot activar a Configuració de Plex → Transcodificador, o prova Original o una altra versió."
 }

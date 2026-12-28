@@ -278,5 +278,14 @@
   "widgets.player.refused_subtitles": "Votre serveur Plex n’a pas pu changer les sous-titres.",
   "widgets.player.refused_audio": "Votre serveur Plex n’a pas pu changer l’audio.",
   "widgets.player.refused_quality": "Votre serveur Plex n’a pas pu changer la qualité vidéo.",
-  "widgets.player.refused_change": "Votre serveur Plex n’a pas pu appliquer ce changement."
+  "widgets.player.refused_change": "Votre serveur Plex n’a pas pu appliquer ce changement.",
+  "widgets.player.refused_video_transcoding_off": "Le transcodage vidéo est désactivé sur votre serveur Plex.",
+  "widgets.player.refused_video_transcoding_limit": "Limite de transcodage vidéo atteinte sur votre serveur Plex.",
+  "widgets.menu.quality_transcoding_off_note": "Le transcodage vidéo est désactivé sur votre serveur Plex ; seules les options Originale et Auto peuvent être lues.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Le transcodage vidéo est désactivé sur votre serveur Plex ; les sous-titres choisis ne peuvent pas être affichés.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Le transcodage vidéo est désactivé sur votre serveur Plex ; les sous-titres choisis pour cette série ne peuvent pas être affichés.",
+  "widgets.reason.stream_limit": "Votre serveur Plex lit déjà le nombre maximal de flux autorisés",
+  "widgets.reason.video_transcoding_limit": "Votre serveur Plex transcode déjà le nombre maximal de vidéos autorisées",
+  "widgets.reason.video_transcoding_off": "Cette vidéo nécessite un transcodage, mais il est désactivé sur votre serveur Plex",
+  "widgets.reason.video_transcoding_off_help": "Le propriétaire peut l’activer dans Paramètres Plex → Transcodeur, ou essayez Originale ou une autre version."
 }

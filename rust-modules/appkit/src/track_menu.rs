@@ -498,6 +498,8 @@ struct SubSig {
     /// A subtitle chosen ahead of playback (track memory or Detail pick) is not shown on this
     /// copy remux ([`plx_media::route::cur_subtitle_withheld`]): the root says why.
     withheld: Option<plx_media::route::SubtitleWithheld>,
+    /// Video transcoding is disabled on the playing item's server (`cur_video_remux_only`).
+    transcoding_off: bool,
     /// Forced only is the mode, with the language its row reads out
     /// ([`sub_layout::forced_only_readout`]); `None` off the mode. The row's check, the single
     /// checkmark and the read-out all follow it, and the language moves with the playing audio.
@@ -1009,6 +1011,7 @@ impl TrackCore {
             enhancement,
             effect,
             withheld: plx_media::route::cur_subtitle_withheld(ps),
+            transcoding_off: plx_media::route::cur_video_remux_only(ps),
             forced_only,
             lang: active_sub.map(|s| (s.lang_code.clone(), s.lang.clone())),
         }
@@ -1571,6 +1574,7 @@ impl TrackCore {
             offset_ms: self.offset_ms,
             burn,
             withheld: plx_media::route::cur_subtitle_withheld(ps),
+            transcoding_off: plx_media::route::cur_video_remux_only(ps),
         };
         let mut page = track_rows::subtitles_page(&self.cx(forced), &model, Some(&route));
         if self.search.is_some() {
@@ -2641,7 +2645,7 @@ mod tests {
             audio: None,
             sub: if active_sub < 0 { SubState::Off } else { SubState::Track(active_sub as usize) },
         };
-        let route = SubtitleRoute { offset_ms, burn: None, withheld: None };
+        let route = SubtitleRoute { offset_ms, burn: None, withheld: None, transcoding_off: false };
         built.set(track_rows::subtitles_page(&cx, &model, Some(&route)).form, None);
         let ids = (0..built.table.n_rows() as usize).map(|i| built.id_at(i).copied()).collect();
         (std::mem::take(&mut built.table.sections), ids)
@@ -4885,7 +4889,9 @@ mod enhancement_menu_tests {
     }
 
     /// The note says what is true in plain words in every shipped language: no engineering term a
-    /// viewer should not have to learn.
+    /// viewer should not have to learn. Existing keys keep the full ban list (including "transcode");
+    /// the new video-transcoding keys explicitly use Plex Settings' "video transcoding" terminology
+    /// while still banning `remux|burn|re-encode|reencode|sidecar`.
     #[test]
     fn the_remembered_note_never_uses_jargon() {
         use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
@@ -4905,12 +4911,29 @@ mod enhancement_menu_tests {
                     assert!(!lower.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
                 }
             }
+            for note in [
+                plx_os::i18n::msg::widgets_player_refused_video_transcoding_off(),
+                plx_os::i18n::msg::widgets_player_refused_video_transcoding_limit(),
+                plx_os::i18n::msg::widgets_menu_quality_transcoding_off_note(),
+                plx_os::i18n::msg::widgets_tracks_sub_selected_transcoding_off_note(),
+                plx_os::i18n::msg::widgets_tracks_sub_remembered_transcoding_off_note(),
+                plx_os::i18n::msg::widgets_reason_stream_limit(),
+                plx_os::i18n::msg::widgets_reason_video_transcoding_limit(),
+                plx_os::i18n::msg::widgets_reason_video_transcoding_off(),
+                plx_os::i18n::msg::widgets_reason_video_transcoding_off_help(),
+            ] {
+                let lower = note.to_lowercase();
+                for word in ["remux", "burn", "re-encode", "reencode", "sidecar"] {
+                    assert!(!lower.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
+                }
+            }
         }
     }
 
     /// **Pre-selected Detail subtitle withheld on a copy remux**: distinct from the show-memory
     /// note (`widgets_tracks_sub_remembered_note`), shown under the first group, and fits in every
-    /// shipped language with the TV's font advances.
+    /// shipped language with the TV's font advances — both ordinarily and when video transcoding
+    /// is disabled on the Plex server (preserving `"for this show"` attribution on `Remembered`).
     #[test]
     fn the_preselected_note_is_explained_and_fits_in_every_shipped_language() {
         use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
@@ -4918,16 +4941,38 @@ mod enhancement_menu_tests {
         for language in SHIPPED {
             let _g = plx_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
-            let (menu, ps) = subtitles_tab(EnhTestFixture {
-                remux: Some(true),
-                preselected_sub_note: true,
-                ..Default::default()
-            });
-            assert_eq!(notes(&menu), vec![plx_os::i18n::msg::widgets_tracks_sub_selected_note()], "{language:?}");
-            out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
-            out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
-            out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
-            teardown(&ps);
+            let cases = [
+                (
+                    EnhTestFixture { remux: Some(true), preselected_sub_note: true, ..Default::default() },
+                    plx_os::i18n::msg::widgets_tracks_sub_selected_note(),
+                ),
+                (
+                    EnhTestFixture {
+                        remux: Some(true),
+                        preselected_sub_note: true,
+                        video_remux_only: true,
+                        ..Default::default()
+                    },
+                    plx_os::i18n::msg::widgets_tracks_sub_selected_transcoding_off_note(),
+                ),
+                (
+                    EnhTestFixture {
+                        remux: Some(true),
+                        memory_note: true,
+                        video_remux_only: true,
+                        ..Default::default()
+                    },
+                    plx_os::i18n::msg::widgets_tracks_sub_remembered_transcoding_off_note(),
+                ),
+            ];
+            for (fixture, want) in cases {
+                let (menu, ps) = subtitles_tab(fixture);
+                assert_eq!(notes(&menu), vec![want], "{language:?}");
+                out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
+                out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
+                out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
+                teardown(&ps);
+            }
         }
         plx_ui::table::assert_no_fit_failures(&out);
     }
