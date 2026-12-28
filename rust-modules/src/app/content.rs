@@ -754,7 +754,7 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                 // The page's own press frame captured `ret`, so it rides the request rather than
                 // being re-read at the commit: the user can still move focus during the dip, and
                 // BACK must return them to where they pressed.
-                bridge::nav_push_with_return(&mut app.pages, AppArg::Content(arg), ret);
+                bridge::push_content(app.pages, app.bridge, arg, None, ret);
             }
             ContentReq::Present(arg) => {
                 halt_screen_preview(app);

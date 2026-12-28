@@ -85,3 +85,15 @@ The four historical fixtures still receive their expected refusal in both modes.
 **Re-recorded for ProductExtension (`AppArg::Extension(u32)`, 2026-12-14).** `ARG_SHAPE` adds `Extension(u32)` and `SCREEN_SHAPES` adds `"Extension{kind:u32}"`, so the screen census moved (`SCREEN_SHAPES_PIN` `0x4987_1f2b_9eb5_3126` -> `0x7170_e872_96a3_c48a`) and the current V13 producer fingerprint is `1498487601443044761` (`0x14cb_b288_c056_fd99`, was `0xa291_b164_274b_3065`; pinned by `the_init_probe_is_synthetic_and_the_shape_is_pinned`). Both anchors were recorded afresh (`tests/focusfp.sh --rec --only 12,13`) and installed with `plxnative-rec rerecord`, anchors kept. Targets and Resolve each grade 961 frames for `v13-owned-input-content` and 1312 for `13-by-id-filmography`, every difference counter zero. The pins (`tools/plxnative-rec`, `.claude/hooks/outbound-guard.py`, `tests/test_harness.py`, `tests/test_replay_fixtures.py`) and the SHA-256 digests moved with it.
 
 **Re-recorded for in-app update fallback sheet (`AppArg::UpdatePanel`, #1607, 2026-12-17).** `ARG_SHAPE` adds `UpdatePanel` (canon tag 18, `ScreenId` 35) and `SCREEN_SHAPES` adds `account_menu::update_panel::SHAPE` (`"UpdatePanel{}"`), so the screen census moved (`SCREEN_SHAPES_PIN` `0x7170_e872_96a3_c48a` -> `0x93aa_44dc_567d_ab42`) and the current V13 producer fingerprint is `3772608885829533727` (`0x345a_ffcb_245a_001f`, was `0x14cb_b288_c056_fd99`; pinned by `the_init_probe_is_synthetic_and_the_shape_is_pinned`). Both anchors were recorded afresh (`tests/focusfp.sh --rec --only 12,13`) and installed with `plxnative-rec rerecord`, anchors kept. Targets and Resolve each grade 975 frames for `v13-owned-input-content` and 1315 for `13-by-id-filmography`, every difference counter zero. `ALPHABET.json`'s owner-word pattern gained `update_panel`. The pins (`tools/plxnative-rec`, `.claude/hooks/outbound-guard.py` (its `CURRENT_FP`), `tests/test_harness.py`, `tests/test_replay_fixtures.py`) and the SHA-256 digests moved with it.
+
+**Card expansion and return to Cast (#1903).** Card presses now commit 48 ms into the rebound. The
+previous recordings refused at frame 358 (Flow 12) and 427 (Flow 13) when focus resolution followed
+the earlier push. Flow 13 also revealed that a saved Cast cursor can have no placement while Detail
+reloads. Only the same seated, saved key and group can wait for geometry. A pointer hit still requires
+placement. The new capture returns to Cast after the metadata lands.
+
+The shape stayed at 3772608885829533727. Following the route anatomy precedent, we captured both
+flows with `tests/focusfp.sh --rec --only 12,13`, checked the synthetic input with `tools/plxnative-rec
+check`, imported the new takes and preserved `anchor: true`. The public alphabet adds the Portrait
+shelf enum and the measured fragments of the English closed captions explanation. Targets and Resolve
+each graded 914 and 1193 frames with zero differences. The four historical fixtures are unchanged.

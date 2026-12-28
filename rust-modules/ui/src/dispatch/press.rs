@@ -17,8 +17,8 @@
 //!
 //! **Two things take this press, not one.** A CARD ([`Press::begin`]) and a CONTROL FACE ([`Press::begin_ctl`]) —
 //! the design system's `Button` / `CircleButton` / `TransportButton`, whose dip arrives through their
-//! row's [`CtlPop::scale`](crate::widgets::CtlPop::scale). They differ only in whether a HOLD
-//! means anything: a card grows a context menu out of one, a control face has nothing to grow, so
+//! row's [`CtlPop::scale`](crate::widgets::CtlPop::scale). Cards activate earlier in the rebound. A HOLD
+//! on a card opens its context menu. Control faces have no hold action, so
 //! `begin_ctl` does not arm the [`LONG_MS`] latch and a slow press on a Play pill still plays.
 //! Until 2026-08-22 only cards armed it at all, so every control in the app activated on the key-DOWN
 //! and the dip the design system specifies (`tokens/motion.css`, `--press-dip`) had no way to appear —
@@ -54,6 +54,8 @@ const ZETA_UP: f32 = 0.55;
 const MIN_DIP_MS: u32 = 90;
 /// Delay from release to committing the activation, so the spring-back bounce is on screen first.
 const COMMIT_MS: u32 = 120;
+/// Hand a card to navigation while the release is still moving outward.
+const CARD_COMMIT_MS: u32 = 48;
 /// Heartbeats were arriving and then stopped for this long ⇒ the key-up was dropped ⇒ auto-release
 /// (twin of `SCRUB_LOST_MS`). Only consulted once a heartbeat has actually been seen (`got_beat`) —
 /// THIS remote's OK sends no auto-repeat, so without that gate a plain hold looked like a lost up.
@@ -178,7 +180,7 @@ impl Press {
     }
 
     /// OK-up: record the release. The bounce starts (respecting [`MIN_DIP_MS`]) and the activation commits
-    /// a [`COMMIT_MS`] beat later — poll [`take_commit`].
+    /// during the rebound — poll [`take_commit`].
     ///
     /// `release_at == 0` means "still held", so a key-up on the tick the `u32` clock wraps to 0 must
     /// not store 0: it was dropped, the press latched long and delivered a hold instead of the tap.
@@ -343,7 +345,7 @@ impl Press {
                 if released || lost || capped {
                     s.phase = Phase::Up;
                     if s.want_commit {
-                        s.commit_at = now.wrapping_add(COMMIT_MS).max(1);
+                        s.commit_at = now.wrapping_add(if s.holdable { CARD_COMMIT_MS } else { COMMIT_MS }).max(1);
                     }
                 }
             }
@@ -629,6 +631,20 @@ mod tests {
             "a press that commits is still live AT the commit — `take_commit` clears `want_commit`,\n             so a screen reading that instead would disarm one frame before its own activation ran"
         );
         rest(&mut p, &mut now);
+    }
+
+    #[test]
+    fn card_activation_joins_the_rebound_while_buttons_finish_their_click() {
+        let _guard = plx_base::testlock::serial();
+        for card in [true, false] {
+            let mut p = Press::new();
+            let mut now = 1000;
+            if card { p.begin(now); } else { p.begin_ctl(now); }
+            p.release(now + 1);
+            assert!(!run(&mut p, &mut now, 96));
+            assert_eq!(run(&mut p, &mut now, 64), card);
+            assert_eq!(run(&mut p, &mut now, 240), !card);
+        }
     }
 
     /// A tap shorter than [`MIN_DIP_MS`] still shows its dip: the release waits out the floor

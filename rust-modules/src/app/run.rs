@@ -369,7 +369,10 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
     fn prepare(&mut self) {
         self.app.window_activity.begin_present(self.fr.player);
         let App { runtime, bridge, pages, .. } = &mut *self.app;
-                pages.prepare(&mut runtime.bridge(bridge));
+        if !self.fr.underlay_moving && !self.fr.player {
+            super::bridge::warm_detail(pages, &runtime.bridge(bridge));
+        }
+        pages.prepare(&mut runtime.bridge(bridge));
         prepare_resources(self.app);
     }
     fn draw_and_swap(&mut self) -> bool {

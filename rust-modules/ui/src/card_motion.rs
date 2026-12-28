@@ -71,6 +71,16 @@ pub enum ArtPhase {
     Arriving { since: u32 },
 }
 
+impl ArtPhase {
+    /// A page backdrop owns its history across held frames. Only advance
+    /// on a visible paint, so prewarming cannot consume the dissolve.
+    pub fn arrival(self, hit: bool) -> (Self, f32) {
+        let (phase, shown) = art_after(self, hit, frame_ms());
+        if matches!(phase, Self::Arriving { .. }) { plx_machine::motion::report::note_motion(); }
+        (phase, shown)
+    }
+}
+
 /// One card's history for one frame. `walk` is the last walk that drew it, which is how a draw
 /// counts its own occurrence within its walk; `verdict`, `art` and `shown` are the frame's answer,
 /// which a later walk reuses.

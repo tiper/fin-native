@@ -2382,9 +2382,8 @@ pub(crate) fn chip_activate(
 /// second stack of the app's own (`ui::trail`) between those booleans and this; D1 deleted it,
 /// because two histories that must agree are one bug waiting to be found.
 ///
-/// A BACK inside the page fade's 70 ms window WITHDRAWS the transition rather than acting on a
-/// screen that is already half gone: the request is at most four frames old and nothing has changed
-/// yet, so it can still be un-asked. `nav_cancel` refuses once the swap has happened, and then this
+/// A BACK before the page commits withdraws the transition. The dispatcher handles a card's
+/// lift before the outgoing screen can act on the same key. Other dips run out in 70 ms. `nav_cancel` refuses once the swap has happened, and then this
 /// is an ordinary BACK on the NEW screen — the press is never dropped, only ever spent on exactly
 /// one of the two. (It matters most at Home's root, where "what BACK would otherwise do" is hand
 /// the screen back to the television — see [`back_at_root`].)

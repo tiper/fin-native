@@ -876,6 +876,7 @@ struct Presentation<H: Host> {
 }
 
 struct ParkedNav<H: Host> {
+    card: Option<super::Rect>,
     item: Stamped<H>,
     ret: ReturnState<H::Elem, H::Memory>,
     /// Capture `Navigation::next_style` when a `Present` is parked so two surfaces queued in the
@@ -1180,6 +1181,7 @@ where
         // entry that held input then (`ret.captured`); the owner now is not a stand-in for it.
         let present_style = matches!(&op, NavOp::Present(_)).then_some(self.nav.next_style);
         self.parked.push(ParkedNav {
+            card: None,
             item: Stamped {
                 from,
                 fx: Fx::Nav(op),
@@ -1189,11 +1191,20 @@ where
         });
     }
 
+    /// Keep the opener with this particular push until NAV COMMIT.
+    pub fn push_from_card(&mut self, arg: H::Arg, ret: ReturnState<H::Elem, H::Memory>, card: super::Rect) {
+        self.parked.push(ParkedNav {
+            item: Stamped { from: MachineId::Nav, fx: Fx::Nav(NavOp::Push(arg)) },
+            ret, present_style: None, card: Some(card),
+        });
+    }
+
     fn park(&mut self, item: Stamped<H>) {
         // The capturing owner travels with the op, stamped on the `ret` itself: where the `ret` lands is
         // decided at commit, by `ret.captured`.
         let present_style = matches!(&item.fx, Fx::Nav(NavOp::Present(_))).then_some(self.nav.next_style);
         self.parked.push(ParkedNav {
+            card: None,
             item,
             ret: self.return_state(),
             present_style,
@@ -1534,7 +1545,10 @@ where
     /// GPU residency/availability is deliberately NOT a logical input (another runtime can evict it).
     pub fn page_image_read(&self) -> plx_machine::machine::PageImageRead {
         let (_, render) = self.nav.modals.host_policy();
+        // A visible opener is still the selected card. Sleeping its grid
+        // would close the label band and pull the row below it upwards.
         if render != HostRender::Live || self.nav.suspended
+            || self.nav.tabs.stack.transition.lifting_card()
             || !self.nav.tabs.stack.transition.freezes_page() || self.video_plane_frame() {
             return Default::default();
         }
@@ -1657,6 +1671,15 @@ where
         let mut keyboard = self.input.keyboard;
         for mut ev in inputs {
             if let InputKind::SystemKeyboard(up) = ev.kind { keyboard = up; }
+            // A second OK or click must not start playback behind the opener.
+            // Back and the OK that reverses a pop still belong to navigation.
+            if !keyboard && matches!(ev.kind, InputKind::Click { .. }
+                | InputKind::Key { key: Key::Ok, edge: Edge::Down, .. })
+                && self.nav.top_page().is_some_and(|e| self.owner_entry() == Some(e.id))
+                && self.nav.tabs.stack.transition.guards_activation() {
+                frame_tap(rig, tap).input(f, &ev);
+                continue;
+            }
             // the Input machine's own half first (§3.4): keyboard ownership, the press edges,
             // dpad mode, the pointer resolved against the hit map
             let pointer = match ev.kind {
@@ -1771,6 +1794,22 @@ where
                     self.input.cancel_press();
                 }
                 InputKind::Key { key, edge, .. } => {
+                    // Back during the lift belongs to the pending push. Decide before
+                    // the stack ticks across its floor or Home can fold the shelf and
+                    // the next OK will activate Detail's Play button.
+                    if edge == Edge::Down && !keyboard {
+                        let transition = self.nav.tabs.stack.transition.as_ref();
+                        // While returning, OK reverses the pop instead of playing
+                        // the title on a page already leaving the screen.
+                        let withdraw = if transition.rewinding_card() {
+                            key == Key::Ok
+                        } else {
+                            key == Key::Back && transition.expansion().is_some()
+                        };
+                        if withdraw && self.owner_entry().is_some_and(|id| self.nav.tabs.stack.cancel(id)) {
+                            continue;
+                        }
+                    }
                     if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) && edge == Edge::Down {
                         self.input.hit.note_dpad();
                     }
@@ -1974,10 +2013,19 @@ where
         if frame_authority(rig, |a| a.resolution_active()) && self.engine_page() {
             if let Some(key)=self.focus() {
                 let group=self.input.engine.current_group(InputOwner::Entry(key.entry));
-                if !self.valid_resolution_key(rig,&self.parts(tick),key,group,self.engine_page() && group.is_some()) {
+                if !self.valid_focus_key(rig,&self.parts(tick),key,group,self.engine_page() && group.is_some()) {
                     frame_authority(rig, |a| a.resolution_error("impossible final focus"));
                 }
             }
+        }
+        if self.nav.tabs.stack.transition.awaits_card_data() {
+            let readiness = self.nav.top_page().and_then(|entry| {
+                let inst = entry.inst.as_ref()?;
+                let Split { views, measure, .. } = rig.split();
+                let cx = self.page_cx(tick, entry.id, views, measure);
+                Some(inst.screen.card_readiness(&cx))
+            }).unwrap_or_default();
+            self.nav.tabs.stack.transition.card_data(tick.ms, readiness);
         }
         if !self.product_turn { frame_tap(rig, tap).focus(f, self.focus_record()); }
         let timers_fired = report.steps_pre > 0 && event_frame;
@@ -2284,6 +2332,7 @@ where
                 let paint = image.plan(entry.id, transition.in_flight(),
                     transition.page_alpha(), self.last_tick.ms, valid,
                     self.page_quiescent);
+                let paint = self.page_snapshot.covered_paint(transition.as_ref(), paint, false);
                 if let Some(alpha) = paint.frozen_alpha() {
                     // Only a held image blocks: the replacement capture walks the page live to take
                     // the image it shows, and a blocking layer there refuses the page's own glass in
@@ -2497,6 +2546,56 @@ where
                     self.nav.tabs.stack.transition.page_alpha(), tick.ms, valid, page_quiescent)
             })
         } else { super::containers::transition::PagePaint::Live };
+        let transition = self.nav.tabs.stack.transition.as_ref();
+        let expansion = transition.expansion();
+        let retract = expansion.is_some_and(|f| !f.incoming) && !transition.lifting_card();
+        let restoring = eligible && !transition.in_flight() && self.page_snapshot.restoring_shelf();
+        if !source_pass && (pages || host_render != HostRender::Live || video_plane) {
+            let stack = &self.nav.tabs.stack;
+            let source = if restoring || expansion.is_some_and(|f| !f.incoming) {
+                stack.top()
+            } else if transition.retains_card() {
+                stack.under_top()
+            } else {
+                None
+            };
+            self.page_snapshot.select_opener(source.map(|e| e.id), &|id| stack.keeps_opener(id));
+        }
+        let mut waiting = false;
+        let mut art = super::tex::ArtTex::default();
+        if eligible && !source_pass && self.page_snapshot.has_card() && transition.retains_card() {
+            let opening = expansion.is_some_and(|f| f.incoming);
+            let pending = self.page_snapshot.handoff().is_some_and(|h| h.active());
+            if expansion.is_some_and(|f| f.incoming && f.cover < 1.0 && f.content < 1.0)
+                || (pending && (opening || expansion.is_none())) {
+                let (expired, keep_opener) = self.page_snapshot.handoff().map_or((false, false), |h|
+                    (!opening && h.art_expired(tick.ms), h.keep_opener()));
+                let (picture, readiness) = self.nav.top_page().and_then(|entry| {
+                    let inst = entry.inst.as_ref()?;
+                    let Split { views, measure, .. } = rig.split();
+                    let cx = self.page_cx(tick, entry.id, views, measure);
+                    Some(inst.screen.transition_art(&cx, expired, keep_opener))
+                }).unwrap_or_default();
+                art = picture;
+                if let Some(h) = self.page_snapshot.handoff() {
+                    h.advance(tick.ms, readiness, opening, art.id != 0);
+                    waiting = h.active();
+                }
+            }
+        }
+        // Warm behind the opener, then capture the finished destination once.
+        // Its layout and artwork cannot change halfway through the zoom.
+        let covered = waiting && self.page_snapshot.handoff().is_some_and(|h| h.opaque());
+        let paint = if covered {
+            super::containers::transition::PagePaint::Held(0.0)
+        } else if waiting {
+            let valid = self.page_snapshot.valid() && self.nav.top_page().is_some_and(|e|
+                e.inst.as_ref().is_some_and(|i| image.read(e.id, i.id).is_held()));
+            if valid { super::containers::transition::PagePaint::Held(1.0) }
+            else { super::containers::transition::PagePaint::Capture }
+        } else {
+            self.page_snapshot.covered_paint(transition, paint, art.id != 0)
+        };
         let page_suppressed = matches!(paint, super::containers::transition::PagePaint::Held(_))
             || (host_render == HostRender::Cached
                 && !self.host_reflow()
@@ -2505,6 +2604,12 @@ where
             super::tex::preserve_drawn();
         }
         if !source_pass && (pages || host_render != HostRender::Live || video_plane) {
+            let transition = self.nav.tabs.stack.transition.as_ref();
+            // The first outgoing capture of another push replaces the previous
+            // opener even when two different shelves share identical geometry.
+            if !(transition.retains_card() || restoring) || video_plane {
+                self.page_snapshot.discard_card();
+            }
             self.page_image = image;
 
             if matches!(paint, super::containers::transition::PagePaint::Live) {
@@ -2664,6 +2769,9 @@ where
                         stops.extend(page_stops.iter().cloned());
                     }
                     drop(capture_guard);
+                    if !source_pass && eligible && top_entry == Some(e.id) && retract {
+                        page_snapshot.restore_shelf(tick.ms, inst.screen.return_ready(&page_cx), true);
+                    }
                     if capture {
                         if paint == PagePaint::ReplacementCapture {
                             page_image.replacement_captured(e.id);
@@ -2673,7 +2781,9 @@ where
                         page_image.bind_instance(inst.id);
                         let alpha = if paint == PagePaint::ReplacementCapture { 1.0 }
                             else { nav.tabs.stack.transition.page_alpha() };
-                        backdrop::draw_span("page.image", || page_snapshot.draw(alpha, true));
+                        if !waiting {
+                            backdrop::draw_span("page.image", || page_snapshot.composite(alpha, expansion, art));
+                        }
                     } else if let Some(alpha) = paint.frozen_alpha() {
                         if !source_pass { *page_image_alpha = Some(alpha); }
                         // The image stands in for a page nothing draws this frame: it carries the
@@ -2683,7 +2793,28 @@ where
                         }
                         let _image_layer = backdrop::layer(Z(Z::CHROME.0 - 1), false);
                         let source_alpha = if source_pass { 1.0 } else { alpha };
-                        backdrop::draw_span("page.image", || page_snapshot.draw(source_alpha, !visible_live));
+                        backdrop::draw_span("page.image", || {
+                            if waiting { return; }
+                            if source_pass && alpha == 0.0 && page_snapshot.has_card() {
+                                return;
+                            }
+                            if source_pass || visible_live {
+                                page_snapshot.draw(source_alpha, !visible_live);
+                            } else {
+                                // A covered capture reports zero source alpha so the old
+                                // page cannot leak into glass. The shelf still tracks motion.
+                                let opacity = if expansion.is_some() {
+                                    nav.tabs.stack.transition.page_alpha()
+                                } else { alpha };
+                                page_snapshot.composite(opacity, expansion, art);
+                            }
+                        });
+                    }
+                    if waiting && top_entry == Some(e.id) && !visible_live {
+                        page_snapshot.draw_waiting_card(expansion, tick.ms, art);
+                    }
+                    if !source_pass && top_entry == Some(e.id) && restoring {
+                        page_snapshot.restore_shelf(tick.ms, inst.screen.return_ready(&page_cx), false);
                     }
                     set.pages += 1;
                     set.bytes += inst.screen.render_report().bytes;
@@ -3648,6 +3779,24 @@ where
         fate
     }
 
+    /// A restored cursor can outlive the geometry of its shelf while the
+    /// parent reloads. Only the exact saved, still seated key can wait.
+    /// Hit testing always requires a real placement.
+    fn valid_focus_key(&self, rig: &mut dyn Rig<H>, parts: &CxParts<H::Elem>, key: FocusKey<H::Elem>,
+        group: Option<GroupId>, check_group: bool) -> bool {
+        if self.valid_resolution_key(rig, parts, key, group, check_group) { return true; }
+        if self.owner_entry() != Some(key.entry) || self.focus() != Some(key)
+            || self.input.engine.current_group(InputOwner::Entry(key.entry)) != group { return false; }
+        let Some(entry) = self.nav.top_page().filter(|e| e.id == key.entry && e.ret.focus == Some(key)) else {
+            return false;
+        };
+        let Some(inst) = entry.inst.as_ref() else { return false };
+        let Split { views, measure, .. } = rig.split();
+        let cx = parts.cx::<H>(views, measure);
+        !inst.screen.return_ready(&cx) && inst.screen.reconcile(key, &cx) == key
+            && inst.screen.place(&key.elem, &cx, At::SpringTarget).is_none()
+    }
+
     fn valid_resolution_key(&self, rig: &mut dyn Rig<H>, parts: &CxParts<H::Elem>, key: FocusKey<H::Elem>,
         group: Option<GroupId>, check_group: bool) -> bool {
         if self.owner_entry() != Some(key.entry) { return false; }
@@ -3703,7 +3852,7 @@ where
                     // that way; only a move to a different key must prove a geometric group.
                     let moved_to_new = matches!(answer.outcome,
                         Outcome::Moved { to, .. } if before != Some(to));
-                    self.valid_resolution_key(rig, parts, key, answer.group,
+                    self.valid_focus_key(rig, parts, key, answer.group,
                         moved_to_new || answer.group.is_some())
                 },
                 None => answer.group.is_none(),
@@ -3764,16 +3913,30 @@ where
                         self.nav.next_style = style;
                     }
                     life.extend(self.nav.request(op, p.ret));
+                    if let Some(card) = p.card {
+                        self.nav.tabs.stack.transition.expand_from(card);
+                    }
                 }
                 Fx::Mount(eid) => life.push(Life::Mount(eid)),
                 Fx::Unmount(eid) => life.push(Life::Unmount(eid)),
                 _ => unreachable!("only structural ops are parked"),
             }
         }
-        if let Some(eid) = self.nav.stage_page_target() {
+        let staged = self.nav.stage_page_target();
+        if let Some(eid) = staged {
             self.stage_mount(rig, parts, eid);
         }
         life.extend(self.nav.commit());
+        // Follow the staged header, then the measured child. On Back keep
+        // its last position once the child leaves the stack at the floor.
+        let stack = &mut self.nav.tabs.stack;
+        if let Some(frame) = stack.transition.expansion() {
+            let child = if frame.incoming { stack.top() } else { staged.and_then(|id| stack.entry(id)) };
+            if let Some(rect) = child.and_then(|e| e.inst.as_ref())
+                .and_then(|i| i.screen.transition_portrait()) {
+                stack.transition.portrait_to(rect);
+            }
+        }
         for step in life {
             match step {
                 Life::Mount(eid) => self.mount(rig, parts, eid, &mut post, report),
@@ -5288,6 +5451,44 @@ mod preserve_drawn_tests {
         assert_eq!(tex::prepare(&mut budget, &mut up, &mut ph, || 16_667), 0);
         d.draw_with_glass_below(&mut rig, &mut glass, true, Z::ALL);
         assert_evicted_on_next_prepare(&mut up, &mut budget, &mut present, 33_334);
+    }
+
+    #[test]
+    fn nested_card_returns_use_each_opener_in_reverse_order() {
+        let _serial = plx_base::testlock::serial();
+        let (mut d, mut rig, _) = booted();
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        let outer = crate::Rect::new(90.0, 200.0, 220.0, 330.0);
+        let inner = crate::Rect::new(600.0, 500.0, 320.0, 180.0);
+        let mut ms = 0;
+        for (page, expected) in [(Some(91), outer), (Some(92), inner), (None, inner), (None, outer)] {
+            if let Some(n) = page {
+                d.push_from_card(FixtureArg::Page(n), d.return_state(), expected);
+            } else {
+                d.request(MachineId::Nav, NavOp::Pop);
+            }
+            for frame in 0..40 {
+                ms += 16;
+                d.frame_with(&mut rig, tick(ms), vec![], vec![], &mut NoTap, false);
+                if frame == 1 {
+                    assert_eq!(d.nav.tabs.stack.transition.expansion().map(|f| f.origin), Some(expected));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn card_lift_keeps_the_outgoing_grid_awake_under_its_snapshot() {
+        let _serial = plx_base::testlock::serial();
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        let (mut d, mut rig, _) = booted();
+        d.page_snapshot = Box::<TestSnapshot>::default();
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        d.nav.tabs.stack.transition.request(false);
+        d.nav.tabs.stack.transition.expand_from(crate::Rect::new(90.0, 200.0, 220.0, 330.0));
+        d.draw(&mut rig, true);
+        assert!(d.page_image.is_held());
+        assert!(!d.page_image_read().is_held(), "the selected row must keep its caption band");
     }
 
     #[test]

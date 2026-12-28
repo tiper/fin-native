@@ -357,6 +357,11 @@ pub struct DetailScreen {
     /// [`selected`](Self::selected)'s callers); it is never re-read from the catalog afterward, so
     /// a hub republish while this page is open does not change what it reports.
     selected: Option<plx_data::pms::PmsMovie>,
+    /// Backdrop from the exact opener, including items absent from Home.
+    pub(crate) opener_art: String,
+    /// Presentation only. Preserve the title shown at the reveal deadline until unmount.
+    title_only: Cell<bool>,
+    backdrop_phase: Cell<plx_ui::card_motion::ArtPhase>,
     /// Skeleton spinner clock, in ms — cached each tick from [`spin_phase`](Self::spin_phase)'s
     /// `advance`. Render-only, never hashed.
     spin_ms: f32,
@@ -538,6 +543,16 @@ impl Drop for LayoutPin<'_> {
     }
 }
 
+/// The same key for speculative loading, the opening card and a hub fallback.
+/// Episode thumbs are show posters in a listing. Only the still is episode-specific.
+pub fn card_backdrop(item: &plx_data::pms::PmsMovie) -> &str {
+    match item.kind {
+        3 if !item.still.is_empty() => &item.still,
+        0..=3 => &item.art,
+        _ => "",
+    }
+}
+
 impl DetailScreen {
     /// The loaded item's catalog id, once the page has loaded one with a `plex://movie|show` guid.
     /// The app reads it to look up the membership it hands back through [`Self::set_watchlist`].
@@ -622,6 +637,9 @@ impl DetailScreen {
             season_metrics: season::Metrics::new(),
             about_rows: about::Rows::new(),
             ground,
+            opener_art: String::new(),
+            title_only: Cell::new(false),
+            backdrop_phase: Default::default(),
             selected,
             spin_ms: 0.0,
             spin_phase: plx_machine::motion::Phase::default(),
@@ -952,6 +970,30 @@ impl DetailScreen {
         }
     }
 
+    /// The episode caption opens details for the still above it. Keep the
+    /// caption as the return focus and leave the still's Play action alone.
+    pub fn child_opener<H: ContentLike + crate::registry::MetadataLike + PlayerLike>(
+        &self, focus: Option<FocusKey<u32>>, cx: &Cx<'_, H>, target: &ContentArg,
+    ) -> Option<(Rect, String)> {
+        let meta = H::metadata(cx);
+        let key = focus.filter(|k| k.entry == self.entry)?;
+        let d = self.detail(meta)?;
+        match (self.locate(key.elem, meta)?, target) {
+            (Located::Episode(i, episodes::Row::Text), ContentArg::Detail { sid, rk })
+                if *sid == d.sid && !meta.season_loading() => {
+                let ep = d.episodes.get(i).filter(|ep| ep.rk == *rk)?;
+                let still = self.key_of(Located::Episode(i, episodes::Row::Still))?;
+                Some((self.place(&still, cx, At::Drawn)?.rect, ep.thumb.clone()))
+            }
+            (Located::Cast(i), ContentArg::Person { sid, key, guid, .. }) if *sid == d.sid => {
+                let credit = d.credit(i)?;
+                if credit.person_key() != *key || credit.tag_key != *guid { return None; }
+                Some((self.focused_rect(focus, cx, At::Drawn)?, String::new()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn focused_rect<H: ContentLike + crate::registry::MetadataLike + PlayerLike>(
         &self,
         focus: Option<FocusKey<u32>>,
@@ -1057,6 +1099,10 @@ impl DetailScreen {
     /// own `(sid, rk)`, so a covered page never reads the failure of the one over it.
     fn failed(&self, meta: plx_data::metadata::MetadataView<'_>) -> bool {
         matches!(meta.detail_slot(self.sid, &self.rk), plx_data::metadata::DetailSlot::Failed)
+    }
+
+    fn logo_path<'a>(&self, d: &'a Detail) -> &'a str {
+        if self.title_only.get() { "" } else { d.logo.as_deref().unwrap_or(&d.rk) }
     }
 
     fn selected(&self) -> Option<&plx_data::pms::PmsMovie> {
@@ -2015,8 +2061,10 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         if known && (self.return_pending || self.restore_intent.is_some())
             && (self.refresh != DetailRefreshPhase::None
                 || meta.detail_request_status(self.sid, &self.rk) == Some(true)
-                || self.detail(meta).is_some() && (meta.season_loading() || self.return_waiting(meta)
-                    || self.restore_related_pending(meta))) {
+                // Enter(Restored) also queues an ordinary re-read after a
+                // child replaced the metadata slot. Its effect has not run yet.
+                || self.return_waiting(meta)
+                || self.detail(meta).is_some() && (meta.season_loading() || self.restore_related_pending(meta))) {
             return want;
         }
         if self.detail(meta).is_some() {
@@ -2878,6 +2926,58 @@ impl DetailScreen {
 }
 
 impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for DetailScreen {
+    fn return_ready(&self, cx: &Cx<'_, H>) -> bool {
+        let meta = H::metadata(cx);
+        self.failed(meta) || (self.detail(meta).is_some() && !self.return_waiting(meta))
+    }
+
+    fn card_readiness(&self, cx: &Cx<'_, H>) -> plx_ui::containers::transition::CardReadiness {
+        use plx_ui::containers::transition::CardReadiness;
+        let meta = H::metadata(cx);
+        if self.failed(meta) || self.scroll.pos > 0.0 || self.full_trailer() {
+            CardReadiness::Bypass
+        } else if self.detail(meta).is_some() {
+            CardReadiness::WaitingForArt
+        } else {
+            CardReadiness::Loading
+        }
+    }
+
+    fn transition_art(&self, cx: &Cx<'_, H>, expired: bool, keep_opener: bool) -> (plx_ui::tex::ArtTex, plx_ui::containers::transition::CardReadiness) {
+        use plx_ui::containers::transition::CardReadiness;
+        let meta = H::metadata(cx);
+        if self.card_readiness(cx) == CardReadiness::Bypass { return Default::default(); }
+        let d = self.detail(meta);
+        let (sid, path) = self.art_identity(d);
+        let art = plx_ui::tex::resolve_art_on(sid.raw(), path, 1920, 1080, false, None);
+        let readiness = if let Some(item) = d {
+            // Resolve the same logo as draw_hero while the opener still covers
+            // the text fallback. A settled miss is a final title in type.
+            let logo = self.logo_path(item);
+            let pending_logo = !logo.is_empty()
+                && plx_ui::tex::logo_src(item.sid.raw(), logo).is_none()
+                && !plx_ui::tex::logo_failed(item.sid.raw(), logo);
+            if expired && pending_logo { self.title_only.set(true); }
+            if pending_logo || (!path.is_empty() && art.id == 0
+                && !plx_ui::tex::failed_on(sid.raw(), path, 1920, 1080, false)) {
+                CardReadiness::WaitingForArt
+            } else {
+                CardReadiness::Ready
+            }
+        } else {
+            CardReadiness::Loading
+        };
+        // A show's on-deck episode may differ from the pressed card. Keep
+        // the already visible image under the page for the whole crossfade.
+        // Look up its key every frame so eviction cannot leave a stale GL id.
+        let (source, initial) = self.art_identity(None);
+        let opener = if keep_opener && !initial.is_empty() && (source, initial) != (sid, path) {
+            let old = plx_ui::tex::resolve_art_on(source.raw(), initial, 1920, 1080, false, None);
+            if old.id != 0 { old } else { art }
+        } else { art };
+        (opener, readiness)
+    }
+
     /// The Related / collection shelf card only; a season tab or an episode is not a catalog item.
     fn focused_card<'a>(&self, cx: &Cx<'a, H>, focus: Option<plx_machine::machine::FocusKey<u32>>, at: Option<At>) -> Option<plx_ui::screen::FocusedCard<'a>> {
         let item = self.focused_related(focus, <H as crate::registry::MetadataLike>::metadata(cx))?;
@@ -2925,7 +3025,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
             return;
         }
         let d = self.detail(meta);
-        self.draw_backdrop(p, d, f.measure, preview, meta);
+        self.draw_backdrop(p, d, f.measure, preview, meta, f.is_visible_pass());
         let hero_vis = hero_alpha(self.scroll.pos, HERO_FADE);
         if hero_vis > 0.01 {
             // A hero control a surface lifts (the `…` a menu grew out of, the disc a panel did) is
@@ -3184,9 +3284,16 @@ impl DetailScreen {
             };
             return (d.sid, path);
         }
+        if !self.opener_art.is_empty() { return (self.sid, &self.opener_art); }
         self.selected()
-            .map(|m| (m.sid, m.art.as_str()))
+            .map(|m| (m.sid, card_backdrop(m)))
             .unwrap_or((self.sid, ""))
+    }
+
+    fn backdrop_arrival(&self, resident: bool) -> f32 {
+        let (phase, alpha) = self.backdrop_phase.get().arrival(resident);
+        self.backdrop_phase.set(phase);
+        alpha
     }
 
     fn draw_backdrop(
@@ -3196,6 +3303,7 @@ impl DetailScreen {
         measure: &dyn plx_machine::machine::Measure,
         preview: plx_media::player::preview::View,
         meta: plx_data::metadata::MetadataView<'_>,
+        visible_pass: bool,
     ) {
         let sf = (self.scroll.pos / (self.content_top(measure, meta) - plx_ui::detail_layout::TOP_MARGIN))
             .clamp(0.0, 1.0);
@@ -3211,6 +3319,9 @@ impl DetailScreen {
         if backdrop_pending(art_alpha, texture, &path) {
             plx_ui::placeholder::note(p, plx_ui::placeholder::Reason::DetailBackdrop, path);
         }
+        let art_alpha = if visible_pass && art_alpha > 0.01 && !path.is_empty() {
+            art_alpha * self.backdrop_arrival(texture != 0)
+        } else { art_alpha };
         let ground_flat = self
             .ground
             .is_flat(theme::SURFACE_APP, AmbientWash::FLAT_EPS);
@@ -3247,7 +3358,7 @@ impl DetailScreen {
         use plx_ui::detail_layout::HERO_TEXT_W;
 
         let (sid, logo) = if let Some(d) = d {
-            (d.sid, d.logo.as_deref().unwrap_or(&d.rk))
+            (d.sid, self.logo_path(d))
         } else {
             self.selected()
                 .map(|m| (m.sid, m.logo.as_deref().unwrap_or(&m.rk)))
@@ -3562,7 +3673,7 @@ impl DetailScreen {
             return;
         }
         let band = plx_ui::hero_logo::band_h(LogoRung::Compact);
-        HeroLogo::new(d.sid.raw(), d.logo.as_deref().unwrap_or(&d.rk), &d.title, LogoRung::Compact)
+        HeroLogo::new(d.sid.raw(), self.logo_path(d), &d.title, LogoRung::Compact)
             .align(HAlign::Center)
             .draw(
                 p.alpha(alpha),
@@ -4048,7 +4159,14 @@ impl DetailScreen {
 
     fn return_waiting(&self, meta: plx_data::metadata::MetadataView<'_>) -> bool {
         self.return_pending && self.restore_intent.as_ref().is_some_and(|intent| {
-            self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none()
+            // The store view can change before StoreChanged rebuilds the
+            // page's key map. An unprojected row is not a removed card.
+            let unprojected = self.local_by_key.is_empty() && self.detail(meta).is_some_and(|d| {
+                !d.seasons.is_empty() || d.episodes.iter_loaded().next().is_some()
+                    || !d.related.is_empty() || !d.extras.is_empty()
+                    || collection::len(d) > 0 || d.credits_len() > 0
+            });
+            self.refresh != DetailRefreshPhase::None || self.detail(meta).is_none() || unprojected
                 || season::restore_step(self.detail(meta), intent.spot.season,
                 intent.season_requested, meta.season_loading()) != season::RestoreStep::Ready
                 || self.restore_related_pending(meta)

@@ -3073,12 +3073,14 @@ impl plx_ui::screen::ScreenArg for AppArg {
 /// **What a detail page that is about to mount should be RESTORED to** — the one payload the
 /// container's own `ReturnState` cannot supply, because the page has never been on this stack.
 ///
-/// Its two users are the `/tmp/plxnative-detail` boot trigger (a hard cut onto a page nobody
+/// A card also brings its backdrop path, even when absent from Home. Other users are the
+/// `/tmp/plxnative-detail` boot trigger (a hard cut onto a page nobody
 /// navigated from) and a show opened ON A PARTICULAR SEASON, which is the mount a page argument
 /// cannot express: an argument names a PAGE, and a season is a tab inside one. It was a
 /// `ui::trail::Node` until phase 12, i.e. a whole history entry used as a carrier for its `Spot`.
 #[derive(Clone)]
 pub struct DetailSeed {
+    pub art: String,
     pub sid: plx_plex::plex::ServerId,
     pub rk: String,
     pub spot: plx_data::metadata::Spot,
@@ -3206,7 +3208,10 @@ where
                 if let PageMemory::Detail(spot) = &ret.memory {
                     page.restore_memory(spot, H::metadata(cx));
                 } else if let Some(seed) = self.seed.take() {
-                    if seed.sid == *sid && seed.rk == *rk { page.restore(&seed.spot, H::metadata(cx)); }
+                    if seed.sid == *sid && seed.rk == *rk {
+                        page.opener_art = seed.art;
+                        page.restore(&seed.spot, H::metadata(cx));
+                    }
                 }
                 Box::new(page)
             }

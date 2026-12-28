@@ -463,8 +463,8 @@ class ReplayFixtures(unittest.TestCase):
         """Actual CLI and actual guard, without executing any outbound operation."""
         source = os.path.join(self.FIXTURES, 'v13-owned-input-content')
         expected = {
-            'manifest.json': '0da8c0fe38f6df5b29ea7d0f2c2dd922dd7ea39a6b74b6c88c4f035d49dcefc2',
-            'rec-0000.jsonl': '2cc1408d932e129d57dac35f0828cbcf9a4b0e117039a95d07d97d3652a7de39',
+            'manifest.json': 'c9e4f084433e910fab0513ec13865821b6bd5ac0c5c623e3c82fedc5e6248852',
+            'rec-0000.jsonl': '11514273e252b139f14289b701e70d29aabe4814add55200551281b3ab18ca3c',
         }
         for name, digest in expected.items():
             with open(os.path.join(source, name), 'rb') as f:

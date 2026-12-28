@@ -1040,9 +1040,29 @@ impl Popover {
 /// The live-backdrop layer walk knows which z range the held image replaces. Sources below
 /// that replacement are occluded; a source above it sees the frozen image without invalidating it.
 pub mod host {
-    /// Exclusive borrower of the existing texture. It never allocates another FrameCache.
+    use plx_machine::machine::EntryId;
+
+    enum ShelfRestore {
+        Waiting(u32),
+        Fading(u32),
+    }
+
+    struct SavedOpener {
+        parent: EntryId,
+        card: (plx_gfx::gfx::FrameCache, crate::Rect),
+        shelf: Option<plx_gfx::gfx::FrameCache>,
+    }
+
+    /// Borrow the shared page texture. Retain the opener and a quarter-scale
+    /// shelf across the page swap and return.
     #[derive(Default)]
     pub struct TransitionSnapshot {
+        parent: Option<EntryId>,
+        saved: Vec<SavedOpener>,
+        restoring: Option<ShelfRestore>,
+        card: Option<(plx_gfx::gfx::FrameCache, crate::Rect)>,
+        handoff: crate::containers::transition::CardHandoff,
+        shelf: Option<plx_gfx::gfx::FrameCache>,
         target: Option<plx_base::surface::PageTarget>,
     }
     static TRANSITION_OWNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1057,7 +1077,10 @@ pub mod host {
         }
         fn revision(&self) -> u64 { page_epoch() as u64 }
         fn resident_bytes(&self) -> usize {
-            cache(|c| c.resident_bytes())
+            cache(|c| c.resident_bytes()) + self.card.as_ref().map_or(0, |(c, _)| c.resident_bytes())
+                + self.shelf.as_ref().map_or(0, |c| c.resident_bytes())
+                + self.saved.iter().map(|s| s.card.0.resident_bytes()
+                    + s.shelf.as_ref().map_or(0, |c| c.resident_bytes())).sum::<usize>()
         }
         fn begin(&mut self) -> bool {
             if !self.available() || crate::frame::backdrop::source_walk() { return false; }
@@ -1079,6 +1102,213 @@ pub mod host {
                 plx_gfx::gfx::frame_clear(c.0, c.1, c.2);
             }
             cache(|c| c.draw_alpha(alpha));
+        }
+        fn has_card(&self) -> bool { self.card.is_some() }
+        fn select_opener(&mut self, parent: Option<EntryId>, retain: &dyn Fn(EntryId) -> bool) {
+            self.saved.retain_mut(|s| {
+                if retain(s.parent) { return true; }
+                s.card.0.release();
+                if let Some(shelf) = &mut s.shelf { shelf.release(); }
+                false
+            });
+            if self.parent == parent { return; }
+            if let Some(id) = self.parent.filter(|id| retain(*id)) {
+                if let Some(card) = self.card.take() {
+                    self.saved.push(SavedOpener { parent: id, card, shelf: self.shelf.take() });
+                }
+            }
+            self.discard_card();
+            self.parent = parent;
+            if let Some(i) = self.saved.iter().position(|s| Some(s.parent) == parent) {
+                let saved = self.saved.swap_remove(i);
+                self.card = Some(saved.card);
+                self.shelf = saved.shelf;
+                self.handoff = crate::containers::transition::CardHandoff::Done;
+            }
+        }
+        fn restoring_shelf(&self) -> bool { self.restoring.is_some() }
+        fn restore_shelf(&mut self, now: u32, ready: bool, retract: bool) {
+            use crate::containers::transition::{dip_eased, DIP_IN_MS};
+            let Some(shelf) = &self.shelf else { return };
+            if retract {
+                if !ready { self.restoring.get_or_insert(ShelfRestore::Waiting(now)); }
+                return;
+            }
+            // Let the parent run normally underneath the saved row. Bound
+            // the cover even when the server never answers.
+            if let Some(ShelfRestore::Waiting(start)) = self.restoring {
+                if ready || now.wrapping_sub(start) >= 750 {
+                    self.restoring = Some(ShelfRestore::Fading(now));
+                }
+            }
+            let opacity = match self.restoring {
+                Some(ShelfRestore::Waiting(_)) => 1.0,
+                Some(ShelfRestore::Fading(start)) => 1.0 - dip_eased(now.wrapping_sub(start) as f32 / DIP_IN_MS),
+                None => return,
+            };
+            if opacity == 0.0 {
+                self.discard_card();
+                return;
+            }
+            shelf.draw_alpha(opacity);
+            if let Some((card, rect)) = &self.card {
+                card.draw_cover(*rect, crate::theme::CARD_RING_RAD, opacity);
+            }
+            plx_machine::motion::report::note_motion();
+        }
+        fn discard_card(&mut self) {
+            self.restoring = None;
+            self.handoff = Default::default();
+            if let Some((mut card, _)) = self.card.take() { card.release(); }
+            if let Some(mut shelf) = self.shelf.take() { shelf.release(); }
+        }
+        fn handoff(&mut self) -> Option<&mut crate::containers::transition::CardHandoff> {
+            Some(&mut self.handoff)
+        }
+        fn draw_waiting_card(&self, frame: Option<crate::containers::transition::Expansion>, now: u32, art: crate::tex::ArtTex) {
+            use crate::{Env, Painter, Rect, View};
+            use crate::widgets::Spinner;
+            let Some((card, origin)) = &self.card else { return };
+            let (bounds, radius, open) = crate::containers::transition::CardHandoff::window(frame);
+            let cover = frame.map_or(0.0, |f| f.cover);
+            let fallback = self.handoff.opacity(now);
+            let c = crate::theme::CLEAR_RGB;
+            plx_gfx::gfx::frame_clear(c.0, c.1, c.2);
+            if let Some(shelf) = &self.shelf {
+                let scale = frame.map_or(0.973, |f| f.shelf_scale);
+                shelf.draw_cover(Rect::FULL.scaled(scale), 0.0, 0.46 * (1.0 - open));
+            }
+            let was = plx_gfx::gfx::set_page_frozen(false);
+            let p = Painter::root();
+            // The same window expands on a hit and a miss. Let the shelf
+            // thumbnail fill it until the clean image can fade over it.
+            if fallback > 0.0 {
+                card.draw_cover(bounds, radius, 1.0 - 0.40 * open);
+            }
+            if art.id != 0 && fallback < 1.0 && cover < 1.0 {
+                let uv = bounds.cover_uv(art.w, art.h, crate::Crop::Centre);
+                p.alpha(1.0 - fallback).tex_uv(art.id, uv, bounds, radius, crate::theme::TINT_WHITE);
+            }
+            if cover > 0.0 && fallback < 1.0 {
+                card.draw_cover(bounds.contain(origin.w, origin.h), radius, cover * (1.0 - fallback));
+            }
+            let content = self.handoff.content(now);
+            if content > 0.0 {
+                cache(|c| c.draw_cover(bounds, radius, content));
+            }
+            plx_machine::motion::report::note_motion();
+            if self.handoff.opaque() && frame.is_none() {
+                crate::placeholder::note(p, crate::placeholder::Reason::DetailSpinner, "");
+            }
+            let spinner = self.handoff.spinner(now);
+            if spinner > 0.0 {
+                Spinner::new(Rect::FULL.w * 0.5, Rect::FULL.h * 0.93, Spinner::R_PAGE)
+                    .phase(now).draw(&Env::inert(), p.alpha(spinner));
+            }
+            plx_gfx::gfx::set_page_frozen(was);
+        }
+        fn composite(&mut self, alpha: f32, expansion: Option<crate::containers::transition::Expansion>, art: crate::tex::ArtTex) {
+            let Some(frame) = expansion else {
+                return self.draw(alpha, true);
+            };
+            if !frame.incoming && self.card.is_none() {
+                // Inset past the focus rim. Render just this footprint from the existing
+                // page texture, without a framebuffer readback or a second screen walk.
+                let r = frame.origin.inset(3.0);
+                let mut card = plx_gfx::gfx::FrameCache::new();
+                if let Some(target) = card.render_region([r.x as i32, r.y as i32, r.w as i32, r.h as i32]) {
+                    cache(|c| c.draw_alpha(1.0));
+                    card.finish_region(target);
+                    self.card = Some((card, frame.origin));
+                    // Only the dimmed grid needs to survive the page texture swap.
+                    // Downsample on the GPU, with no second layout or readback.
+                    let small = [0, 0, 480, 270];
+                    let mut shelf = plx_gfx::gfx::FrameCache::new();
+                    if let Some(target) = shelf.render_region(small) {
+                        let rect = crate::Rect::new(0.0, 0.0, small[2] as f32, small[3] as f32);
+                        cache(|c| c.draw_cover(rect, 0.0, 1.0));
+                        shelf.finish_region(target);
+                        self.shelf = Some(shelf);
+                    } else {
+                        shelf.release();
+                    }
+                } else {
+                    card.release();
+                }
+            }
+            let Some((card, _)) = &self.card else { return self.draw(alpha, true) };
+            let shelf_alpha = if self.shelf.is_some() { 0.46 } else { 0.0 };
+            let shelf_bounds = crate::Rect::FULL.scaled(frame.shelf_scale);
+            let c = crate::theme::CLEAR_RGB;
+            plx_gfx::gfx::frame_clear(c.0, c.1, c.2);
+            if frame.portrait {
+                let dim = 1.0 - frame.approach;
+                let opacity = dim * dim;
+                if frame.incoming {
+                    if let Some(shelf) = self.shelf.as_ref().filter(|_| opacity > 0.0) {
+                        shelf.draw_alpha(opacity);
+                    }
+                    if frame.content > 0.0 { cache(|c| c.draw_alpha(frame.content)); }
+                } else if opacity > 0.0 {
+                    cache(|c| c.draw_alpha(opacity));
+                }
+                // Both the full page and its reduced shelf contain the old
+                // headshot. Erase it under the lifted circle, including the
+                // soft edge of the downsampled copy.
+                if opacity > 0.0 && frame.approach > 0.0 {
+                    let was = plx_gfx::gfx::set_page_frozen(false);
+                    let slot = frame.origin.inset(-4.0);
+                    let ground = crate::theme::SURFACE_APP;
+                    crate::Painter::root().rect(slot, slot.w * 0.5, ground, ground, 0.0);
+                    plx_gfx::gfx::set_page_frozen(was);
+                }
+                // Only yield the crop when the live-size photo is underneath.
+                let blend = crate::containers::transition::dip_eased((frame.content - 0.70) / 0.30);
+                card.draw_cover(frame.artwork, frame.radius, 1.0 - blend);
+                return;
+            }
+            if frame.incoming {
+                if let Some(shelf) = &self.shelf {
+                    if alpha < 0.75 {
+                        shelf.draw_cover(shelf_bounds, 0.0, shelf_alpha * (1.0 - alpha / 0.75));
+                    }
+                }
+                if frame.cover < 1.0 {
+                    // Match the page's full-bleed artwork without sampling its
+                    // controls. No extra page walk or full-size texture.
+                    let content = if art.id != 0 && frame.content < 1.0 {
+                        let uv = frame.bounds.cover_uv(art.w, art.h, crate::Crop::Centre);
+                        let was = plx_gfx::gfx::set_page_frozen(false);
+                        crate::Painter::root().tex_uv(art.id, uv, frame.bounds, frame.radius, crate::theme::TINT_WHITE);
+                        plx_gfx::gfx::set_page_frozen(was);
+                        frame.content
+                    } else if art.id == 0 && frame.content < 1.0 {
+                        // No wide backdrop is available. Fade the entire
+                        // destination in as the window approaches full size.
+                        let fade = crate::containers::transition::dip_eased(frame.approach / 0.80);
+                        if fade < 1.0 {
+                            card.draw_cover(frame.bounds, frame.radius, 1.0 - 0.65 * frame.approach);
+                        }
+                        fade
+                    } else { 1.0 };
+                    if content > 0.0 {
+                        cache(|c| c.draw_cover(frame.bounds, frame.radius, content));
+                    }
+                }
+            } else {
+                let opacity = shelf_alpha + (1.0 - shelf_alpha) * alpha;
+                // At the swap the parent has only just re-entered. Its first
+                // capture can still lack the hero texture. Continue the same
+                // dim shelf used on the preceding frame until it brightens.
+                if let Some(shelf) = self.shelf.as_ref().filter(|_| alpha == 0.0 || self.restoring.is_some()) {
+                    shelf.draw_cover(shelf_bounds, 0.0, opacity);
+                } else {
+                    cache(|c| c.draw_cover(shelf_bounds, 0.0, opacity));
+                }
+            }
+            if frame.cover > 0.0 {
+                card.draw_cover(frame.artwork, frame.radius, frame.cover);
+            }
         }
         fn release(&mut self) {
             self.target = None;

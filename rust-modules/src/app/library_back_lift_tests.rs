@@ -81,6 +81,18 @@ impl Rig {
         from
     }
 
+    /// Inject input just after the return commits, regardless of the opener's duration.
+    fn under_return_image(&mut self) {
+        for _ in 0..60 {
+            if self.frames.last().unwrap().phase == "hold" {
+                self.run(1);
+                return;
+            }
+            self.run(1);
+        }
+        panic!("return never committed");
+    }
+
     /// The first frame at or after `from` on which `is` holds.
     fn first(&self, from: usize, is: impl Fn(&Frame) -> bool) -> usize {
         from + self.frames[from..].iter().position(is).expect("the run reached that frame")
@@ -165,9 +177,9 @@ fn a_key_pressed_under_the_back_dips_image_is_slept_through_and_grows_after_it()
     let mut rig = Rig::new("library-back-key");
     rig.open_detail();
     let from = rig.back(0);
-    rig.run(8);
+    rig.under_return_image();
     let floor = rig.floor(from);
-    assert!(matches!(rig.frames.last().unwrap().paint, PagePaint::Held(_)) && rig.frames.len() > floor + 2,
+    assert!(matches!(rig.frames.last().unwrap().paint, PagePaint::Held(_)) && rig.frames.len() > floor + 1,
         "premise: the dip's image is up (floor on frame {floor})");
     let pressed = rig.frames.len();
     rig.key(Key::Right);
@@ -179,7 +191,7 @@ fn a_key_pressed_under_the_back_dips_image_is_slept_through_and_grows_after_it()
     assert!(release - in_end <= 2,
         "the BACK dip's dissolve ended on frame {in_end} and the image stood until frame {release}");
     let held: Vec<Option<f32>> = rig.frames[pressed + 1..release].iter().map(|f| f.scale).collect();
-    assert!(held.iter().all(|scale| scale.is_some_and(|s| (s - 1.0).abs() < 1e-5)),
+    assert!(!held.is_empty() && held.iter().all(|scale| scale.is_some_and(|s| (s - 1.0).abs() < 1e-5)),
         "the new focus is not at rest under the held image: {held:.4?}");
     let after: Vec<f32> = rig.frames[release..].iter().filter_map(|f| f.scale).collect();
     assert!(after[0] < 1.05, "the new focus is drawn at {:.3} the frame the image is released", after[0]);
@@ -195,7 +207,7 @@ fn focus_leaving_the_grid_under_the_back_dips_image_is_slept_through() {
         let mut rig = Rig::new("library-back-leave");
         rig.open_detail();
         let from = rig.back(0);
-        rig.run(8);
+        rig.under_return_image();
         assert!(matches!(rig.frames.last().unwrap().paint, PagePaint::Held(_)), "premise: the dip's image is up");
         let pressed = rig.frames.len();
         rig.key(key);

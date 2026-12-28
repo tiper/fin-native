@@ -801,3 +801,8 @@ In-app update fallback sheet (#1607) added `AppArg::UpdatePanel` (`ARG_SHAPE`) a
 `3772608885829533727`). `make check-replay` replays them SAME in Targets and Resolve (975 and 1315 frames, every
 difference counter zero); the four historical fixtures keep their expected refusal. `ALPHABET.json`'s owner-word
 pattern gained `update_panel`. `docs/ui-replay-v13-anchor.md` has the record.
+
+Card navigation (#1903) commits a card during the rebound and keeps the selected cast member while
+its shelf reloads. Both current recordings refused on the earlier navigation. The replacement captures
+from `tests/focusfp.sh --rec --only 12,13` retain the same shape and anchor flags. See
+`docs/ui-replay-v13-anchor.md` for the first differing frames, import procedure and replay results.

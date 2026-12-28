@@ -564,6 +564,14 @@ impl Machine<FixtureHost> for FixtureScreen {
 }
 
 impl Screen<FixtureHost> for FixtureScreen {
+    fn card_readiness(&self, cx: &Cx<'_, FixtureHost>) -> crate::containers::transition::CardReadiness {
+        use crate::containers::transition::CardReadiness;
+        match self.arg {
+            FixtureArg::Page(901) if cx.views.store.items.is_empty() => CardReadiness::Loading,
+            FixtureArg::Page(901) => CardReadiness::WaitingForArt,
+            _ => CardReadiness::Bypass,
+        }
+    }
     fn opener_departing(&self, key: FocusKey<u32>) -> bool {
         self.departing == Some(key.elem)
     }
