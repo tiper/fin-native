@@ -176,6 +176,12 @@ pub fn allow_remote_control(allowed: bool) {
     let _ = allowed;
 }
 
+/// End the seated user's session on the alternative backend's server (a sign-out), before the
+/// credentials go. FRAME THREAD; no request is made on it.
+pub fn end_session() {
+    crate::alt!(b => b.end_session());
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CARRIES_SUBTITLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

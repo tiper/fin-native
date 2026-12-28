@@ -861,6 +861,8 @@ impl SessionAdapter {
         meta: &mut plx_data::stores::metadata::MetadataStore) -> Option<usize> {
         if matches!(self.resources, Resources::Live { .. }) {
             for commit in &self.commits { commit.cancelled.store(true, Ordering::Release); }
+            // Before the revoke: it takes the plaintext grant the request rides on with it.
+            plx_plex::plex::end_session();
             plx_plex::plex::revoke_all();
             plx_plex::plex::session::revoke_cached_session();
             let diagnostics = all_local;
