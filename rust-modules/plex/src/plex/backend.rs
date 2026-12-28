@@ -299,6 +299,10 @@ pub trait Backend: Send + Sync {
     /// Whether other devices may control this one (the Remote control setting). Off, this one
     /// leaves their cast lists and takes none of their commands. FRAME THREAD; no request.
     fn allow_remote_control(&self, _allowed: bool) {}
+    /// Tell the server the signed-in user's session is over, so its token stops working. FRAME
+    /// THREAD, called before the credentials are dropped: no request is made on it (the work
+    /// leaves on a thread of its own), and the local sign-out goes on whatever the server answers.
+    fn end_session(&self) {}
 
     // ---- who is signed in ----
     /// The signed-in user's name and avatar (an image path this backend resolves), for the

@@ -84,6 +84,20 @@ impl JfClient {
         Ok(s)
     }
 
+    /// Whether the token may go to the server now: the credential grant its origin needs.
+    pub fn may_log_out(&self) -> bool {
+        credential_may_go(&format!("{}{}", self.base, paths::logout()))
+    }
+
+    /// End this sign-in on the server, so its token stops working. Best effort: whether the
+    /// server took it is the answer, and one that does not answer keeps the token until it
+    /// expires or the user removes the device. Asks no grant ([`Self::may_log_out`] did): a
+    /// sign-out revokes it before this request leaves its worker.
+    pub fn log_out(&self) -> bool {
+        let url = format!("{}{}", self.base, paths::logout());
+        self.transport.send_granted(&url, Verb::Post, &self.headers(), None).is_some_and(|a| a.ok())
+    }
+
     // ---- the user's preferences ----
 
     /// The signed-in user's audio and subtitle settings.

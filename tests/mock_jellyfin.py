@@ -29,7 +29,8 @@ Signing in:
 
 Every call after sign-in needs the token (`Token="..."` in `Authorization`, or `api_key` in the
 URL), as a real server does; without it the answer is 401. Pictures (`…/Images/…`, the user's avatar
-included) answer without one, as a real server's do.
+included) answer without one, as a real server's do. `POST /Sessions/Logout` ends the sign-in: the
+token is refused (401) from then on, and the next sign-in is given a new one.
 
 Playback: `/Items/{id}/PlaybackInfo` answers a direct play by default. `--transcode-reasons R1,R2`
 answers every item with `SupportsDirectPlay: false` and a `TranscodingUrl` naming those
@@ -454,6 +455,7 @@ class MockJellyfin:
         self.server_version = server_version
         self.password = password
         self.token = w._hex("token", 32)
+        self.logouts = 0
         self.token_device = token_device
         self.signed_in_as: dict[str, str] | None = None  # the token's Client and DeviceId, from its sign-in
         self.quick_connect_polls = quick_connect_polls
@@ -544,6 +546,10 @@ class MockJellyfin:
             if payload.get("Username") == self.user["Name"] and payload.get("Pw") == self.password:
                 return js(self.signed_in(headers))
             return js({"error": "Invalid username or password"}, 401)
+        if low == ["sessions", "logout"] and method == "POST":
+            self.logouts += 1
+            self.token = lib.w._hex(f"token{self.logouts}", 32)
+            return none()
         if low == ["quickconnect", "enabled"]:
             return js(True)
         if low == ["quickconnect", "initiate"]:
