@@ -47,8 +47,8 @@ use std::os::raw::c_void;
 type SetWindowInputFocusFn = unsafe extern "C" fn(*mut c_void) -> std::os::raw::c_int;
 
 /// Resolve `SDL_SetWindowInputFocus` from the already-linked `libSDL2` without adding a `DT_NEEDED`
-/// or `UND` import. Tries `RTLD_DEFAULT` first (Linux / webOS), then already-mapped SDL2 SONAMEs
-/// via `RTLD_NOLOAD` (macOS, where `Handle::self_handle()` is `NULL` rather than `RTLD_DEFAULT`).
+/// or `UND` import. Tries `Handle::self_handle()` (`RTLD_DEFAULT` on every platform) first, then the
+/// already-mapped SDL2 SONAMEs via `RTLD_NOLOAD`, for a process that mapped SDL2 out of the global scope.
 #[cfg(any(test, not(feature = "test-support")))]
 fn resolve_set_window_input_focus() -> Option<SetWindowInputFocusFn> {
     const SYM: &str = "SDL_SetWindowInputFocus";
