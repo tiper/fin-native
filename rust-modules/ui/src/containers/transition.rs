@@ -797,7 +797,7 @@ pub enum CardHandoff {
     #[default]
     Start,
     Backdrop { since: u32, landed: Option<u32>, image: CardImage },
-    Fade { since: u32, start: u32, image: CardImage },
+    Fade { waited: u32, start: u32, last: u32, image: CardImage },
     Done,
 }
 
@@ -845,11 +845,18 @@ impl CardHandoff {
                 }
                 if status == R::WaitingForArt { landed.get_or_insert(now); }
                 if !expanding && (status == R::Ready || (status == R::WaitingForArt && expired)) {
-                    *self = Self::Fade { since, start: now, image: *image };
+                    *self = Self::Fade { waited: now.wrapping_sub(since), start: now, last: now, image: *image };
                 }
             }
-            Self::Fade { start, .. } if now.wrapping_sub(start) >= CONTENT_MS => *self = Self::Done,
-            Self::Fade { .. } | Self::Done => {}
+            Self::Fade { ref mut start, ref mut last, .. } => {
+                // Fade starts only at full screen. While the window travels back
+                // (or OK sends it forward again), geometry owns the blend. Pause
+                // at the last presented sample so the deadline cannot swap layers.
+                if expanding { *start = start.wrapping_add(now.wrapping_sub(*last)); }
+                *last = now;
+                if now.wrapping_sub(*start) >= CONTENT_MS { *self = Self::Done; }
+            }
+            Self::Done => {}
         }
     }
 
@@ -862,6 +869,13 @@ impl CardHandoff {
             Self::Fade { start, .. } => dip_eased(now.wrapping_sub(start) as f32 / CONTENT_MS as f32),
             _ => 0.0,
         }
+    }
+
+    /// Reuse the normal reveal window in both directions. The spinner
+    /// leaves with the controls instead of returning as they disappear.
+    pub fn layers(&self, frame: Option<Expansion>, now: u32) -> (f32, f32) {
+        let visibility = frame.map_or(1.0, |f| f.content);
+        (self.content(now) * visibility, self.spinner(now) * visibility)
     }
 
     /// The small card underneath late artwork. A cache hit needs no extra draw.
@@ -877,7 +891,7 @@ impl CardHandoff {
     pub fn spinner(&self, now: u32) -> f32 {
         let age = match *self {
             Self::Backdrop { since, .. } => now.wrapping_sub(since),
-            Self::Fade { since, start, .. } => start.wrapping_sub(since),
+            Self::Fade { waited, .. } => waited,
             _ => return 0.0,
         };
         dip_eased((age as f32 - 420.0) / 140.0) * (1.0 - self.content(now))
@@ -1187,6 +1201,45 @@ mod tests {
             assert!(last.bounds.w > Rect::FULL.w - 1.0 && last.radius < 0.1);
             assert_eq!(last.cover, 0.0);
         }
+    }
+
+    #[test]
+    fn card_return_holds_the_blend_even_past_the_original_fade_deadline() {
+        let mut h = CardHandoff::default();
+        h.advance(10, CardReadiness::Loading, true, true);
+        h.advance(1000, CardReadiness::Ready, false, true);
+        h.advance(1130, CardReadiness::Ready, false, true);
+        let blend = h.content(1130);
+        assert_eq!(blend, 0.5);
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(92.0, 250.0, 250.0, 375.0));
+        frames(&mut d, 30);
+        d.request_pop(false);
+        let mut prev = h.layers(d.expansion(), 1130);
+        assert_eq!(prev, (blend, 0.5));
+        for n in 1..=9 {
+            frames(&mut d, 1);
+            let now = 1130 + n * 16;
+            h.advance(now, CardReadiness::Ready, true, true);
+            assert!(h.active());
+            let next = h.layers(d.expansion(), now);
+            assert!(next.0 <= prev.0 && next.1 <= prev.1);
+            prev = next;
+        }
+        assert_eq!(prev, (0.0, 0.0));
+        assert!(d.cancel());
+        for n in 10..=24 {
+            frames(&mut d, 1);
+            let now = 1130 + n * 16;
+            h.advance(now, CardReadiness::Ready, d.in_flight(), true);
+            let next = h.layers(d.expansion(), now);
+            assert!(next.0 >= prev.0 && next.0 - prev.0 < 0.2);
+            prev = next;
+        }
+        assert!(prev.0 > blend);
+        h.advance(1800, CardReadiness::Ready, false, true);
+        assert!(!h.active());
     }
 
     #[test]

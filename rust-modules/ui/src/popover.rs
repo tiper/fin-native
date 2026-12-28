@@ -1192,7 +1192,7 @@ pub mod host {
             if cover > 0.0 && fallback < 1.0 {
                 card.draw_cover(bounds.contain(origin.w, origin.h), radius, cover * (1.0 - fallback));
             }
-            let content = self.handoff.content(now);
+            let (content, spinner) = self.handoff.layers(frame, now);
             if content > 0.0 {
                 cache(|c| c.draw_cover(bounds, radius, content));
             }
@@ -1200,7 +1200,6 @@ pub mod host {
             if self.handoff.opaque() && frame.is_none() {
                 crate::placeholder::note(p, crate::placeholder::Reason::DetailSpinner, "");
             }
-            let spinner = self.handoff.spinner(now);
             if spinner > 0.0 {
                 Spinner::new(Rect::FULL.w * 0.5, Rect::FULL.h * 0.93, Spinner::R_PAGE)
                     .phase(now).draw(&Env::inert(), p.alpha(spinner));

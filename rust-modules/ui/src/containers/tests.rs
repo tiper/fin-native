@@ -3526,3 +3526,32 @@ fn check_covered_activation(snapshot: bool) {
     }
     assert_eq!(d.nav.tabs.stack.depth(), 1);
 }
+
+#[test]
+fn card_return_only_ok_can_reverse_the_pending_pop() {
+    for reopen in [false, true] {
+        let (mut d, mut rig, _) = booted();
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        d.push_from_card(FixtureArg::Page(20), d.return_state(), crate::Rect::new(80.0, 620.0, 352.0, 198.0));
+        for i in 0..30 {
+            d.frame(&mut rig, tick(1000 + i * 16), vec![], vec![], &mut NoTap);
+        }
+        let child = d.nav.top_page().unwrap().id;
+        let t = tick(1500);
+        d.frame(&mut rig, t, vec![key(Key::Back, t)], vec![], &mut NoTap);
+        assert!(d.nav.tabs.stack.transition.rewinding_card());
+        // content_back attempts a generic cancel before requesting another Pop.
+        assert!(!d.nav.tabs.stack.cancel(child));
+        let ret = d.return_state();
+        assert!(!d.nav.tabs.stack.request_taken(NavOp::Pop, ret));
+        let t = tick(1516);
+        let key = key(if reopen { Key::Ok } else { Key::Back }, t);
+        d.frame(&mut rig, t, vec![key], vec![], &mut NoTap);
+        assert_eq!(d.nav.tabs.stack.transition.rewinding_card(), !reopen);
+        for i in 1..30 {
+            let r = d.frame(&mut rig, tick(1516 + i * 16), vec![], vec![], &mut NoTap);
+            assert!(!r.back_at_root);
+        }
+        assert_eq!(d.nav.tabs.stack.depth(), if reopen { 2 } else { 1 });
+    }
+}

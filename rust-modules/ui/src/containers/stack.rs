@@ -242,6 +242,8 @@ impl<H: Host> NavStack<H> {
     fn is_inert(&self, op: &NavOp<H::Arg>) -> bool {
         if let Some(p) = &self.pending {
             return match (&p.op, op) {
+                // Repeated Back must neither restart the return nor replace its saved focus.
+                (NavOp::Pop, NavOp::Pop) => self.transition.rewinding_card(),
                 (NavOp::Root(a), NavOp::Root(b)) => a.same_instance(b),
                 (NavOp::SelectTab(a), NavOp::SelectTab(b)) => a.same_instance(b),
                 // A tab and its child can have the same screen identities for different
@@ -289,9 +291,18 @@ impl<H: Host> NavStack<H> {
         matches!((top, dest), (Some(Chrome::TabBar), Some(Chrome::TabBar)))
     }
 
-    /// Withdraw the pending op iff the entry that asked is still the top and the transition has
-    /// not committed (§6.2 `cancel(from) iff pending.from == top().id`).
+    /// Withdraw an uncommitted request from its originating top entry (§6.2).
+    /// A card already returning accepts only the explicit reopen gesture.
     pub fn cancel(&mut self, from: EntryId) -> bool {
+        !self.transition.rewinding_card() && self.withdraw(from)
+    }
+
+    /// Only an explicit OK on the departing page can undo its card return.
+    pub(crate) fn reopen_card(&mut self, from: EntryId) -> bool {
+        self.transition.rewinding_card() && self.withdraw(from)
+    }
+
+    fn withdraw(&mut self, from: EntryId) -> bool {
         let same = self.pending.as_ref().map(|p| p.from) == Some(Some(from));
         if same && self.transition.cancel() {
             self.pending = None;
