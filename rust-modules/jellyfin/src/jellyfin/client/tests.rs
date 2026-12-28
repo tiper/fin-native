@@ -285,7 +285,7 @@ fn favorite_collections_do_not_crowd_the_server() {
         ("/Items?userId=u1&parentId=b", 200, r#"{"Items":[{"Id":"m1","Name":"One","Type":"Movie"}],"TotalRecordCount":1}"#),
     ]);
     let slow = slowed(&mut c, fake);
-    let titles: Vec<_> = c.favorite_collection_shelves().into_iter().map(|h| h.title).collect();
+    let titles: Vec<_> = c.favorite_collection_shelves().0.into_iter().map(|h| h.title).collect();
     assert_eq!(titles, (0..10).map(|i| format!("Set {i}")).collect::<Vec<_>>());
     assert_eq!(slow.most.load(std::sync::atomic::Ordering::SeqCst), 4);
 }

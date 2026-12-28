@@ -56,8 +56,13 @@ impl JfClient {
             || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
             || self.next_up_read(None, Some(depth), false),
         );
+        let resume = resume?;
+        // A deck without the Next Up it had is not one without episodes to go on with.
+        if !self.settled("deck", next.is_some()) {
+            return None;
+        }
         let (next_up, dismissed) = next.unwrap_or_default();
-        Some(Arc::new(DeckRead { depth, resume: resume?, next_up, dismissed }))
+        Some(Arc::new(DeckRead { depth, resume, next_up, dismissed }))
     }
 
     /// Next Up from the top, deep enough that `want` episodes (`None`: all) are left once the
@@ -167,7 +172,9 @@ impl JfClient {
     /// then Playlists. The libraries stand in the order the user arranged their views (`OrderedViews`),
     /// without those they excluded from Latest (`LatestItemsExcludes`) and, if they hide watched content
     /// (`HidePlayedInLatest`), without what they've watched. A shelf that comes back empty is left out;
-    /// one whose request fails is left out too, so one slow library doesn't blank the whole screen.
+    /// one whose request fails is left out too, so one slow library doesn't blank the whole screen,
+    /// unless Home has been read whole before ([`Self::settled`]): then the read fails, and Home
+    /// keeps the shelves it shows.
     ///
     /// The shelves are asked for at once rather than one after another: on a slow server each request
     /// is most of a second, and Home waits for all of them. A collection's members wait for the list that
@@ -184,7 +191,11 @@ impl JfClient {
                 || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
             ),
         );
-        let recent = recent?;
+        let (recent, recent_whole) = recent?;
+        let (collections, collections_whole) = collections;
+        if !self.settled("home", recent_whole && collections_whole && favorites.is_some() && playlists.is_some()) {
+            return None;
+        }
         let mut hubs: Vec<Hub> = Vec::new();
         if let Some(c) = favorites {
             hubs.push(translate::hub("home.favorites", msg::browse_jf_favorites(), &translate::shelf_key("favorites"), c));
@@ -200,8 +211,9 @@ impl JfClient {
     }
 
     /// A Home shelf for each collection the user marked as a favourite, by name, holding its first
-    /// members. A collection that does not answer has no shelf.
-    pub(super) fn favorite_collection_shelves(&self) -> Vec<Hub> {
+    /// members. A collection that does not answer has no shelf, which the `bool` says: `true` when the
+    /// list and every collection answered.
+    pub(super) fn favorite_collection_shelves(&self) -> (Vec<Hub>, bool) {
         /// The collections asked for at once: any number may be favourites, and the server is one.
         const AT_ONCE: usize = 4;
         let named = ItemsQuery {
@@ -212,30 +224,35 @@ impl JfClient {
             fields: Some(paths::ENTRY_FIELDS),
             ..Default::default()
         };
-        let collections = self.listing(&paths::items(self.user_id(), &named), None).unwrap_or_default().metadata;
+        let Some(collections) = self.listing(&paths::items(self.user_id(), &named), None) else { return (Vec::new(), false) };
         let shelf = |c: &Metadata| Some(collection_shelf(c, self.collection_page(&c.rating_key, 0, HOME_SHELF_SIZE)?));
-        each_beside("jf-collection", AT_ONCE, &collections, shelf).into_iter().flatten().collect()
+        let shelves = each_beside("jf-collection", AT_ONCE, &collections.metadata, shelf);
+        let whole = shelves.iter().all(Option::is_some);
+        (shelves.into_iter().flatten().collect(), whole)
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
-    /// library's shelf at once. `None` when the library list is asked for first and does not answer.
+    /// library's shelf at once. `None` when the library list is asked for first and does not answer;
+    /// the `bool` is `true` when the settings and every shelf answered too.
     ///
     /// A Home opened again within [`RECENT_CONFIG`] asks for the shelves from the two it holds,
     /// beside reading them anew, and asks again only when that read names other shelves.
-    fn recently_added_shelves(&self) -> Option<Vec<Hub>> {
+    fn recently_added_shelves(&self) -> Option<(Vec<Hub>, bool)> {
         let read = || both(|| self.libraries_recent(FRESH), || self.user_value(FRESH).ok().map(|user| home_config_of(&user)));
         let held = self.recent_libraries.held(RECENT_CONFIG).zip(self.recent_user.held(RECENT_CONFIG));
         let Some((views, user)) = held else {
             let (libs, config) = read();
-            return Some(self.latest_shelves(&self.latest_wanted(&libs?, &config.unwrap_or_default())));
+            let (shelves, whole) = self.latest_shelves(&self.latest_wanted(&libs?, &config.clone().unwrap_or_default()));
+            return Some((shelves, whole && config.is_some()));
         };
         let wanted = self.latest_wanted(&translate::sections(&views, &self.sections), &home_config_of(&user));
         let (shelves, (libs, config)) = both(|| self.latest_shelves(&wanted), read);
         let now = libs.zip(config).map(|(libs, config)| self.latest_wanted(&libs, &config));
-        Some(match now {
-            Some(now) if now != wanted => self.latest_shelves(&now),
+        let (shelves, whole) = match now {
+            Some(ref now) if *now != wanted => self.latest_shelves(now),
             _ => shelves,
-        })
+        };
+        Some((shelves, whole && now.is_some()))
     }
 
     /// The Recently Added shelves Home shows: one for each of `libs` that holds films or shows, as
@@ -263,19 +280,22 @@ impl JfClient {
         LatestWanted { shelves, hide_played: config.hide_played_in_latest == Some(true) }
     }
 
-    /// `wanted`'s shelves, all asked for at once.
-    fn latest_shelves(&self, wanted: &LatestWanted) -> Vec<Hub> {
+    /// `wanted`'s shelves, all asked for at once. A shelf whose request fails is left out, which the
+    /// `bool` says: `true` when every one answered.
+    fn latest_shelves(&self, wanted: &LatestWanted) -> (Vec<Hub>, bool) {
         let latest = each_beside("jf-latest", usize::MAX, &wanted.shelves, |&(_, key, _)| {
             self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)
         });
-        wanted.shelves
+        let whole = latest.iter().all(Option::is_some);
+        let hubs = wanted.shelves
             .iter()
             .zip(latest)
             .filter_map(|((id, key, title), c)| {
                 let title = msg::browse_home_hub_recently_added_in(title);
                 Some(translate::hub(id, &title, &translate::shelf_key(format_args!("latest/{key}")), c?))
             })
-            .collect()
+            .collect();
+        (hubs, whole)
     }
 
     /// A movie library's suggestion rows (`/Movies/Recommendations`), each titled by why it is

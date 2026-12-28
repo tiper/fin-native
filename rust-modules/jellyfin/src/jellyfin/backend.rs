@@ -923,7 +923,7 @@ impl Backend for Shared {
     }
     fn library_hubs(&self, section_key: i64, count: i64) -> Option<MediaContainer> {
         let c = self.0.client()?;
-        let kind = c.library_kind(section_key).unwrap_or_default();
+        let kind = c.library_kind(section_key)?;
         let size = if count > 0 { count } else { HOME_SHELF_SIZE };
         let shows = kind == "show";
         // Every shelf asked for at once, in the order Jellyfin's own clients show them: Continue
@@ -937,6 +937,13 @@ impl Backend for Shared {
             let favorites = c.favorites_in(section_key, 0, size);
             (resume.finish(), next_up.finish(), latest.finish(), suggested.finish(), favorites)
         });
+        // A library none of whose requests answered is not one with nothing in it; and once a page has been
+        // read whole, one that loses a shelf is a failure, which keeps what the page shows.
+        let any = resume.is_some() || latest.is_some() || favorites.is_some() || next_up.is_some() || suggested.is_some();
+        let whole = resume.is_some() && latest.is_some() && favorites.is_some() && (!shows || next_up.is_some()) && (kind != "movie" || suggested.is_some());
+        if !any || !c.settled(&format!("library/{section_key}"), whole) {
+            return None;
+        }
         let shelf = |id: &str, title: &str, key: &str, items: Option<MediaContainer>| {
             items.map(|items| translate::hub(&format!("{kind}.{id}.{section_key}"), title, &translate::shelf_key(format_args!("{key}/{section_key}")), items))
         };

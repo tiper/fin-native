@@ -78,6 +78,10 @@ it holds at most the titles given), each a favourite of the user's; without it n
 Another client of the same user: `POST /_mock/favorite?item=ID` (`&on=0` to take it off; no token) marks a
 favourite as one would, and the socket carries the `UserDataChanged` every mark sends, the app's own included.
 
+A request that fails: `POST /_mock/fail?path=TEXT&n=N` (no token) answers the next N requests whose
+address holds TEXT (case ignored) with a 500, as a slow or overloaded server does; `n=-1` fails every one
+until `n=0` stops it. `path=Items/Latest` fails Recently Added; `path=UserItems/Resume` Continue Watching.
+
 Titles: every generated title starts with `s`, so an A-Z order has one letter. `--titles "9 s,Ábaco,Zebra"`
 names the libraries instead: one film and one show per title given, still with generated ids. These
 titles are the one exception to the closed alphabet, so a run recorded with them is not committed. A sort
@@ -461,6 +465,7 @@ class MockJellyfin:
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
         self.lock = threading.Lock()
         self.requests = 0
+        self.failing: dict[str, int] = {}  # address text -> requests left to fail (-1: all), see /_mock/fail
         self.syncplay = SyncPlay(self.user["Name"], w.word("partner"), w)
         if syncplay_room:
             self.syncplay.open_room(syncplay_room)
@@ -482,12 +487,26 @@ class MockJellyfin:
                 payload = json.loads(body) if body else {}
             except ValueError:
                 payload = {}
+            if path.lower() == "/_mock/fail":
+                self.failing[first(q, "path").lower()] = int(first(q, "n", "1"))
+                return none()
+            if self.fails(path.lower()):
+                return js({"error": "mock_jellyfin: the request failed as scripted"}, 500)
             return self.route(method, path, q, payload, headers)
+
+    def fails(self, address: str) -> bool:
+        """Whether a request to `address` is one `/_mock/fail` scripted to fail; counts it."""
+        for text, left in list(self.failing.items()):
+            if left and text in address:
+                if left > 0:
+                    self.failing[text] = left - 1
+                return True
+        return False
 
     @staticmethod
     def public(method: str, path: str) -> bool:
         lower = path.lower()
-        return (lower in ("/system/info/public", "/_mock/syncplay", "/_mock/favorite", "/users/authenticatebyname", "/quickconnect/initiate",
+        return (lower in ("/system/info/public", "/_mock/syncplay", "/_mock/favorite", "/_mock/fail", "/users/authenticatebyname", "/quickconnect/initiate",
                           "/quickconnect/connect", "/users/authenticatewithquickconnect", "/quickconnect/enabled")
                 or "/images/" in lower)
 
