@@ -957,6 +957,23 @@ fn playback_info_reads_whether_the_user_may_transcode() {
     assert!(!v.direct_play && !v.video_encode && v.audio_encode);
 }
 
+/// A user read a moment ago as allowed no video encode is asked for again: the owner may have lifted it.
+#[test]
+fn playback_info_asks_again_for_a_policy_that_forbids() {
+    let policy = |video| format!(r#"{{"Id":"u1","Policy":{{"EnableVideoPlaybackTranscoding":{video}}}}}"#);
+    let (c, _) = signed_in(vec![
+        (
+            "/Items/e1/PlaybackInfo",
+            200,
+            r#"{"MediaSources":[{"Id":"ms1","TranscodingUrl":"/videos/e1/stream.mkv?TranscodeReasons=VideoCodecNotSupported"}]}"#,
+        ),
+        ("/Users/u1", 200, policy(true).leak()),
+    ]);
+    c.remember_user(Arc::new(serde_json::from_str(&policy(false)).unwrap()));
+    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
+    assert!(v.video_encode);
+}
+
 /// A refusal is told apart from an ask that gave no verdict, whose HTTP status is kept for the log.
 #[test]
 fn playback_info_tells_a_refusal_from_no_verdict() {
@@ -1337,12 +1354,12 @@ fn the_known_policy_is_the_last_one_answered() {
         let (c, fake) = signed_in(vec![("/Users/u1", 200, user)]);
         assert_eq!(c.known_encoders(), None, "not read yet");
         assert!(fake.log.lock().unwrap().is_empty(), "asked nothing");
-        assert_eq!(c.encoders(FRESH), may, "{user}");
+        assert_eq!(c.encoders(), may, "{user}");
         c.forget_user();
         assert_eq!(c.known_encoders(), Some(may), "kept until the next answer");
         fake.down.store(true, Ordering::Relaxed);
         assert!(c.user_value(FRESH).is_err());
-        assert_eq!(c.encoders(FRESH), may, "a failed read keeps it");
+        assert_eq!(c.encoders(), may, "a failed read keeps it");
     }
 }
 

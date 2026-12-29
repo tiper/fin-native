@@ -54,7 +54,7 @@ impl JfClient {
         let path = paths::playback_info(self.user_id(), item_id, media_source_id, audio_index, subtitle_index);
         let body = serde_json::json!({ "DeviceProfile": profile }).to_string();
         // The policy is asked for beside the verdict, since neither needs the other.
-        let (a, encoders) = both(|| self.send(Verb::Post, &path, Some(&body)), || self.encoders(RECENT_CONFIG));
+        let (a, encoders) = both(|| self.send(Verb::Post, &path, Some(&body)), || self.encoders());
         let Some(a) = a else { return Outcome::NoVerdict(None) };
         let r: playback_info::Response = match serde_json::from_slice(&a.body) {
             Ok(r) if a.ok() => r,

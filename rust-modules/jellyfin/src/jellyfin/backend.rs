@@ -1322,7 +1322,7 @@ impl Backend for Shared {
         if transcode::is_hls(spec) {
             return Some(transcode::hls_refusal());
         }
-        self.0.transcode_plan(spec, JfClient::encoders_to_decide_by).map(|(_, p)| p.decision)
+        self.0.transcode_plan(spec, JfClient::encoders).map(|(_, p)| p.decision)
     }
     fn conversion_keeps_file_time(&self) -> bool {
         playback_info::COPY_TIMESTAMPS

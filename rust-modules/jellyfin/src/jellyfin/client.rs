@@ -577,22 +577,14 @@ impl JfClient {
         })
     }
 
-    /// What the user's policy lets the server encode: the user as read in the last `fresh_for`
-    /// (Home's settings read it), else asked now. An ask that fails leaves the last answer, and
-    /// with none yet the server's default, everything.
-    pub fn encoders(&self, fresh_for: Duration) -> Encoders {
-        let _ = self.user_value(fresh_for);
+    /// What the user's policy lets the server encode. One that allows everything holds for
+    /// [`RECENT_CONFIG`] (Home's settings read it too); any other is asked for again, as the
+    /// server's owner may have lifted it. An ask that fails leaves the last answer, and with none
+    /// yet the server's default, everything.
+    pub fn encoders(&self) -> Encoders {
+        let allowed = self.known_encoders() == Some(Encoders::ALL);
+        let _ = self.user_value(if allowed { RECENT_CONFIG } else { Duration::ZERO });
         self.known_encoders().unwrap_or(Encoders::ALL)
-    }
-
-    /// [`Self::encoders`] for a transcode's decision. A policy that allows everything is taken as
-    /// last answered, so a seek asks nothing; any other is asked for again, as the server's owner
-    /// may have lifted it.
-    pub fn encoders_to_decide_by(&self) -> Encoders {
-        match self.known_encoders() {
-            Some(Encoders::ALL) => Encoders::ALL,
-            _ => self.encoders(Duration::ZERO),
-        }
     }
 
     /// The policy the server last answered with, `None` before the first answer. Never asks.
