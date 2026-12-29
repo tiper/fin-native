@@ -1017,6 +1017,14 @@ impl PlayerAdapter {
             driver.capabilities(BackendKind::Uri).is_some_and(|caps| caps.subtitle_off))
     }
 
+    /// **Whether an external file of `codec` can be picked in place on the installed URI driver**: the app
+    /// fetches and draws it (`player::sidecar`), so the driver needs no captions of its own, only native
+    /// subtitles it can turn off.
+    pub fn uri_carries_sidecar(&self, codec: &str) -> bool {
+        self.uri_supports_subtitle_off()
+            && crate::route::uri_preflight::SIDECAR_TEXT_CODECS.contains(&codec.to_ascii_lowercase().as_str())
+    }
+
     /// Forget the caption source of the subtitle the app draws for the URI driver (a pick, Off, a new attempt).
     #[cfg(not(feature = "uri-captions"))]
     fn clear_uri_captions(&mut self) {}
@@ -1044,12 +1052,12 @@ impl PlayerAdapter {
         if ps.attempt_view().backend() != Some(super::attempt_view::Backend::Uri) { return None; }
         // Off has a native operation whenever the driver supports disabling subtitles
         // (`subtitle_off`). External sidecars have no native track in this transport: they are
-        // carried only on a driver whose pipeline hands its cues to the app and supports
-        // `subtitle_off`, turning embedded cues Off before `player::sidecar` draws the file.
+        // carried on a driver that supports `subtitle_off`, turning native or embedded cues Off
+        // before `player::sidecar` draws the file ([`Self::uri_carries_sidecar`]).
         let Ok(id) = u64::try_from(stream_id) else { return Some(false); };
         let has_sidecar = sidecar.is_some();
-        let choice = if let Some((ref key, _)) = sidecar {
-            if id == 0 || key.is_empty() || !self.uri_delivers_captions() || !self.uri_supports_subtitle_off() {
+        let choice = if let Some((ref key, ref codec)) = sidecar {
+            if id == 0 || key.is_empty() || !self.uri_carries_sidecar(codec) {
                 return Some(false);
             }
             plx_playback_contract::TrackChoice::Off

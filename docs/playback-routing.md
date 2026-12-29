@@ -75,7 +75,7 @@ flowchart TD
     VideoCodec -->|"VP9 10-bit on webOS 5+ (or VP9 unsupported)"| Transcode
 
     VideoCodec -->|"Dolby Vision P5"| Dv5Check{"DV-capable TV (webOS 4+) and DV = Auto?"}
-    Dv5Check -->|"Yes"| DvNative["Direct Play with DV declaration (Standard, or Experimental URI on MP4/M4V or webOS 10.3+ MKV with no selected sub — see Section 4)"]
+    Dv5Check -->|"Yes"| DvNative["Direct Play with DV declaration (Standard, or Experimental URI on MP4/M4V or webOS 10.3+ MKV with no selected embedded or picture sub — see Section 4)"]
     Dv5Check -->|"No (non-DV / webOS 3 / DV Off)"| Dv5Fallback{"Direct Play = Auto?"}
     Dv5Fallback -->|"Auto"| Transcode
     Dv5Fallback -->|"Force"| Dv5Refuse["Refused (P5 has no HDR10 base layer; never plays green/purple)"]
@@ -85,11 +85,11 @@ flowchart TD
     Dv8Check -->|"No"| HdrBase["Direct Play HDR10 / SDR / HLG base layer (no DV declaration)"]
 
     VideoCodec -->|"Dolby Vision P7 (Blu-ray MEL/FEL)"| Dv7Check{"DV-capable TV (webOS 4+) and DV = Auto?"}
-    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV"]
+    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV. Experimental on a dts_restore_plus set: MKV offered to the TV's player — see Section 4"]
     Dv7Check -->|"No"| HdrBase
 
     VideoCodec -->|"HEVC / H.264 / HDR10 / HLG / supported AV1 or VP9 (10-bit VP9 webOS 4 only)"| Engine{"Engine = Experimental?"}
-    Engine -->|"Yes: MKV/MP4/M4V, webOS 4-11, no selected subtitle (multi-audio verified via sourceInfo)"| Uri["LG URI player (1 automatic fallback to Standard)"]
+    Engine -->|"Yes: MKV/MP4/M4V, webOS 4-11, no selected embedded or picture subtitle (multi-audio verified via sourceInfo)"| Uri["LG URI player (1 automatic fallback to Standard)"]
     Engine -->|"No (or ineligible)"| Standard["Standard engine Direct Play (runtime refusal e.g. Hi10P recovers via Plex in Auto)"]
 
     DvNative --> Subs{"Subtitles selected?"}
@@ -118,12 +118,12 @@ flowchart TD
     Fw -->|"VP_ACB (webOS 4; untested on 3) or VP_EXPORTED webOS 5-11 (EXPORTED_STRATA)"| Orig{"Original MKV/MP4/M4V + 1x + no relay/preview/enhancements + quality allows original?"}
 
     Orig -->|"No"| StdLog
-    Orig -->|"Yes"| SubGate{"Any subtitle selected? (embedded, sidecar, or burn)"}
+    Orig -->|"Yes"| SubGate{"Embedded, picture or burned subtitle selected?"}
     SubGate -->|"Yes"| StdLog
-    SubGate -->|"No (None or Subtitles: Off)"| StdVerdict{"StandardDirectPlay (TV video, TV native audio, DV, container)?"}
+    SubGate -->|"No (None, Subtitles: Off, or an external text file, drawn by Plyn)"| StdVerdict{"StandardDirectPlay (TV video, TV native audio, DV, container)?"}
 
     StdVerdict -->|"No (incl. app-decoded lossy DTS or wider-than-TV DTS-HD in Auto)"| StdLog
-    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or declared P7), or EDID-blocked DTS?"}
+    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or P7 other than an MKV on a set with a TRUEHD row), or EDID-blocked DTS?"}
     DvDts -->|"Yes"| StdLog
     DvDts -->|"No"| UriLoad["LG URI pipeline Load (subtitle.show=false when Off)"]
 

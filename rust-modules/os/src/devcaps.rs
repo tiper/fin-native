@@ -1095,6 +1095,29 @@ impl Caps {
         self.supports_channels(codec, channels, false)
     }
 
+    /// Whether the set's own player MAY carry a Profile 7 MKV to the picture as Dolby Vision. LG's Matroska
+    /// demuxer shows one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces it with one that
+    /// can, but the viewer can switch that part off and its marker is outside the app's jail. So this is only
+    /// a reason to try: the URI engine holds the play to what the service then reports.
+    pub fn player_may_carry_dv_p7(&self) -> bool {
+        self.dv_matroska && self.table_truehd_channels().is_some()
+    }
+
+    /// The set's OWN player decodes this TrueHD track from a file it reads whole (the URI backend's
+    /// original): the table has a `TRUEHD` row, which LG's tables lack and `dts_restore_plus` adds with
+    /// the decoder (see [`Caps::dts_restored`]), and the row holds the track's width. TrueHD stays out of
+    /// [`Caps::audio`] on every set, because the app's own feed has no such path (#1832).
+    pub fn player_decodes_truehd(&self, codec: &str, channels: i64) -> bool {
+        audio_codec_id(codec) == "truehd"
+            && self.table_truehd_channels().is_some_and(|limit| channels <= i64::from(limit))
+    }
+
+    /// The width of the device table's own `TRUEHD` row. [`Caps::with_app_lossy_for`] writes a `truehd`
+    /// width for the app's decoder, which says nothing about the set's.
+    fn table_truehd_channels(&self) -> Option<u32> {
+        self.audio_channels.get("truehd").copied().filter(|_| !self.app_lossy_in_force.contains("truehd"))
+    }
+
     fn supports_channels(&self, codec: &str, channels: i64, dts_fed_as_core: bool) -> bool {
         let id = audio_codec_id(codec);
         if !self.audio_has(&id) {
@@ -3566,7 +3589,17 @@ mod tests {
       "name" : "TRUEHD",
       "channels" : 8"#,
         );
-        assert!(parse(&truehd_table).unwrap().dts_restored);
+        let truehd = parse(&truehd_table).unwrap();
+        assert!(truehd.dts_restored);
+        // The row speaks for the set's own player only: the app's feed list does not gain the codec.
+        assert!(truehd.player_decodes_truehd("TrueHD", 8) && !truehd.audio_has("truehd"));
+        assert!(!truehd.player_decodes_truehd("truehd", 10), "wider than the row");
+        assert!(!truehd.player_decodes_truehd("eac3", 6), "another codec");
+        assert!(!parse(REAL).unwrap().player_decodes_truehd("truehd", 8), "a stock table has no row");
+        // `appdecodelossy` writes its own `truehd` width: that is the app's decoder, not the set's.
+        let in_app = parse(REAL).unwrap().with_app_lossy();
+        assert!(in_app.audio_channels.contains_key("truehd") && !in_app.player_decodes_truehd("truehd", 8));
+        assert!(!Caps { dv_matroska: true, ..in_app }.player_may_carry_dv_p7());
 
         let files = Files {
             read: |path| match path {

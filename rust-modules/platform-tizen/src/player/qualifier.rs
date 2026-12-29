@@ -53,9 +53,8 @@ pub struct TizenQualifier;
 /// draws it as plain text, without the file's styling or positions.
 pub const MEASURED_TEXT_CODECS: [&str; 3] = ["srt", "subrip", "ass"];
 
-/// The external (PMS sidecar) subtitle codecs (PMS's names) the app fetches and draws itself through `player::sidecar`
-/// and `libass-plx` (matching `plx_data::metadata::Stream::sidecar_renderable`).
-pub const SIDECAR_TEXT_CODECS: [&str; 8] = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "smi", "sami"];
+#[cfg(test)]
+pub use plx_media::route::uri_preflight::SIDECAR_TEXT_CODECS;
 
 /// The Part's embedded subtitle streams mapped to their native TEXT indices, each with its identity check, on `source`
 /// (whose own checks the caller restores); `source` back unchanged when the Part has none, or holds a stream of a codec
@@ -121,11 +120,9 @@ impl OriginalQualifier for TizenQualifier {
         // unselected embedded picture subtitle beside a selected text sidecar leaves embedded tracks unmapped while
         // still certifying the sidecar.
         if request.requires_client_subtitle {
-            match request.subtitle_source.as_ref() {
-                Some(sub) if !sub.embedded && SIDECAR_TEXT_CODECS.contains(&sub.codec.as_str()) => {
-                    known.certified_subtitle_source = Some(sub.clone());
-                }
-                _ => return Verdict::Refused(UriDecline::ClientSubtitle),
+            match request.drawable_sidecar() {
+                Some(sub) => known.certified_subtitle_source = Some(sub),
+                None => return Verdict::Refused(UriDecline::ClientSubtitle),
             }
         }
         // The checks the audio stream carries survive the re-map: they are taken from the source before it is split.

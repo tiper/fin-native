@@ -180,7 +180,7 @@
         "caps": [["No root / Dev Mode", "noroot"]],
         "pills": [["Auto", "auto"]],
         "pms": ["sends original file", "Direct Play", ""],
-        "app": ["Standard or Experimental engine", "Experimental on webOS 4–11 (no selected sub)", ""],
+        "app": ["Standard or Experimental engine", "Experimental on webOS 4–11 (no selected embedded or picture sub)", ""],
         "out": ["Native hardware decode", "Full resolution with HDR10 / HLG", "tv"]
       },
       {
@@ -287,7 +287,7 @@
     "headers": ["File or setup", "Engine setting", "Pre-flight check", "Active player", "Result on TV"],
     "rows": [
       {
-        "in": ["Eligible original (MKV, MP4, M4V)", "native TV video & audio · no selected sub"],
+        "in": ["Eligible original (MKV, MP4, M4V)", "native TV video & audio · no selected embedded or picture sub"],
         "caps": [["No root / Dev Mode", "noroot"], ["webOS 4–11", "hw"]],
         "pills": [["Experimental", "exp"]],
         "pms": ["passes codec, audio & DV checks", "Subtitles: Off allowed even with embedded tracks", ""],
@@ -295,7 +295,23 @@
         "out": ["TV fetches & decodes directly", "Płyń keeps its own player UI & controls", "tv"]
       },
       {
-        "in": ["Dolby Vision file with MKV (before webOS 10.3), declared Profile 7, or DV Off", "DV rules the TV URI demuxer cannot match"],
+        "in": ["TrueHD original", "incl. Atmos · no selected embedded or picture sub"],
+        "caps": [["Root + dts_restore_plus", "root"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["track fits the TRUEHD row", "the row dts_restore_plus adds to the TV's codec table", ""],
+        "app": ["TV's own URI pipeline", "without the row the play stays in Standard as AC-3", "tv"],
+        "out": ["TV fetches & decodes directly", "depends on the patch and sound output", "tv"]
+      },
+      {
+        "in": ["Dolby Vision Profile 7 MKV", "MEL or FEL"],
+        "caps": [["Root + dts_restore_plus", "root"], ["webOS 10.3+", "hw"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["offered to the TV's player", "its demuxer may be the patched one", ""],
+        "app": ["TV's own URI pipeline", "Standard, before the first picture, if the TV reports no Dolby Vision", "tv"],
+        "out": ["Dolby Vision", "from the TV's player, or as P8.1 from Standard", "tv"]
+      },
+      {
+        "in": ["Dolby Vision file with MKV (before webOS 10.3), any other Profile 7, or DV Off", "DV rules the TV URI demuxer cannot match"],
         "caps": [["webOS 4–10.2 / P7", "hw"]],
         "pills": [["Experimental", "exp"]],
         "pms": ["URI cannot match DV setting", "MKV DV needs webOS 10.3+; URI cannot convert P7 or force base layer", ""],
@@ -303,10 +319,10 @@
         "out": ["Correct Dolby Vision or base layer", "avoids stripped base layer or unwanted DV", "tv"]
       },
       {
-        "in": ["Any selected subtitle", "SRT, WebVTT, ASS / SSA, PGS, VobSub"],
+        "in": ["Selected embedded or picture subtitle", "an external text file is drawn by Płyń over Experimental"],
         "caps": [["No root / Dev Mode", "noroot"]],
         "pills": [["Experimental", "exp"]],
-        "pms": ["selected subtitle stays local in Standard", "URI does not draw Płyń overlays", ""],
+        "pms": ["selected subtitle stays local in Standard", "the TV's player hands no cues to Płyń", ""],
         "app": ["stays in Standard engine", "Płyń renders libass or bitmap overlay", "app"],
         "out": ["Native subtitle overlay · Direct Play", "no server burn-in needed", "app"]
       },

@@ -230,8 +230,18 @@ impl OriginalQualifier for ProductQualifier {
                 check,
             );
         }
+        // An external text subtitle is fetched and drawn by the app over the service's picture, whose
+        // own subtitles stay off.
+        if request.requires_client_subtitle {
+            match request.drawable_sidecar() {
+                Some(sub) => known.certified_subtitle_source = Some(sub),
+                None => return Verdict::Refused(UriDecline::ClientSubtitle),
+            }
+        }
         Verdict::Known(known)
     }
+
+    fn carries_client_subtitle(&self) -> bool { true }
 }
 
 /// What the composition decides about the URI product before a driver exists.
@@ -709,7 +719,7 @@ mod tests {
             video_bit_depth: None,
             dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false,
+            dolby_vision_base_layer_only: false, dolby_vision_expected: false,
             pipeline_drops_dts: false,
             uri_opt_in,
             standard: plx_media::route::uri_preflight::StandardDirectPlay {
@@ -799,6 +809,37 @@ mod tests {
             }),
             ("unknown", Some(UriDecline::StandardContainer))
         );
+    }
+
+    /// The app draws an external text subtitle over the service's picture; an external picture subtitle
+    /// and a selected embedded one stay on Standard.
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn an_external_text_subtitle_qualifies_and_no_other_selected_one_does() {
+        use plx_media::route::uri_preflight::SourceSubtitle;
+        use plx_playback_contract::TrackChoice;
+        let off = plx_base::task::OffFrame::for_test();
+        let binding = UriBinding::Exported { canvas: (1920, 1080) };
+        let port = ResolvePort::new(
+            ProductEvidence {
+                display: plx_play_uri::backend::display_evidence(binding, VP_EXPORTED),
+                callable: ProductEvidence::CALLABLE,
+                certified: ProductEvidence::UNCERTIFIED,
+            },
+            Arc::new(ProductQualifier::new(binding)),
+        );
+        let ask = |codec: &str, embedded: bool, choice| {
+            let mut request = opt_in_request(true);
+            request.selection.subtitle_sid = 77;
+            request.subtitle_choice = choice;
+            request.requires_client_subtitle = !embedded;
+            request.subtitle_source = Some(SourceSubtitle { codec: codec.to_owned(), embedded });
+            answer(&port.qualify(&off, request))
+        };
+        assert_eq!(ask("srt", false, TrackChoice::Off).0, "known", "embedded siblings kept off");
+        assert_eq!(ask("srt", false, TrackChoice::Unspecified).0, "known", "a Part with no embedded subtitle");
+        assert_eq!(ask("pgs", false, TrackChoice::Off), ("refused", Some(UriDecline::ClientSubtitle)));
+        assert_eq!(ask("srt", true, TrackChoice::Selected(77)), ("unknown", Some(UriDecline::SubtitleNotCarried)));
     }
 
     #[cfg(feature = "play-uri")]

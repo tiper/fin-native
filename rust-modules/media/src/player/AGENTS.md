@@ -69,7 +69,8 @@ Profile 5 file on a set without Dolby Vision, an audio track only the app decode
 and a container Standard hands the server to remux (anything but .mkv/.mp4/.m4v) play exactly as in Standard.
 The gate is Standard's own verdicts for the video, Dolby Vision, audio and container, plus two checks of the
 TV's pipeline: an original Standard plays as Dolby Vision is declined where the TV's own demuxer would show
-only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, or an MKV before webOS 10.3),
+only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, unless an MKV on a set whose demuxer may be patched, which
+`OriginalRequest::dolby_vision_expected` holds to the reported `hdrType`; or an MKV before webOS 10.3),
 and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
 which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /
 `dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
@@ -77,7 +78,8 @@ or learns a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
 file that clears these checks but that the server would still convert is offered all the same. A converted PMS output (`qualify_pms`), a selected embedded subtitle (`SubtitleNotCarried`, since webOS
 does not certify embedded subtitle rendering yet), a burned subtitle (`SubtitleBurn`), and a selected
-external sidecar (`ClientSubtitle`) stay unqualified too, so those play on Feed; a URI failure keeps
+external picture sidecar (`ClientSubtitle`) stay unqualified too, so those play on Feed (an external TEXT
+sidecar qualifies: the app draws it, `OriginalRequest::drawable_sidecar`); a URI failure keeps
 the one handoff to Feed. For opted-in viewers, `ProductEvidence::opt_in_certifies` certifies
 `subtitle_off: true` (`ProductEvidence::CALLABLE.subtitle_off = true`), so files with embedded
 subtitle streams when subtitles are `Off` (`TrackChoice::Off`, using `option.subtitle.show = false`

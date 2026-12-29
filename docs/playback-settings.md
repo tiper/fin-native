@@ -110,13 +110,13 @@ one Standard would itself direct-play on this television. Standard's own verdict
 (`StandardDirectPlay`, carried on `OriginalRequest`): a video whose codec or size the set cannot show,
 a Dolby Vision file the set and the Dolby Vision setting refuse (a Profile 5 file on a set without Dolby
 Vision, with the setting on Auto), an audio track the set's own decoder cannot play (also one this
-app would decode itself) and a container Standard has the server remux (anything but .mkv, .mp4 and .m4v)
+app would decode itself; TrueHD qualifies only where the TV's codec table lists it, which `dts_restore_plus` adds) and a container Standard has the server remux (anything but .mkv, .mp4 and .m4v)
 stay in Standard, where the server converts what the TV cannot show or play. The TV's pipeline would play
 such a file with wrong colours or no sound and report no failure, so the handoff to Standard would never
 fire. Those are Standard's verdicts and no more: the server's own decision is not one of them, because the
 URI offer is made before the server is asked, so a file that clears these checks but that the server would
-still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any **selected** subtitle
-(embedded, external client-drawn, or burned; files with embedded subtitle streams still qualify when
+still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any **selected** embedded or
+burned subtitle, or an external picture one (Plyn draws an external text subtitle itself; files with embedded subtitle streams still qualify when
 Subtitles are **Off**), a trailer preview, a non-1x speed, audio enhancements, a relay link and Auto
 quality away from the LAN also still play in Standard. Multi-audio originals are qualified on both
 webOS 4 and webOS 5+ and verified against the TV service's `sourceInfo` (language, codec, channels),

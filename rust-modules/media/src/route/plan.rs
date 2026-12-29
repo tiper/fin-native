@@ -2448,7 +2448,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     dolby_vision_mode: env.dolby_vision_mode,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()
                         && !super::uri_preflight::pipeline_carries_dolby_vision(dovi,
-                            part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska),
+                            part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska,
+                            env.caps.player_may_carry_dv_p7()),
+                    dolby_vision_expected: dv_decision.presentation.declared().is_some()
+                        && dovi.converts_to_p81(),
                     pipeline_drops_dts: super::uri_preflight::pipeline_drops_dts(
                         &audio_codec,
                         env.edid_dts,
@@ -4457,13 +4460,16 @@ pub(super) fn audio_natively_plays_with(
 /// set's decoder alone (the app's lossy decode is Standard's), and the stream WHOLE. Nothing strips a
 /// DTS-HD extension on that path, so Auto bounds a DTS track by its own layout
 /// ([`plx_os::devcaps::Caps::audio_layout_supports`]), not by the core the app's demuxer feeds
-/// (#1537); Force Direct Play applies no table ceiling on either path.
+/// (#1537); Force Direct Play applies no table ceiling on either path. TrueHD plays only here, on a set
+/// whose own player was given a decoder ([`plx_os::devcaps::Caps::player_decodes_truehd`]): the app
+/// cannot feed it.
 pub(super) fn uri_original_audio_plays(
     caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
     sample_rate: i64,
 ) -> bool {
-    audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
-        && (mode == DirectPlayMode::Forced || caps.audio_layout_supports(codec, channels))
+    (audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
+        && (mode == DirectPlayMode::Forced || caps.audio_layout_supports(codec, channels)))
+        || caps.player_decodes_truehd(codec, channels)
 }
 
 #[cfg(test)]

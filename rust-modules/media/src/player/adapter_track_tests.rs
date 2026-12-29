@@ -458,6 +458,36 @@ mod uri_sidecar_tests {
     }
 }
 
+/// The app fetches and draws an external text file itself, so switching to one needs no captions from the
+/// driver, only native subtitles it can turn off (webOS). A file the app cannot draw is declined.
+#[test]
+fn a_text_sidecar_is_picked_in_place_on_a_driver_without_captions() {
+    let _serial = plx_base::testlock::serial();
+    super::super::sidecar::reset();
+    let (mut ps, mut pa, handle, route) = opened_with_caps(Capabilities { subtitle_off: true, ..CAPS });
+    let attempt = route.contract_id();
+    assert!(!pa.uri_delivers_captions());
+    for codec in ["vobsub", "pgs", ""] {
+        assert!(!pa.commit_subtitle_track(&mut ps, -1, 88, Some("/library/streams/88".into()), codec.into(), None),
+            "{codec:?} is not drawn by the app");
+    }
+    assert!(selects(&handle).is_empty());
+    for sid in [88, 89] {
+        assert!(pa.commit_subtitle_track(&mut ps, -1, sid, Some(format!("/library/streams/{sid}")), "srt".into(), None));
+        let command = pa.pending_uri_subtitle.as_ref().expect("queued sidecar Off").command;
+        handle.queue([
+            DriverEvent::Observation { attempt, observation: Observation::TrackOff(Observed {
+                value: TrackKind::Subtitle, from: EvidenceSource::BackendReport }) },
+            DriverEvent::TrackSettled { attempt, command, kind: TrackKind::Subtitle, choice: TrackChoice::Off },
+        ]);
+        poll(&mut pa, &mut ps);
+        assert_eq!(crate::route::cur_sub_sid(&ps), sid);
+        assert!(super::super::sidecar::selected());
+    }
+    super::super::reset_subtitle();
+    crate::route::reset_player_control_for_test(&ps);
+}
+
 #[test]
 fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
     let _serial = plx_base::testlock::serial();

@@ -4329,6 +4329,31 @@ fn experimental_leaves_a_profile_7_feed_converts_on_standard() {
     assert_eq!(plan.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer));
 }
 
+/// On a set with a `TRUEHD` row its Matroska demuxer may be the patched one that carries Profile 7, so the
+/// file is offered, but only as Dolby Vision: the driver holds the play to what the service reports. A
+/// Profile 8 needs no such condition.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn experimental_offers_a_profile_7_mkv_as_dolby_vision_only_where_the_demuxer_may_be_patched() {
+    use plx_plex::plex::session::UriEngine;
+    let p7 = plx_data::metadata::Dovi { present: true, profile: 7, bl_compat: 6, el_present: true,
+        ..plx_data::metadata::Dovi::NONE };
+    let resolve = |tag, dovi| uri_engine_resolve(tag, UriEngine::On, 1, MDE_DIRECTPLAY,
+        vec![cold_track(1, "truehd", "eng", true, "")], "truehd", |env, item| {
+            env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
+            env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
+            let caps = std::sync::Arc::make_mut(&mut env.caps);
+            caps.dv_matroska = true;
+            caps.audio_channels.insert("truehd".into(), 8);
+            item.dovi = dovi;
+        }).0;
+    let seven = resolve("uri-optin-p7-patched", p7);
+    assert_eq!(seven.uri_decline, None);
+    assert!(seven.uri_original.as_ref().expect("offered").source.dolby_vision_expected());
+    let eight = resolve("uri-optin-p8-truehd", p8());
+    assert!(!eight.uri_original.as_ref().expect("offered").source.dolby_vision_expected());
+}
+
 /// An audio codec Standard does not direct-play (DTS on a table with no DTS row): the server converts
 /// the track, and a URI pipeline with no decoder for it would play the picture in silence.
 #[test]
@@ -4381,6 +4406,44 @@ fn experimental_leaves_dts_on_standard_when_edid_disables_dts_unless_restored() 
 
     let unknown = resolve("uri-edid-dts-unknown", EdidDts::Unknown, false);
     assert!(unknown.uri_original.is_some(), "pre-webOS 8 or probe failure fails open");
+}
+
+/// A `dts_restore_plus` patch gives the TV's own player a TrueHD decoder and lists it as a `TRUEHD` row
+/// of the device table, so Experimental hands that player a TrueHD original whole (#1832). The app's own
+/// feed gains nothing from the row: Standard keeps its route, and so does a set without the row.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn experimental_offers_a_truehd_original_only_on_a_set_with_a_truehd_row() {
+    use crate::route::uri_preflight::UriDecline;
+    use plx_plex::plex::session::UriEngine;
+    let resolve = |tag, engine, truehd_row: Option<u32>| {
+        uri_engine_resolve(tag, engine, 1, MDE_DIRECTPLAY,
+            vec![cold_track(1, "truehd", "eng", true, ""), cold_track(2, "ac3", "eng", false, "")],
+            "truehd", |env, item| {
+                item.audio[0].channels = 8;
+                let mut caps = (*env.caps).clone();
+                if let Some(channels) = truehd_row {
+                    caps.audio_channels.insert("truehd".into(), channels);
+                    caps.dts_restored = true;
+                }
+                env.caps = std::sync::Arc::new(caps);
+            }).0
+    };
+
+    let restored = resolve("uri-truehd-row", UriEngine::On, Some(8));
+    assert!(restored.uri_original.is_some(), "declined: {:?}", restored.uri_decline);
+    assert_eq!(restored.source_selection.unwrap().audio_sid, 1, "the TrueHD track, not its AC-3 sibling");
+
+    for (tag, row) in [("uri-truehd-stock", None), ("uri-truehd-narrow", Some(6))] {
+        let plan = resolve(tag, UriEngine::On, row);
+        assert!(plan.uri_original.is_none(), "{tag}");
+        assert_eq!(plan.uri_decline, Some(UriDecline::StandardAudio), "{tag}");
+    }
+
+    let standard = resolve("uri-truehd-standard", UriEngine::Off, Some(8));
+    let stock = resolve("uri-truehd-standard-stock", UriEngine::Off, None);
+    assert!(standard.uri_original.is_none());
+    assert_eq!(standard.feed_audio_ordinal, stock.feed_audio_ordinal, "the row changes nothing the app feeds itself");
 }
 
 /// Standard may decode a codec in the APP (the lossy rows, `Caps::app_lossy_in_force`), which the TV's
