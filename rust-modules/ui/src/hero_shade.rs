@@ -14,7 +14,7 @@
 //! to hold both, the darker peak kept), which no screen in the tree reaches.
 //!
 //! **A block is as wide as the text drawn in it, not the column it is laid into.** A paragraph
-//! wrapped into 943 px that ends at 600 shades to 600 (plus the feather): the shade reads as a
+//! wrapped into 850 px that ends at 600 shades to 600 (plus the feather): the shade reads as a
 //! darkening around the words, never as a slab of the art. A block of copy takes its width from the
 //! measured extent of each line drawn there ([`HeroShade::add_ink`]); the typed title takes its own
 //! ([`HeroLogo::painted`](crate::hero_logo::HeroLogo::painted)).
@@ -92,7 +92,7 @@ impl HeroShade {
     /// top, its height and the room it wraps into), as wide as the copy actually is: `ink` is the
     /// `(left, right)` x-extent of each line drawn there, the measured text extents
     /// ([`TextView::ink_span`](crate::text_view::TextView::ink_span), a measured run's width), never
-    /// the column's own width. A column wider than its widest line (a paragraph wrapped into 943 px
+    /// the column's own width. A column wider than its widest line (a paragraph wrapped into 850 px
     /// that ends at 600) would otherwise darken the art past the last letter and read as a slab, not a
     /// shade around the text. The block spans the widest of the lines, in the same screen coordinates
     /// as `col`, and is held inside the column; with no ink at all (nothing drawn) it adds nothing.

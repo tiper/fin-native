@@ -49,7 +49,7 @@ class ExpectedRefusalTests(unittest.TestCase):
         # the v13 anchor and the by-id anchor, each re-recorded onto the `Id` resolution row's shape
         # (docs/ui-replay-v13-anchor.md)
         self.assertEqual({p.name: replay.expected_counts(p) for p in current},
-                         {'v13-owned-input-content': (914, 914), '13-by-id-filmography': (1193, 1193)})
+                         {'v13-owned-input-content': (738, 738), '13-by-id-filmography': (985, 985)})
         for fixture in current:
             counts = replay.expected_counts(fixture)
             manifest = json.loads((fixture / 'manifest.json').read_text())

@@ -97,3 +97,17 @@ flows with `tests/focusfp.sh --rec --only 12,13`, checked the synthetic input wi
 check`, imported the new takes and preserved `anchor: true`. The public alphabet adds the Portrait
 shelf enum and the measured fragments of the English closed captions explanation. Targets and Resolve
 each graded 914 and 1193 frames with zero differences. The four historical fixtures are unchanged.
+
+**Detail hero layout (#1894, 2026-12-29).** Narrowing the detail hero reading column from 943 px to
+850 px (`theme::hero::TEXT_W`, `detail_layout::COL_W`) and adjusting the detail hero vertical rhythm
+and credits alignment changed the measured text-wrap width on Detail, so both previous V13 recordings
+were observed refused in Targets and Resolve (`replay: REFUSED — replay measurement table miss`).
+The shape stayed at `3772608885829533727`. Following the route anatomy and #1903 precedent, both flows
+were captured afresh under Xvfb (`SDL_VIDEODRIVER=x11 tests/focusfp.sh --rec --only 12,13`), verified
+with `tools/plxnative-rec check`, imported with `tools/plxnative-rec import`, and kept `anchor: true`.
+No alphabet changes were needed. Targets and Resolve each grade 738 frames for
+`v13-owned-input-content` and 985 frames for `13-by-id-filmography` with every difference counter
+zero. The four historical fixtures remain untouched and keep their expected refusal. The pinned
+digests in `tests/test_harness.py` and frame counts in `tests/test_replay_fixtures.py` follow the new
+bytes.
+

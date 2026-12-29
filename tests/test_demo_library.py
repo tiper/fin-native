@@ -539,10 +539,10 @@ class HeroGeometry(unittest.TestCase):
         self.assertEqual(v["reasons"], ["centre-left", "overlap:home shelf row", "overlap:detail facts row"])
 
     def test_touching_a_zone_is_not_overlapping_it(self):
-        # frame (1039,350)-(1400,500): its left edge is the detail text column's right edge
-        v = self.verdict(3840, 2160, [2078, 700, 2800, 1000])
+	# frame (946,350)-(1400,500): its left edge is the detail text column's right edge
+        v = self.verdict(3840, 2160, [1892, 700, 2800, 1000])
         self.assertEqual(v["verdict"], "pass", v)
-        v = self.verdict(3840, 2160, [2076, 700, 2800, 1000])  # one source pixel further in
+        v = self.verdict(3840, 2160, [1890, 700, 2800, 1000])  # one frame pixel further in
         self.assertIn("overlap:detail text column", v["reasons"])
 
     def test_a_subject_left_of_sixty_percent_fails_on_its_centre(self):
@@ -657,10 +657,10 @@ class HeroGeometry(unittest.TestCase):
                          ["home text column", "home shelf row", "detail text column",
                           "detail facts row", "detail starring column"])
         by = {z["name"]: z["rect"] for z in zones}
-        self.assertEqual(by["home text column"], [96, 206, 1039, 728])
+        self.assertEqual(by["home text column"], [96, 206, 946, 728])
         self.assertEqual(by["home shelf row"], [0, 708, 1920, 1080])
-        self.assertEqual(by["detail text column"], [96, 326, 1039, 1080])
-        self.assertEqual(by["detail facts row"], [1039, 714, 1264, 842])
+        self.assertEqual(by["detail text column"], [96, 354, 946, 1080])
+        self.assertEqual(by["detail facts row"], [946, 718, 1264, 846])
         self.assertEqual(by["detail starring column"], [1264, 702, 1824, 1080])
         used = {n for z in zones for n in z["uses"]}
         self.assertEqual(used, set(tool.HERO_PINS) - {n for n, p in tool.HERO_PINS.items() if p[1] == "text"})
