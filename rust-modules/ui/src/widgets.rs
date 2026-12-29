@@ -1198,8 +1198,9 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
                 crate::collection_tile::draw(p, frame, r, rad, name);
                 return;
             }
+            let blur = m.and_then(|m| m.blur);
             if t != 0 {
-                if shown < 1.0 { crate::placeholder::skeleton_under(p, r, rad); }
+                if shown < 1.0 { crate::placeholder::skeleton_under(p, r, rad, blur); }
                 paint_poster_art(p, pa, place(fit, art_crop(&art), tw, th, r, backdrop != 0), t, backdrop, r, rad, f);
                 // A collection whose thumb is the server's composite is drawn as our baked fan,
                 // which leaves its name to be set live — on every tile, focused or not.
@@ -1210,7 +1211,7 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
                 // Counted where it is DRAWN: `Art::Poster(None)` (a not-yet-loaded index) and an
                 // empty thumb path reach here with no resolve at all, as does a miss.
                 crate::placeholder::skeleton(p, crate::placeholder::Reason::CardSkeleton,
-                    m.map_or("", |m| m.thumb), r, rad);
+                    m.map_or("", |m| m.thumb), r, rad, blur);
             }
             // The ONE state language on every poster, drawn in this shared composite so Home
             // shelves + the Library grid + Search + the person page + the detail page's Related
@@ -1264,10 +1265,11 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
         // a shelf of films does.
         Art::Still(m) => {
             let ArtImage { tex: t, w: tw, h: th, .. } = image;
+            let blur = m.and_then(|m| m.blur);
             let band = m.map_or(STILL_SCRIM_H_1, |m| {
                 if m.show_title.is_empty() && m.title.is_empty() { STILL_SCRIM_H_1 } else { STILL_SCRIM_H }
             });
-            if t != 0 && shown < 1.0 { crate::placeholder::skeleton_under(p, r, rad); }
+            if t != 0 && shown < 1.0 { crate::placeholder::skeleton_under(p, r, rad, blur); }
             // **A deck card's art is clean.** Its footer line stands BELOW the tile
             // ([`crate::still_footer::Place::Below`], owner's board CW-13 v2), so there is no footer
             // text on the art for a bottom scrim to keep legible: the picture, four rounded corners,
@@ -1285,7 +1287,7 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
                     // a still with no picture ALWAYS lands here (`a_still_with_no_texture_is_never_fused`).
                     // `Art::Still(None)` and an empty `still_key` reach it without a resolve.
                     crate::placeholder::skeleton(p, crate::placeholder::Reason::CardSkeleton,
-                        m.map_or("", |m| still_key(&m)), r, rad);
+                        m.map_or("", |m| still_key(&m)), r, rad, blur);
                 }
                 if m.is_some() && !clean { still_ground(pa, r, rad, band, STILL_SCRIM_A); }
             }

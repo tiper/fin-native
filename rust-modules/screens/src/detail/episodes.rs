@@ -350,7 +350,7 @@ pub fn draw(
         }
         let Some(ep) = d.episodes.get(i) else {
             // A page that has not landed: the still's own skeleton, at the cell's own place.
-            plx_ui::placeholder::skeleton(p, plx_ui::placeholder::Reason::CardSkeleton, "", cell_rect(x), CARD_RADIUS);
+            plx_ui::placeholder::skeleton(p, plx_ui::placeholder::Reason::CardSkeleton, "", cell_rect(x), CARD_RADIUS, None);
             continue;
         };
         if left_out(i) {
