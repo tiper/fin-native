@@ -283,7 +283,7 @@ impl JfBackend {
     /// so after an audio switch the plan decides the sound itself and builds its own request.
     ///
     /// `encoders` answers what the user's policy lets the server encode. Only the decision asks the
-    /// server; the stream's address follows what that learned, so the two always agree.
+    /// server; the stream's address follows the policy as last answered.
     fn transcode_plan(&self, spec: &TranscodeSpec<'_>, encoders: fn(&JfClient) -> Encoders) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;

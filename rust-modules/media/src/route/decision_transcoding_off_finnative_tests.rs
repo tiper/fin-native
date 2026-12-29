@@ -5,16 +5,17 @@ use super::*;
 #[test]
 fn a_play_is_worded_by_what_its_own_resolve_learned() {
     use plx_plex::plex::serverinfo::{store_facts_for_test, Subscription};
-    let _g = plx_base::testlock::serial();
-    plx_plex::plex::reset_servers_for_test();
-    let sid = plx_plex::plex::register_for_test("learned-late", "127.0.0.1", 1, "tok", "cid");
     let mut ps = PlaybackSession::IDLE;
-    for off in [true, false] {
-        let plan = Plan { sid, part_id: 1, video_remux_only: Some(!off), ..Default::default() };
-        store_facts_for_test(sid, Subscription::Yes, "1.43.6", false, off);
-        super::super::test_support::apply_plan(&mut ps, plan, "rk-1");
-        assert_eq!(cur_video_remux_only(&ps), off);
-    }
-    reset_player_control_for_test(&ps);
+    let _g = fresh_registry(&mut ps);
+    let (port, requests, server) = plan_pms(2, MDE_DIRECTPLAY);
+    let sid = plx_plex::plex::register_for_test("learned-late", "127.0.0.1", port, "tok", "cid");
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
+    assert_eq!(env.video_remux_only, None, "not known at the request");
+    env.cached_item = Some(fourk_item(sid, vec![]));
+    store_facts_for_test(sid, Subscription::Yes, "1.43.6", false, true);
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-4k", "/library/parts/36013/1/file.mkv", "hevc", "ac3", &env);
+    requests.recv_timeout(std::time::Duration::from_secs(15)).expect("the resolve's requests");
+    server.join().unwrap();
+    assert_eq!(plan.video_remux_only, Some(true));
     plx_plex::plex::reset_servers_for_test();
 }
