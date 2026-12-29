@@ -291,6 +291,80 @@ class DiscoverMock(unittest.TestCase):
         self.assertEqual(len(DiscoverFixture.TITLES), 16)
 
 
+def catalog_search(pms, query, types="movies%2Ctv", limit=20, want=200):
+    return jcall(pms, "GET", f"/library/search?query={urllib.parse.quote(query)}&searchTypes={types}"
+                             f"&searchProviders=discover&limit={limit}", want)
+
+
+def catalog_hits(container):
+    groups = container["SearchResults"]
+    return [r["Metadata"] for g in groups for r in g["SearchResult"]]
+
+
+class CatalogSearch(unittest.TestCase):
+    """The stand-in's catalog search (the Search screen's catalog lane, discussion #1659): the wire
+    shape `plex::watchlist::catalog_search` reads, the fixture catalog matched by word prefix, and
+    titles this mock PMS holds among the hits, so the app has to drop them by guid."""
+
+    def test_the_answer_is_one_group_of_scored_metadata_in_the_probed_shape(self):
+        mc = catalog_search(make(), "harbor")
+        self.assertEqual([(g["id"], g["title"]) for g in mc["SearchResults"]], [("external", "More Ways To Watch")])
+        result = mc["SearchResults"][0]["SearchResult"][0]
+        self.assertIsInstance(result["score"], float)
+        m = result["Metadata"]
+        self.assertEqual((m["type"], m["title"]), ("movie", "Harbor Lights"))
+        self.assertRegex(m["ratingKey"], r"^[0-9a-f]{24}$")
+        self.assertEqual(m["guid"], f"plex://movie/{m['ratingKey']}")
+        self.assertTrue(m["thumb"].startswith("http://127.0.0.1"), "the provider's artwork is an absolute URL")
+        self.assertEqual(mc["size"], 1)
+
+    def test_a_held_title_comes_back_and_its_guid_finds_the_pms_copy(self):
+        pms = make()
+        hit = catalog_hits(catalog_search(pms, "harbor"))[0]
+        guid = urllib.parse.quote(hit["guid"], safe="")
+        rows = jcall(pms, "GET", f"/library/all?type=1&guid={guid}")["Metadata"]
+        self.assertEqual([r["guid"] for r in rows], [hit["guid"]], "the app's guid lookup finds it held")
+        unheld = catalog_hits(catalog_search(pms, "marrow"))[0]
+        guid = urllib.parse.quote(unheld["guid"], safe="")
+        self.assertEqual(jcall(pms, "GET", f"/library/all?type=1&guid={guid}")["Metadata"], [])
+
+    def test_matching_is_by_word_prefix_over_the_asked_kinds_in_fixture_order(self):
+        pms = make()
+        titles = [m["title"] for m in catalog_hits(catalog_search(pms, "the"))]
+        self.assertEqual(titles, [c["title"] for c in pms.discover.catalog if c["title"].lower().startswith("the ")])
+        shows = catalog_hits(catalog_search(pms, "the", types="tv"))
+        self.assertEqual({m["type"] for m in shows}, {"show"})
+        self.assertEqual(catalog_hits(catalog_search(pms, "arbor")), [], "a mid-word match is no match")
+        self.assertEqual(catalog_hits(catalog_search(pms, "h")), [], "one character is not a query")
+
+    def test_the_limit_counts_in_total_with_a_floor_of_ten(self):
+        pms = make()
+        for i in range(30):
+            pms.discover.catalog.append(dict(pms.discover.catalog[9], hex="%024x" % (0xabc000 + i),
+                                             guid="plex://movie/%024x" % (0xabc000 + i), title=f"Marrow Road {i}"))
+        self.assertEqual(len(catalog_hits(catalog_search(pms, "marrow", limit=5))), 10)
+        self.assertEqual(len(catalog_hits(catalog_search(pms, "marrow", limit=20))), 20)
+        self.assertEqual(len(catalog_hits(catalog_search(pms, "marrow", limit=30))), 30)
+
+    def test_without_the_discover_provider_it_is_the_pms_route(self):
+        pms = make()
+        title = pms.lib.items[1001]["title"]
+        mc = jcall(pms, "GET", f"/library/search?query={urllib.parse.quote(title[:4])}&searchTypes=movies")
+        self.assertNotIn("SearchResults", mc)
+        self.assertIn(title, [r["Metadata"]["title"] for r in mc["SearchResult"] if "Metadata" in r])
+
+    def test_the_search_can_be_made_to_fail(self):
+        pms = make()
+        status, _, _ = pms.handle("POST", "/_mock/discover", json.dumps({"search": "fail"}).encode(), {})
+        self.assertEqual(status, 200)
+        self.assertEqual(call(pms, "GET", "/library/search?query=harbor&searchTypes=movies%2Ctv"
+                                          "&searchProviders=discover&limit=20")[0], 503)
+        self.assertEqual(pms.discover.configure({"search": "ok"})[0], 200)
+        self.assertEqual(len(catalog_hits(catalog_search(pms, "harbor"))), 1)
+        self.assertEqual(pms.discover.configure({"search": "maybe"})[0], 400)
+        self.assertEqual(call(pms, "PUT", "/library/search?query=harbor&searchProviders=discover")[0], 405)
+
+
 class CwArtDiscover(unittest.TestCase):
     """`--cw-art-fixture`'s half of the stand-in: Continue Watching titles it knows by catalog id, off the
     list, with a `coverArt` where the fixture says so. Without the flag nothing is added."""

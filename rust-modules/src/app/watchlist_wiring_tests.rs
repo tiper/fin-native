@@ -92,9 +92,6 @@ impl WatchlistIo for Script {
         self.writes.lock().unwrap().push((hex, intent));
         if self.fail_writes.load(Ordering::SeqCst) { Err(WatchlistError::Transport) } else { Ok(()) }
     }
-    fn find(&self, _: ServerId, _: GuidKind, _: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
-        Ok(Vec::new())
-    }
     fn roster_gen(&self) -> u32 {
         1
     }
@@ -103,6 +100,11 @@ impl WatchlistIo for Script {
     }
     fn today(&self) -> Option<String> {
         Some("2026-10-15".into())
+    }
+}
+impl plx_data::watchlist::GuidLookup for Script {
+    fn find(&self, _: ServerId, _: GuidKind, _: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        Ok(Vec::new())
     }
 }
 

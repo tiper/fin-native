@@ -1,5 +1,5 @@
 //! Worker-only transport. Registry and session readers are boot-selected by the runner.
-use crate::watchlist::{WatchlistAuth, WatchlistIo};
+use crate::watchlist::{GuidLookup, WatchlistAuth, WatchlistIo};
 use crate::watchlist::ledger::Intent;
 use crate::watchlist::model::Reach;
 use plx_plex::plex::{Client, KeyedClients, ServerId, GuidKind, GuidMatch, GuidLookupError};
@@ -39,13 +39,22 @@ impl WatchlistIo for LiveWatchlistIo {
             Intent::Remove => client.watchlist_remove(hex, &mut transport),
         }
     }
-    fn find(&self, sid: ServerId, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
-        KeyedClients::new(&self.input.keys, self.lookup).client(sid)
-            .ok_or(GuidLookupError::Unanswered)?.find_by_guids(kind, guids)
-    }
     fn roster_gen(&self) -> u32 { self.input.roster_gen }
     fn facts_gen(&self) -> u32 { self.input.facts_gen }
     fn today(&self) -> Option<String> { self.input.today.clone() }
+}
+impl GuidLookup for LiveWatchlistIo {
+    fn find(&self, sid: ServerId, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        KeyedClients::new(&self.input.keys, self.lookup).find(sid, kind, guids)
+    }
+}
+
+/// The live guid lookup: the server's client, only while it is the one the snapshot keyed
+/// ([`KeyedClients::client`]); a slot without one is a server that did not answer.
+impl GuidLookup for KeyedClients<'_> {
+    fn find(&self, sid: ServerId, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        self.client(sid).ok_or(GuidLookupError::Unanswered)?.find_by_guids(kind, guids)
+    }
 }
 
 /// The algorithm sees captured facts even when its transport is scripted.
@@ -59,10 +68,12 @@ impl WatchlistIo for CapturedIo<'_> {
     fn page(&self, a: &WatchlistAuth, s: u32, n: u32, e: Option<&str>) -> Result<WatchPage, WatchlistError> { if (self.cancelled)() { Err(WatchlistError::Transport) } else { self.transport.page(a, s, n, e) } }
     fn released(&self, a: &WatchlistAuth) -> Result<Vec<WatchItem>, WatchlistError> { if (self.cancelled)() { Err(WatchlistError::Transport) } else { self.transport.released(a) } }
     fn write(&self, a: &WatchlistAuth, h: &str, i: Intent) -> Result<(), WatchlistError> { self.transport.write(a, h, i) }
-    fn find(&self, s: ServerId, k: GuidKind, g: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> { if (self.cancelled)() { Err(GuidLookupError::Unanswered) } else { self.transport.find(s, k, g) } }
     fn roster_gen(&self) -> u32 { self.input.roster_gen }
     fn facts_gen(&self) -> u32 { self.input.facts_gen }
     fn today(&self) -> Option<String> { self.input.today.clone() }
+}
+impl GuidLookup for CapturedIo<'_> {
+    fn find(&self, s: ServerId, k: GuidKind, g: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> { if (self.cancelled)() { Err(GuidLookupError::Unanswered) } else { self.transport.find(s, k, g) } }
 }
 
 #[cfg(test)]

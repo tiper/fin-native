@@ -623,6 +623,12 @@ struct StoreSessionCapture {
     household: Vec<i64>,
     controlled: bool,
     tape_active: bool,
+    /// The plex.tv identity the Search catalog lane asks as (`SearchInput::account`): what
+    /// [`Bridge::watchlist_input`] would build, read in the same fenced capture as the profile it
+    /// belongs to and kept until the session or the profile publication moves, so a Search pump
+    /// running every frame reads no credential. `None` in a controlled run (a recording or a replay
+    /// asks plex.tv nothing) and with no plex.tv credential seated.
+    account: Option<plx_data::watchlist::WatchlistAuth>,
 }
 
 impl StoreSessionCapture {
@@ -637,6 +643,8 @@ impl StoreSessionCapture {
         let visible_generation = session::visible_generation();
         let tenure = session::tenure();
         let profile = session::current_snapshot();
+        let credential = profile.user.as_ref().and_then(session::plex_tv_credential);
+        let client_id = session::peek().client_id.clone();
         if revision() != before { return false; }
         if !std::sync::Arc::ptr_eq(&self.observed, &observed) {
             self.household = observed.household_ids();
@@ -648,14 +656,18 @@ impl StoreSessionCapture {
         self.visible_generation = visible_generation;
         self.tenure = tenure;
         self.profile_generation = profile.generation;
+        self.account = plx_data::watchlist::WatchlistInput::new(profile, credential, &client_id).auth().cloned();
         self.revision = Some(before);
         true
     }
+    /// The account rides only while it belongs to the profile this capture publishes: a Bridge whose
+    /// session publisher is scoped can seat another profile than the global one it was read from.
     fn search_input<'a>(&'a self, keys: &'a plx_plex::plex::ClientKeys) -> plx_data::search::SearchInput<'a> {
         plx_data::search::SearchInput { keys, recents: plx_data::search::recents::Input {
             session: &self.observed, settled: self.session.is_some(),
             profile_generation: self.profile_generation, session_generation: self.visible_generation, tenure: self.tenure,
-            profile_key: &self.profile_key } }
+            profile_key: &self.profile_key },
+            account: self.account.as_ref().filter(|auth| !self.controlled && auth.generation == self.profile_generation) }
     }
 }
 
@@ -2409,6 +2421,7 @@ impl Bridge<'_> {
             capture.profile_generation = profile.generation;
             if capture.profile_key != key { capture.profile_key.clear(); capture.profile_key.push_str(key); }
             capture.revision = None;
+            capture.account = None;
         } else {
             if !capture.refill_store_session(session::screen_input_revision) { return false; }
             if !self.session_adapter.publishes_globally() {
@@ -7194,6 +7207,10 @@ mod search_owned_tests;
 #[cfg(test)]
 #[path = "search_fetch_pin_tests.rs"]
 mod search_fetch_pin_tests;
+
+#[cfg(test)]
+#[path = "search_catalog_bridge_tests.rs"]
+mod search_catalog_bridge_tests;
 
 #[cfg(test)]
 #[path = "detail_panel_tests.rs"]

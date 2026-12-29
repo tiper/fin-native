@@ -2674,6 +2674,15 @@ class DiscoverFixture:
     Two catalog titles (15, 16) are NOT listed, so a bookmark press on a catalog page can add them.
     `POST /_mock/discover {"list": "empty"|"movies_only"|"default"}` resets the list (the Watchlist
     capture recipe, tests/scenarios/watchlist_captures.json): empty, the movies among the 14, or all 14.
+
+    It also answers Plex's catalog search, the Search screen's catalog lane (discussion #1659):
+    `GET /library/search?searchProviders=discover&query=...&searchTypes=movies,tv&limit=N`, ONLY when
+    `searchProviders=discover` is asked for (a PMS's own `/library/search`, the typed lanes' read,
+    falls through to the PMS route). It matches over the fixture catalog with `search_matcher`, so
+    the titles this mock PMS holds (1-7) come back too and the app must drop them by guid, in the
+    fixture's order, in the wire shape probed live on 2026-12-28 (one `SearchResults` group, its
+    `SearchResult[]` of `{score, Metadata}`, absolute `thumb` URLs, `limit` counted in total with a
+    floor of 10, no paging). `POST /_mock/discover {"search": "fail"}` makes it answer 503.
     """
 
     # (kind, title, year, date, released, held_by_pms). A future date is far enough out to stay
@@ -2719,6 +2728,7 @@ class DiscoverFixture:
         self.order = [(c["hex"], self.BASE_ADDED_AT - n * 86_400)
                       for n, c in enumerate(self.catalog[:self.LISTED])]
         self.guid_lookup_fails = False
+        self.search_fails = False  # `{"search": "fail"}`: the catalog search answers 503
         self.pms_fails = False  # `{"pms": "fail"}`: the PMS side answers 503 (the server-offline capture)
         # `--cw-art-fixture`: where the mock's own art is reachable from the app (`serve` sets it), the
         # host of the absolute `coverArt` URLs a title's `Image[]` carries.
@@ -2765,11 +2775,42 @@ class DiscoverFixture:
                                     librarySectionID="watchlist", librarySectionTitle="Watchlist",
                                     Metadata=page)
 
+    # What a `searchTypes` entry asks the catalog search for.
+    SEARCH_TYPES = {"movies": "movie", "tv": "show"}
+
+    def _catalog_search(self, q):
+        """The catalog search's answer for `q` (see the class doc): every fixture title of an asked
+        kind whose title `search_matcher` finds, in fixture order, cut at `limit` with the
+        service's floor of 10 (a missing or unreadable `limit` reads as that floor, an assumption:
+        the real default was not measured)."""
+        kinds = {self.SEARCH_TYPES[t] for t in q.get("searchTypes", "").split(",") if t in self.SEARCH_TYPES}
+        lim = q.get("limit", "")
+        limit = max(10, int(lim)) if lim.isdigit() else 10
+        hits = search_matcher(q.get("query", ""))
+        with self.lock:
+            found = [c for c in self.catalog if c["kind"] in kinds and hits(c["title"])][:limit]
+        rows = []
+        for n, c in enumerate(found):
+            e = self._entry(c)
+            e.update({"thumb": f"{self.art_base}/library/metadata/{c['hex']}/thumb/1",
+                      "slug": c["titleSort"].replace(" ", "-"), "source": "provider://tv.plex.provider.metadata"})
+            rows.append({"score": round(0.99 - n * 0.01, 2), "Metadata": e})
+        return self._container(size=len(rows), identifier="tv.plex.provider.discover", suggestedTerms=[],
+                               SearchResults=[{"id": "external", "title": "More Ways To Watch",
+                                               "size": len(rows), "SearchResult": rows}])
+
     def handle(self, method, p, q, headers, lib):
         """`(status, content_type, bytes)` for a Discover path, or None when `p` is not one."""
         segs = [s for s in p.split("/") if s]
         j = lambda obj, status=200: (status, "application/json", json.dumps(obj).encode())
         hexid = lambda s: len(s) == 24 and all(ch in "0123456789abcdef" for ch in s.lower())
+        if p == "/library/search" and q.get("searchProviders") == "discover":
+            # Plex's catalog search; without the provider this is the PMS's own route, below.
+            if method != "GET":
+                return j({"error": "method not allowed"}, 405)
+            if self.search_fails:
+                return j({"error": "unavailable"}, 503)
+            return j(self._catalog_search(q))
         if (len(segs) == 4 and segs[:3] == ["library", "sections", "watchlist"]
                 and segs[3] in ("all", "released")):
             if method != "GET":
@@ -2956,13 +2997,16 @@ class DiscoverFixture:
             self.order = [(c["hex"], self.BASE_ADDED_AT - n * 86_400) for n, c in enumerate(base)]
 
     def configure(self, patch, lib=None):
-        """`POST /_mock/discover`: `{"guid_lookup": "fail"|"ok"}` and/or
-        `{"list": "default"|"empty"|"movies_only"|"first_movie_off"}` (the list reset; the capture recipe)."""
-        keys = {"guid_lookup", "list", "guids", "pms", "episode_shows"}
+        """`POST /_mock/discover`: `{"guid_lookup": "fail"|"ok"}`, `{"search": "fail"|"ok"}` (the catalog
+        search) and/or `{"list": "default"|"empty"|"movies_only"|"first_movie_off"}` (the list reset; the
+        capture recipe)."""
+        keys = {"guid_lookup", "list", "guids", "pms", "episode_shows", "search"}
         if not isinstance(patch, dict) or not patch or set(patch) - keys:
-            return 400, {"error": "need {guid_lookup: fail|ok}, {list: default|empty|movies_only|first_movie_off} and/or {guids: all} and/or {episode_shows: catalog}"}
+            return 400, {"error": "need {guid_lookup: fail|ok}, {search: fail|ok}, {list: default|empty|movies_only|first_movie_off} and/or {guids: all} and/or {episode_shows: catalog}"}
         if "pms" in patch and patch["pms"] not in ("fail", "ok"):
             return 400, {"error": "pms is fail or ok"}
+        if "search" in patch and patch["search"] not in ("fail", "ok"):
+            return 400, {"error": "search is fail or ok"}
         if "guids" in patch and patch["guids"] != "all":
             return 400, {"error": "guids is all"}
         if "episode_shows" in patch and patch["episode_shows"] != "catalog":
@@ -2973,6 +3017,8 @@ class DiscoverFixture:
             return 400, {"error": "list is default, empty, movies_only or first_movie_off"}
         if "pms" in patch:
             self.pms_fails = patch["pms"] == "fail"
+        if "search" in patch:
+            self.search_fails = patch["search"] == "fail"
         if "guid_lookup" in patch:
             self.guid_lookup_fails = patch["guid_lookup"] == "fail"
         if "list" in patch:

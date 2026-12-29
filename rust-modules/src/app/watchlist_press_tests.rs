@@ -110,15 +110,6 @@ impl WatchlistIo for Script {
         self.writes.lock().unwrap().push((decode_hex(hex).expect("a decodable id"), intent));
         if self.fail_writes.load(Ordering::SeqCst) { Err(WatchlistError::Transport) } else { Ok(()) }
     }
-    fn find(&self, _: ServerId, _: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
-        if !self.holds.load(Ordering::SeqCst) {
-            return Ok(Vec::new());
-        }
-        Ok(guids
-            .iter()
-            .map(|g| GuidMatch { guid: g.clone(), rating_key: "42".into(), library_section_id: None, blur: None, facts: self.copy_facts.lock().unwrap().clone() })
-            .collect())
-    }
     fn roster_gen(&self) -> u32 {
         1
     }
@@ -128,6 +119,17 @@ impl WatchlistIo for Script {
 
     fn today(&self) -> Option<String> {
         Some("2026-10-15".into())
+    }
+}
+impl plx_data::watchlist::GuidLookup for Script {
+    fn find(&self, _: ServerId, _: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        if !self.holds.load(Ordering::SeqCst) {
+            return Ok(Vec::new());
+        }
+        Ok(guids
+            .iter()
+            .map(|g| GuidMatch { guid: g.clone(), rating_key: "42".into(), library_section_id: None, blur: None, facts: self.copy_facts.lock().unwrap().clone() })
+            .collect())
     }
 }
 

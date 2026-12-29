@@ -435,6 +435,7 @@ worker start and the `client_for` read inside that worker are gone too. The hous
   `plx_data::pms::{HubRequest, HubsPort}`,
   `plx_data::search::{SearchReq, SearchPort}`,
   `plx_data::search::recents::{SaveRecentsReq, SaveRecentsPort}`,
+  `plx_data::search::catalog::{SearchCatalogReq, SearchCatalogPort}`,
   `plx_data::browse::section_hubs::{BrowseHubsReq, BrowseHubsPort}`,
   `plx_data::browse::listing_jobs::{BrowseDirectoryReq, BrowseDirectoryPort}`,
   `plx_data::browse::listing_jobs::{BrowsePageReq, BrowsePagePort}`,
@@ -720,6 +721,18 @@ worker start and the `client_for` read inside that worker are gone too. The hous
     nothing, asks for a drain once more (as the queue-full retry that edit already had). The runner
     cannot be made to refuse a launch on a host (`spawn_small` has no failure knob), so its refused
     branch is pinned at the port (`a_refused_save_is_asked_again_at_the_next_edit_once`).
+  - **A third kind, the catalog read (discussion #1659).** At the settle the pump emits one
+    `StoreJob::SearchCatalog(Job<SearchCatalogReq>, SearchCatalogPort)` per query generation, when
+    `SearchInput::account` carries the plex.tv identity the Bridge captured with the session
+    (`StoreSessionCapture`, read again only when the session or the profile publication moves;
+    `None` in a controlled run). It names no client: `StoreRunner::start_search_catalog` injects
+    `client_for` (the guid match reaches a server only through `KeyedClients` over the captured keys)
+    and the Watchlist's lease check, and `finish_search_catalog_job` keeps the `catch_unwind` guard.
+    The answer lands through a monotone mailbox of its own on the adapter, ungated like the catalog
+    page's, and only for the current generation; a refusal is owed again after `RETRY_FRAMES`, a
+    failed read is the generation's answer. The lane itself is a registered machine
+    (`search/catalog.rs::CatalogLane`, `ci/machines.ini`) whose `Shown` state holds the shelf. The
+    kind is `Direct` and never taped.
   Search now receives `SearchInput` before commands, pumps and publications: the same complete
   `ClientKeys` as the other stores plus captured session/profile/tenure and recents facts. The
   scope compares borrowed exact facts on stable frames; recents keeps `STORE` and `PENDING`

@@ -1,10 +1,13 @@
 //! Retained Search publication. Capturing a frame clones handles, not queries or result items.
 use super::{Arc, Shelf, State};
+use super::catalog::CatalogShelf;
 
 #[derive(Clone)]
 pub struct SearchSnapshot {
     query: Option<Arc<str>>,
     shelves: Option<Arc<Vec<Shelf>>>,
+    /// The catalog lane's shelf (`search/catalog.rs`), shared with the store like `shelves`.
+    catalog: Option<Arc<CatalogShelf>>,
     state: State,
     query_gen: u32,
     recents: super::recents::RecentsSnapshot,
@@ -16,6 +19,7 @@ impl Default for SearchSnapshot {
         Self {
             query: None,
             shelves: None,
+            catalog: None,
             state: State::Idle,
             query_gen: 0,
             recents: Default::default(),
@@ -30,12 +34,13 @@ impl SearchSnapshot {
     pub fn from_parts(
         query: Option<Arc<str>>,
         shelves: Option<Arc<Vec<Shelf>>>,
+        catalog: Option<Arc<CatalogShelf>>,
         state: State,
         query_gen: u32,
         recents: super::recents::RecentsSnapshot,
         scope: super::scope::SourceScopeSnapshot,
     ) -> Self {
-        Self { query, shelves, state, query_gen, recents, scope }
+        Self { query, shelves, catalog, state, query_gen, recents, scope }
     }
 
     pub fn view(&self) -> SearchView<'_> { SearchView(self) }
@@ -53,6 +58,7 @@ impl SearchSnapshot {
         }
         self.state == other.state && self.query_gen == other.query_gen
             && same(&self.query, &other.query) && same(&self.shelves, &other.shelves)
+            && same(&self.catalog, &other.catalog)
             && self.recents.same_publication(&other.recents)
             && self.scope.same_publication(&other.scope)
     }
@@ -69,6 +75,9 @@ impl<'a> SearchView<'a> {
         self.0.shelves.as_deref().map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn state(self) -> State { self.0.state }
+    /// The catalog lane's shelf for this publication's query, once it landed. No screen draws it
+    /// yet (discussion #1659).
+    pub fn catalog(self) -> Option<&'a CatalogShelf> { self.0.catalog.as_deref() }
     pub fn query_gen(self) -> u32 { self.0.query_gen }
     pub fn recents(self) -> &'a super::recents::RecentsSnapshot { &self.0.recents }
     pub fn scope(self) -> &'a super::scope::SourceScopeSnapshot { &self.0.scope }
