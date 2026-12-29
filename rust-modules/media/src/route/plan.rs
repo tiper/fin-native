@@ -467,6 +467,12 @@ pub(super) fn transcode_spec<'a>(
     }
 }
 
+/// The quality a play and its preview start from: a saved rung means nothing where the server only
+/// copies the video, so the film plays as Original instead of being sent as a "transcode" that copies.
+pub(super) fn starting_quality(quality: Quality) -> Quality {
+    if quality.ceiling().is_some() && plx_plex::plex::video_only_copied() { Quality::Original } else { quality }
+}
+
 /// [`transcode_spec`] without the remux rule: the subtitle id is sent as given. The cold start's
 /// `ResolveEnv::sub_sid` is a burn the session was already carrying (`build_stream` keeps its
 /// remux-shaped contract and the server re-encodes for the burn), which the rule must not erase.
@@ -2140,7 +2146,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         }
         let Some(client) = client else { return base_plan() };
         let forced = env.direct_play_mode == DirectPlayMode::Forced;
-        let playback_quality = if forced { Quality::Original } else { env.quality };
+        let playback_quality = if forced { Quality::Original } else { starting_quality(env.quality) };
         let session = new_sess(rk);
         let new_plan = || Plan { sess: session.clone(), ..base_plan() };
         let queue = if !rk.is_empty() && !env.preview {
@@ -3320,7 +3326,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // Rule 3's burn, decided where the route is known: only a route that would otherwise have been
             // the remux becomes the burning re-encode. A fixed rung, a relay, HLS or any other re-encode
             // already was one and keeps what it always sent; so does a file with nothing to stand in.
-            let burn_for_audio = commentary_only_stand_in && remux;
+            let burn_for_audio = commentary_only_stand_in && remux && !plx_plex::plex::video_only_copied();
             // Issue #266, decided HERE — after the adaptive override has had its say (HLS is `Other`) and
             // before either branch is taken. The enhancement turns the Original route it decorates into
             // a remux (M1: PMS answers either param with a Part transcode, video copy, audio re-encoded
@@ -3361,7 +3367,11 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // gate rejects (`!carried_draw`) forces the same re-encode even when audio enhancement is
             // off, unsubscribed, or unanalyzed: keeping `remux = true` would drop `plan.sub_sid` to 0
             // while `transcode_spec_carrying_burn` still puts `subtitles=burn` on a remux wire.
-            let carried_burn = env.sub_sid > 0 && env.sub_drawn.is_some() && !carried_draw;
+            // Where the server may not convert video there is no re-encode to carry it, so the subtitle is
+            // dropped (`carried_dropped`) and the viewer told, instead of a burn riding a copy.
+            let carried_undrawn = env.sub_sid > 0 && env.sub_drawn.is_some() && !carried_draw;
+            let carried_dropped = carried_undrawn && plx_plex::plex::video_only_copied();
+            let carried_burn = carried_undrawn && !carried_dropped;
             let remux = remux && !force_burn && !burn_for_audio && !carried_burn;
             // The subtitle the app draws over the remux: no burn rides the wire (`client_draws`), but the
             // selection is still the real id (persisted, reported, kept by every rebuild). `carried_draw`
@@ -3401,6 +3411,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // The pick itself, not `subtitle_id`: that is the profile-advertised id the MDE handshake
                 // names, 0 for a codec the app draws but PMS is not told about (MicroDVD, SAMI, …).
                 sub_pick.map_or(0, |(id, _)| id)
+            } else if carried_dropped {
+                0
             } else {
                 env.sub_sid
             };
@@ -3466,7 +3478,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     _ => None,
                 })
                 .filter(|id| env.sub_sid == 0 && !directplay && remux && !rk.is_empty() && plan.sub_sid != *id);
-            if preselected_unshown.is_some() {
+            if preselected_unshown.is_some() || carried_dropped {
                 plan.preselected_sub_note = true;
             }
             log_memory(memory_unshown.is_some());
@@ -3603,7 +3615,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 put_selection(off, env.sid, plan.part_id, encode_audio, burn_sub_sid)
             });
             plan.selection_sent = sent.sent();
-            let suppress_server_subtitles = client_draws || (hides_selection && burn_sub_sid == 0);
+            let suppress_server_subtitles = client_draws || carried_dropped || (hides_selection && burn_sub_sid == 0);
             if remux_probed && adaptive {
                 // Probe registered start.mkv on this playback identity. HLS `/decision` reuses it;
                 // closeResourceSession=1 would 503 the next start. A failed sample already stopped

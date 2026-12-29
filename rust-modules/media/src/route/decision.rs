@@ -12683,7 +12683,7 @@ fn playback_preview_with_capability<'d>(
         AudioPreviewInputs {
             default_acodec: file.acodec,
             sub_selected: pick_dp_subtitle(subs).is_some(),
-            quality: quality(),
+            quality: starting_quality(quality()),
             dv_declared: false, // filled from `presentation` by the preview itself
             local_link: plx_plex::plex::client_for(d.sid)
                 .is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
@@ -12702,7 +12702,7 @@ fn playback_preview_with_capability<'d>(
     // conversion because its independent link policy refuses both original-rate flavors.
     let policy = direct_play_policy(mode, flavors_allowed(
         plx_plex::plex::link_policy(location),
-        quality_policy(quality(), true, file.ceiling_kbps, file.width, file.height),
+        quality_policy(starting_quality(quality()), true, file.ceiling_kbps, file.width, file.height),
     ));
     let preview = match p {
         Preview::DirectPlay if !policy.direct_play && policy.remux && mode == DirectPlayMode::Disabled => Preview::Remux,

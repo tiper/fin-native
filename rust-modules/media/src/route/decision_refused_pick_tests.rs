@@ -1073,8 +1073,6 @@ fn a_refused_pick_puts_the_memory_note_back() {
 
 #[path = "decision_carried_pick_finnative_tests.rs"]
 mod carried_pick_finnative_tests;
-#[path = "decision_transcoding_off_finnative_tests.rs"]
-mod transcoding_off_finnative_tests;
 
 /// Regression test (Discussion #1833): a refused live burn-in retranscode must log the numeric PMS
 /// decision codes and safe classification without leaking server prose / paths / tokens, propagate

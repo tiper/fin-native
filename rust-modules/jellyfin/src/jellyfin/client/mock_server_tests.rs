@@ -286,7 +286,7 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
     assert!(verdict.url.as_deref().is_some_and(|u| u.contains("AudioStreamIndex=1")), "{verdict:?}");
     let caps = plx_os::devcaps::Caps::assumed();
     let no_audio = |_: &str, _: i64, _: i64| false;
-    let dev = transcode::Device { video_copy: &["h264"], audio_target: "ac3", audio_ok: &no_audio, force_video_encode: false, force_audio_encode: true, encoders: Encoders::ALL };
+    let dev = transcode::Device { video_copy: &["h264"], raster_bound: &|c| caps.raster_bound(c), audio_target: "ac3", audio_ok: &no_audio, force_video_encode: false, force_audio_encode: true, encoders: Encoders::ALL };
     let planned = |audio: i64| {
         let spec = TranscodeSpec {
             caps: &caps,

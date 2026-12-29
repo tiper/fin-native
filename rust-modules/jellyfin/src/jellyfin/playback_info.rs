@@ -237,10 +237,10 @@ pub struct Verdict {
     pub direct_play: bool,
     /// The server's progressive stream, relative to its base (`/videos/{id}/stream.mkv?...`).
     pub url: Option<String>,
-    /// The server will re-encode the picture: a codec, size or bitrate it will not send as it is,
-    /// or a subtitle it has to burn in.
+    /// The server would re-encode the picture: a codec, size or bitrate it will not send as it is,
+    /// or a subtitle it has to burn in. Whether it may is the user's policy ([`Self::under`]).
     pub video_encode: bool,
-    /// The server will re-encode the sound.
+    /// The server would re-encode the sound, where the user's policy lets it.
     pub audio_encode: bool,
     /// The server's `TranscodeReasons`, as it named them: why it would not direct play.
     pub reasons: Vec<String>,
@@ -296,6 +296,15 @@ impl Encoders {
 }
 
 impl Verdict {
+    /// What comes of this verdict where the server may encode only `may`: a copy in place of each
+    /// encode it may not make. A picture too deep for this device keeps its need of one, since the
+    /// player checks a file's codec and size itself but leaves its bit depth to the server.
+    pub fn under(mut self, may: Encoders) -> Self {
+        self.video_encode &= may.video || self.reasons.iter().any(|r| r == "VideoBitDepthNotSupported");
+        self.audio_encode &= may.audio;
+        self
+    }
+
     /// Was this verdict read for the audio track `audio_index`? Its stream names the track the server
     /// negotiated it for (the one chosen when playback began), so after an audio switch it says
     /// nothing about the new one.
@@ -312,7 +321,7 @@ impl Verdict {
 }
 
 /// The verdict for the source `media_source_id`, else the first one.
-pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) -> Option<Verdict> {
+pub fn verdict(r: &Response, media_source_id: Option<&str>) -> Option<Verdict> {
     let s = media_source_id
         .and_then(|id| r.media_sources.iter().find(|s| s.id.eq_ignore_ascii_case(id)))
         .or_else(|| r.media_sources.first())?;
@@ -321,8 +330,8 @@ pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) 
     let has = |set: &[&str]| reasons.iter().any(|r| set.contains(&r.as_str()));
     Some(Verdict {
         direct_play: s.supports_direct_play,
-        video_encode: !s.supports_direct_play && encoders.video && has(&VIDEO_REASONS),
-        audio_encode: !s.supports_direct_play && encoders.audio && has(&AUDIO_REASONS),
+        video_encode: !s.supports_direct_play && has(&VIDEO_REASONS),
+        audio_encode: !s.supports_direct_play && has(&AUDIO_REASONS),
         url,
         reasons,
     })
@@ -590,13 +599,13 @@ mod tests {
             {"Id":"a","SupportsDirectPlay":true},
             {"Id":"b","SupportsDirectPlay":false,"TranscodingUrl":"/videos/x/stream.mkv?DeviceId=d&PlaySessionId=s1&TranscodeReasons=SubtitleCodecNotSupported,AudioCodecNotSupported"}],
             "PlaySessionId":"s1"}"#).unwrap();
-        let a = verdict(&r, None, Encoders::ALL).unwrap();
+        let a = verdict(&r, None).unwrap();
         assert!(a.direct_play && a.url.is_none() && !a.video_encode);
-        let b = verdict(&r, Some("B"), Encoders::ALL).unwrap();
+        let b = verdict(&r, Some("B")).unwrap();
         assert!(!b.direct_play && b.video_encode && b.audio_encode);
         let r: Response = serde_json::from_str(r#"{"MediaSources":[{"Id":"c","SupportsDirectPlay":false,
             "TranscodingUrl":"/videos/x/stream.mkv?TranscodeReasons=ContainerNotSupported"}]}"#).unwrap();
-        let c = verdict(&r, None, Encoders::ALL).unwrap();
+        let c = verdict(&r, None).unwrap();
         assert!(!c.direct_play && !c.video_encode && !c.audio_encode, "a remux copies both");
         assert_eq!(c.reasons, ["ContainerNotSupported"], "the server's reasons are kept for the log");
     }
@@ -607,7 +616,7 @@ mod tests {
     fn reasons_the_server_escaped_are_still_read() {
         let r: Response = serde_json::from_str(r#"{"MediaSources":[{"Id":"e","SupportsDirectPlay":false,
             "TranscodingUrl":"/videos/x/stream.mkv?TranscodeReasons=VideoCodecNotSupported%2CAudioCodecNotSupported"}]}"#).unwrap();
-        let v = verdict(&r, None, Encoders::ALL).unwrap();
+        let v = verdict(&r, None).unwrap();
         assert_eq!(v.reasons, ["VideoCodecNotSupported", "AudioCodecNotSupported"]);
         assert!(v.video_encode && v.audio_encode);
     }
@@ -619,10 +628,18 @@ mod tests {
     fn a_stream_the_user_may_not_encode_is_copied_whatever_the_reasons() {
         let r: Response = serde_json::from_str(r#"{"MediaSources":[{"Id":"m","SupportsDirectPlay":false,
             "TranscodingUrl":"/videos/x/stream.mkv?VideoCodec=h264,hevc&TranscodeReasons=VideoCodecNotSupported,AudioCodecNotSupported"}]}"#).unwrap();
-        let v = verdict(&r, None, Encoders { video: false, audio: true }).unwrap();
+        let v = verdict(&r, None).unwrap().under(Encoders { video: false, audio: true });
         assert!(!v.direct_play && !v.video_encode && v.audio_encode);
-        let a = verdict(&r, None, Encoders { video: true, audio: false }).unwrap();
+        let a = verdict(&r, None).unwrap().under(Encoders { video: true, audio: false });
         assert!(a.video_encode && !a.audio_encode);
+    }
+
+    /// Depth is the one thing the player leaves to the server, so a picture too deep is no copy.
+    #[test]
+    fn a_picture_too_deep_still_needs_its_encode() {
+        let r: Response = serde_json::from_str(r#"{"MediaSources":[{"Id":"m","SupportsDirectPlay":false,
+            "TranscodingUrl":"/videos/x/stream.mkv?TranscodeReasons=VideoBitDepthNotSupported"}]}"#).unwrap();
+        assert!(verdict(&r, None).unwrap().under(Encoders { video: false, audio: true }).video_encode);
     }
 
     #[test]
