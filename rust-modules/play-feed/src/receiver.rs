@@ -253,6 +253,11 @@ impl DtsHd {
 
 const MAT_FRAME: usize = 61_424;
 const MAT_PKT: usize = 61_440;
+/// Maximum consecutive TrueHD access units skipped while waiting for the first major sync frame
+/// (`0xf8 0x72 0x6f 0xba|0xbb`) after open or seek (~1.25 s at 1200 AUs/s, >11x BD-ROM's 128-AU
+/// major sync interval). Beyond this, the track is treated as corrupt so the demuxer fails with
+/// `ReceiverPackRefused` instead of staying silent indefinitely.
+pub(crate) const MAT_MAX_PRE_SYNC_AUS: usize = 1500;
 const MAT_START: [u8; 20] = [
     0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5, 0x3B, 0xF4, 0x81, 0x83,
     0x49, 0x80, 0x77, 0xE0,
@@ -280,6 +285,7 @@ pub(crate) struct Mat {
     prev_time: u16,
     prev_size: usize,
     spf: usize,
+    skipped_pre_sync: usize,
     stream: CarrierChunks,
     anchor: Option<i64>,
 }
@@ -288,9 +294,6 @@ impl Mat {
     pub(crate) fn au(&mut self, pkt: &[u8], pts: i64) -> Result<Vec<(i64, Vec<u8>)>, &'static str> {
         if pkt.len() < 10 {
             return Err("TrueHD access unit shorter than 10 bytes");
-        }
-        if self.buf.is_empty() {
-            self.buf = vec![0; MAT_FRAME];
         }
         if pkt[4..7] == [0xf8, 0x72, 0x6f] {
             let ratebits = match pkt[7] {
@@ -301,7 +304,14 @@ impl Mat {
             self.spf = 40 << (ratebits & 3);
         }
         if self.spf == 0 {
+            self.skipped_pre_sync = self.skipped_pre_sync.saturating_add(1);
+            if self.skipped_pre_sync > MAT_MAX_PRE_SYNC_AUS {
+                return Err("TrueHD stream has no major sync frame");
+            }
             return Ok(Vec::new());
+        }
+        if self.buf.is_empty() {
+            self.buf = vec![0; MAT_FRAME];
         }
         let anchor = *self.anchor.get_or_insert(pts);
         let input_timing = u16::from_be_bytes([pkt[2], pkt[3]]);
@@ -638,5 +648,96 @@ mod tests {
         );
         assert!(mat_tail[0].1[MAT_PKT..].iter().all(|&b| b == 0));
         assert!(mat.finish().is_empty(), "second MAT finish() is idempotent");
+    }
+
+    #[test]
+    fn mat_skips_pre_major_sync_aus_and_anchors_on_first_major_sync() {
+        let non_sync = [0x00, 0x05, 0x00, 0x28, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let mut only_pre_sync = Mat::default();
+        for i in 0..8_i64 {
+            assert!(only_pre_sync.au(&non_sync, 10_000_000_000 + i * 833_333).unwrap().is_empty());
+        }
+        assert!(
+            only_pre_sync.finish().is_empty(),
+            "finish() must emit nothing when no major sync was ever seen"
+        );
+
+        // Pre-major-sync AUs at T_0 must be skipped without anchoring; the first major sync at T_1
+        // anchors all emitted chunks and produces byte-identical FFmpeg output.
+        let mut packer = Mat::default();
+        let t0 = 30_000_000_000_i64;
+        for i in 0..12_i64 {
+            assert!(packer.au(&non_sync, t0 + i * 833_333).unwrap().is_empty());
+        }
+        let t1 = 30_050_000_000_i64;
+        let mut input =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts = t1;
+        let mut times = Vec::new();
+        let mut hash = 0xcbf29ce484222325_u64;
+        while !input.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input[0], input[1]]) & 0xfff) * 2;
+            let (packet, rest) = input.split_at(size);
+            input = rest;
+            for (timestamp, chunk) in packer.au(packet, pts).unwrap() {
+                times.push(timestamp);
+                assert_eq!(chunk.len(), CARRIER_BYTES);
+                for byte in chunk {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                }
+            }
+            pts += 833_333;
+        }
+        assert_eq!(times, [t1, t1 + FRAME_NS, t1 + 2 * FRAME_NS]);
+        assert_eq!(hash, 0x1504f63f52c61c3e);
+
+        // MLP major sync (0xbb) reads ratebits from byte 9.
+        let mlp_sync = [0x00, 0x05, 0x00, 0x00, 0xf8, 0x72, 0x6f, 0xbb, 0x00, 0x10];
+        let mut mlp = Mat::default();
+        assert!(mlp.au(&mlp_sync, 500_000_000).unwrap().is_empty());
+        let mlp_tail = mlp.finish();
+        assert_eq!(mlp_tail.len(), 1);
+        assert_eq!(mlp_tail[0].0, 500_000_000);
+    }
+
+    #[test]
+    fn mat_rejects_short_packets_bad_major_sync_and_unbounded_pre_sync() {
+        let mut packer = Mat::default();
+        for len in 0..10 {
+            let short = vec![0u8; len];
+            assert!(
+                packer.au(&short, 0).is_err(),
+                "packet of length {len} (< 10) must be rejected"
+            );
+        }
+
+        let bad_sync = [0x00, 0x05, 0x00, 0x00, 0xf8, 0x72, 0x6f, 0xbc, 0x00, 0x00];
+        assert!(packer.au(&bad_sync, 0).is_err(), "unsupported major sync byte must fail");
+
+        let non_sync = [0x00, 0x05, 0x00, 0x28, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let mut corrupt = Mat::default();
+        for i in 0..MAT_MAX_PRE_SYNC_AUS {
+            assert!(
+                corrupt.au(&non_sync, i as i64 * 833_333).unwrap().is_empty(),
+                "pre-sync AU #{i} within budget must be skipped cleanly"
+            );
+        }
+        assert!(
+            corrupt.au(&non_sync, MAT_MAX_PRE_SYNC_AUS as i64 * 833_333).is_err(),
+            "exceeding MAT_MAX_PRE_SYNC_AUS without a major sync must fail"
+        );
+        assert!(corrupt.finish().is_empty());
+
+        // A major sync arriving right after MAT_MAX_PRE_SYNC_AUS skipped AUs still succeeds.
+        let raw = include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd");
+        let au_len = (usize::from(u16::from_be_bytes([raw[0], raw[1]]) & 0x0fff)) * 2;
+        let mut at_limit = Mat::default();
+        for i in 0..MAT_MAX_PRE_SYNC_AUS {
+            assert!(at_limit.au(&non_sync, i as i64 * 833_333).unwrap().is_empty());
+        }
+        assert!(at_limit.au(&raw[..au_len], 9_000_000_000).unwrap().is_empty());
+        let tail = at_limit.finish();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].0, 9_000_000_000);
     }
 }

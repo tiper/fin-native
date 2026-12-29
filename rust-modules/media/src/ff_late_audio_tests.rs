@@ -1477,3 +1477,105 @@ fn a_transport_streams_aac_gets_one_adts_header_not_two() {
     );
 }
 
+/// Mux the real TrueHD silence fixture (trimmed to 128 AUs = 8 exact 16-AU major-sync intervals)
+/// alongside 24 fps H.264 with no B-frames and keyframes every 12 frames (0.5 s) into an MP4 whose
+/// audio track omits `stss` (standard ISO BMFF audio): `mov` hands raw TrueHD AUs directly to
+/// `Mat::au` without `mlp_parser`, so seeking to 0.500 s delivers 8 pre-major-sync AUs
+/// (500.000..505.833 ms) before the first major sync at 506.667 ms.
+fn generate_truehd_mp4(dir: &Path) -> PathBuf {
+    let raw = include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd");
+    let mut off = 0usize;
+    for _ in 0..128 {
+        let sz = usize::from(u16::from_be_bytes([raw[off], raw[off + 1]]) & 0x0fff) * 2;
+        off += sz;
+    }
+    let clean = &raw[..off];
+    let thd = dir.join("in.thd");
+    let mut repeated = Vec::with_capacity(clean.len() * 12);
+    for _ in 0..12 {
+        repeated.extend_from_slice(clean);
+    }
+    std::fs::write(&thd, &repeated).expect("write repeated TrueHD fixture");
+    let out = dir.join("truehd-seek.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error"])
+        .args(["-f", "lavfi", "-i", "color=c=black:s=320x240:r=24:d=1.2"])
+        .args(["-f", "truehd", "-i"])
+        .arg(&thd)
+        .args([
+            "-c:v", "libx264", "-bf", "0", "-g", "12", "-keyint_min", "12", "-sc_threshold", "0",
+            "-c:a", "copy", "-strict", "-2",
+        ])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg to mux TrueHD MP4");
+    assert!(status.success(), "ffmpeg failed to mux TrueHD MP4");
+    let mut mp4 = std::fs::read(&out).expect("read muxed TrueHD MP4");
+    let first = mp4
+        .windows(4)
+        .position(|w| w == b"stss")
+        .expect("video track stss box");
+    let second = mp4[first + 4..]
+        .windows(4)
+        .position(|w| w == b"stss")
+        .map(|rel| first + 4 + rel)
+        .expect("audio track stss box");
+    mp4[second..second + 4].copy_from_slice(b"free");
+    std::fs::write(&out, &mp4).expect("rewrite TrueHD MP4 without audio stss");
+    out
+}
+
+/// **Real FFmpeg `ff::demux` HBR TrueHD seek across pre-major-sync AUs.**
+/// Seeking to 0.500 s lands on 8 non-major-sync TrueHD AUs (500.000..505.833 ms) before the next
+/// major sync (506.667 ms): `FEED_SHARED.first_audio_pts` must match the first emitted MAT carrier
+/// chunk PTS (`506_666_667 ns`), never the skipped pre-major-sync packet's PTS (`500_000_000 ns`).
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
+fn hbr_truehd_seek_publishes_first_audio_pts_at_major_sync_chunk() {
+    let _g = plx_base::testlock::serial();
+    struct ResetReceiverMode;
+    impl Drop for ResetReceiverMode {
+        fn drop(&mut self) {
+            plx_play_feed::native_executor::set_receiver_plan_for_test(
+                &plx_playback_contract::feed::ReceiverAudioPlan::Standard,
+            );
+        }
+    }
+    let _reset_receiver = ResetReceiverMode;
+    plx_play_feed::native_executor::set_receiver_plan_for_test(
+        &plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
+            output: "external_arc".into(),
+        },
+    );
+    let seek_ns = 500_000_000_i64;
+    let Some(mut p) = prepare_at("truehd-hbr-seek", "truehd", seek_ns, generate_truehd_mp4) else {
+        return;
+    };
+    let (video_pts, video_key, _vau) = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE)
+        .expect("no video AU reached the video lane after seek");
+    assert_eq!(video_key, 1, "seek must land on a video keyframe");
+    assert_eq!(video_pts, seek_ns, "seek must land on the 500 ms keyframe");
+    let (first_au_pts, au) = first_audio_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE)
+        .expect("no HBR TrueHD carrier chunk reached the audio lane after seek");
+    assert_eq!(
+        au.len(),
+        plx_play_feed::native_executor::hbr_carrier_bytes_for_test(),
+        "HBR TrueHD must emit 98 304-byte MAT carrier chunks"
+    );
+    assert_eq!(
+        first_au_pts, 506_666_667,
+        "first carrier chunk ({first_au_pts} ns) must anchor on the major sync at 506.667 ms past the 500 ms pre-sync AUs"
+    );
+    let published_first = FEED_SHARED.first_audio_pts.load(Ordering::Acquire);
+    assert_eq!(
+        published_first, first_au_pts,
+        "FEED_SHARED.first_audio_pts ({published_first}) must match the first emitted TrueHD carrier chunk ({first_au_pts})"
+    );
+    let published_tail = FEED_SHARED.hls_audio_tail_ns.load(Ordering::Acquire);
+    assert!(
+        published_tail >= first_au_pts,
+        "AudioTailNs ({published_tail}) must advance at least to the first emitted carrier chunk ({first_au_pts})"
+    );
+}
+
+

@@ -7158,7 +7158,7 @@ const LEAD_IN_MARGIN_NS: i64 = 500_000_000;
 /// first audio AU pushed since the open or seek. `released` latches once the grant has been given
 /// back, whichever way. Every field restarts on a seek ([`restart`](Self::restart)).
 #[derive(Default, Debug)]
-struct PreAudioHeadroom {
+pub(crate) struct PreAudioHeadroom {
     granted: bool,
     released: bool,
     first_audio_ns: Option<i64>,
@@ -7171,7 +7171,7 @@ struct PreAudioHeadroom {
 
 /// The admission rule for an audio push past the audio lane's soft cap: see
 /// [`AUDIO_AHEAD_HEADROOM`]. `video_reach_ns` is [`PreAudioHeadroom::video_reach_ns`].
-fn audio_push_gate(video_lane: *mut AuQueue, video_reach_ns: i64) -> crate::aq::PushGate {
+pub(crate) fn audio_push_gate(video_lane: *mut AuQueue, video_reach_ns: i64) -> crate::aq::PushGate {
     crate::aq::PushGate {
         other: video_lane,
         starved_below_ns: crate::feed_state::MAX_FEED_AHEAD_NS,
@@ -7269,6 +7269,169 @@ struct AudioStep {
     first: bool,
     /// The audio lead-in is in: release the headroom now.
     release: bool,
+}
+
+/// Borrow `pkt`'s payload bytes safely (`&[]` when `data` is null or `size <= 0`).
+unsafe fn packet_bytes<'a>(pkt: *const AVPacket) -> &'a [u8] {
+    if (*pkt).data.is_null() || (*pkt).size <= 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts((*pkt).data, (*pkt).size as usize)
+    }
+}
+
+/// Push one emitted progressive audio AU to `aqa_p` and keep `FirstAudioPts`, `PreAudioHeadroom`,
+/// and `AudioTailNs` bound strictly to what actually reaches the queue.
+///
+/// - `FirstAudioPts(au_pts)` is published BEFORE the queue push (only while
+///   `headroom.first_audio_ns` is still `None`), so the consumer popping this AU already sees the
+///   exact timestamp it carries (`native_executor::feed_audio_lane` matches `pts == first_pts` to
+///   set `audio_start_fp` and admit `lead_in`).
+/// - `headroom.after_audio(au_pts)` and `AudioTailNs(au_pts)` run ONLY after the push succeeds,
+///   so suppressed or buffered packets (pre-major-sync TrueHD AUs, partial HBR carrier chunks,
+///   partial PCM batches, skipped/empty decodes) never poison `first_audio_pts`,
+///   `PreAudioHeadroom`, or `AudioTailNs`.
+pub(crate) fn push_progressive_audio_au(
+    aq_p: *mut AuQueue,
+    aqa_p: *mut AuQueue,
+    data: &[u8],
+    au_pts: i64,
+    gate: crate::aq::PushGate,
+    headroom: &mut PreAudioHeadroom,
+    media: &mut dyn plx_playback_contract::demux::DemuxMedia,
+    drain: impl FnMut() -> bool,
+) -> c_int {
+    let first = headroom.first_audio_ns.is_none();
+    if first {
+        // Before the push, so the feed thread that pops this AU sees it: the
+        // audio lane feeds a late-starting track's first AU on this mark.
+        media.publish(DemuxEffect::FirstAudioPts(au_pts));
+    }
+    let rv = crate::aq::aq_push_gated(
+        aqa_p,
+        data.as_ptr(),
+        data.len() as c_int,
+        au_pts,
+        1,
+        2,
+        gate,
+        drain,
+    );
+    if rv != 0 {
+        if first {
+            // The AU never entered `aqa_p`, so roll back the unpublished mark.
+            media.publish(DemuxEffect::FirstAudioPts(i64::MIN));
+        }
+        return rv;
+    }
+    let step = headroom.after_audio(au_pts);
+    if step.first && headroom.granted {
+        // The late audio arrived: say how far ahead video had to run.
+        media.record(&format!(
+            "ff: first audio at {}ms after {} bytes of video queued ahead of it",
+            au_pts / 1_000_000,
+            crate::aq::aq_bytes(aq_p)
+        ));
+    }
+    if step.release {
+        // The engine's lead-in is on the audio lane: from here the video lane
+        // falls back to its base cap as the consumer drains it, never under what
+        // it holds (see `PRE_AUDIO_VIDEO_HEADROOM`).
+        crate::aq::aq_release_headroom(aq_p);
+        media.record(&format!(
+            "ff: audio lead-in pushed ({}ms past the first); video headroom released with {} bytes queued",
+            (au_pts - headroom.first_audio_ns.unwrap_or(au_pts)) / 1_000_000,
+            crate::aq::aq_bytes(aq_p)
+        ));
+    }
+    media.publish(DemuxEffect::AudioTailNs(au_pts));
+    0
+}
+
+/// Push zero or more emitted `(au_pts, bytes)` progressive audio chunks through
+/// [`push_progressive_audio_au`], stopping on the first non-zero push return code.
+pub(crate) fn push_progressive_audio_chunks(
+    aq_p: *mut AuQueue,
+    aqa_p: *mut AuQueue,
+    chunks: impl IntoIterator<Item = (i64, Vec<u8>)>,
+    gate: crate::aq::PushGate,
+    headroom: &mut PreAudioHeadroom,
+    media: &mut dyn plx_playback_contract::demux::DemuxMedia,
+    mut drain: impl FnMut() -> bool,
+) -> c_int {
+    for (chunk_pts, chunk) in chunks {
+        let rv = push_progressive_audio_au(
+            aq_p,
+            aqa_p,
+            &chunk,
+            chunk_pts,
+            gate,
+            headroom,
+            media,
+            &mut drain,
+        );
+        if rv != 0 {
+            return rv;
+        }
+    }
+    0
+}
+
+/// Flush any trailing buffered PCM batch or HBR carrier chunks at clean EOF. Returns `true` if
+/// every trailing AU was accepted (clean EOF preserved) or `false` if a push was aborted or failed
+/// (publishing the matching failure effects when neither queue was aborted).
+fn flush_progressive_audio_eof(
+    aq_p: *mut AuQueue,
+    aqa_p: *mut AuQueue,
+    pcm_batch: Option<&mut crate::ff_pcm::AuBatcher>,
+    hbr_dts_packer: Option<&mut receiver::DtsHd>,
+    hbr_truehd_packer: Option<&mut receiver::Mat>,
+    headroom: &mut PreAudioHeadroom,
+    media: &mut dyn plx_playback_contract::demux::DemuxMedia,
+    mut drain: impl FnMut() -> bool,
+) -> bool {
+    let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
+    let mut rv = 0;
+    if let Some((au_pts, au)) = pcm_batch.and_then(|b| b.take()) {
+        rv = push_progressive_audio_au(
+            aq_p,
+            aqa_p,
+            au,
+            au_pts,
+            gate,
+            headroom,
+            media,
+            &mut drain,
+        );
+    }
+    if rv == 0 {
+        let tail_chunks = if let Some(packer) = hbr_dts_packer {
+            packer.finish()
+        } else if let Some(packer) = hbr_truehd_packer {
+            packer.finish()
+        } else {
+            Vec::new()
+        };
+        rv = push_progressive_audio_chunks(
+            aq_p,
+            aqa_p,
+            tail_chunks,
+            gate,
+            headroom,
+            media,
+            &mut drain,
+        );
+    }
+    if rv == 0 {
+        return true;
+    }
+    if rv == crate::aq::PUSH_CEILING {
+        media.publish(DemuxEffect::FailFault(DemuxFault::NoUsableVideo));
+        media.publish(DemuxEffect::IoFailed);
+    } else if unsafe { !crate::aq::aq_is_aborted(aq_p) && !crate::aq::aq_is_aborted(aqa_p) } {
+        media.publish(DemuxEffect::IoFailed);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -8436,37 +8599,17 @@ pub fn demux(
                         // `frame_read_failed`. NOT an app seek — that is serviced at the top of this
                         // loop and never surfaces as a read error.
                         reached_eof = !state.io_failed && !crate::aq::aq_is_aborted(aq_p);
-                        if let Some((au_pts, au)) = pcm_batch.as_mut().and_then(|b| b.take()) {
-                            crate::aq::aq_push_gated(
-                                aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, audio_push_gate(aq_p, headroom.video_reach_ns()),
+                        if reached_eof {
+                            reached_eof = flush_progressive_audio_eof(
+                                aq_p,
+                                aqa_p,
+                                pcm_batch.as_mut(),
+                                hbr_dts_packer.as_mut(),
+                                hbr_truehd_packer.as_mut(),
+                                &mut headroom,
+                                session.media(),
                                 || state.drain_wire(),
                             );
-                        }
-                        if reached_eof {
-                            let tail_chunks = if let Some(packer) = hbr_dts_packer.as_mut() {
-                                packer.finish()
-                            } else if let Some(packer) = hbr_truehd_packer.as_mut() {
-                                packer.finish()
-                            } else {
-                                Vec::new()
-                            };
-                            let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
-                            for (chunk_pts, chunk) in tail_chunks {
-                                if crate::aq::aq_push_gated(
-                                    aqa_p,
-                                    chunk.as_ptr(),
-                                    chunk.len() as c_int,
-                                    chunk_pts,
-                                    1,
-                                    2,
-                                    gate,
-                                    || state.drain_wire(),
-                                ) != 0
-                                {
-                                    break;
-                                }
-                                session.media().publish(DemuxEffect::AudioTailNs(chunk_pts));
-                            }
                         }
                         break;
                     }
@@ -8641,39 +8784,32 @@ pub fn demux(
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
                         let pts = pts_ns(pkt, ast);
-                        if headroom.first_audio_ns.is_none() {
-                            // Before the push, so the feed thread that pops this AU sees it: the
-                            // audio lane feeds a late-starting track's first AU on this mark.
-                            session.media().publish(DemuxEffect::FirstAudioPts(pts));
-                        }
                         // The audio lane runs past its soft cap while the video lane is starved
                         // ([`AUDIO_AHEAD_HEADROOM`]); the gate is what makes that decision, here.
                         let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
                         let pushed = if let Some(dec) = speed_dec.as_mut() {
-                            let mut rv = 0;
-                            for (au_pts, pcm) in dec.decode(pkt, pts) {
-                                rv = crate::aq::aq_push_gated(
-                                    aqa_p, pcm.as_ptr(), pcm.len() as c_int, au_pts, 1, 2, gate,
-                                    || state.drain_wire(),
-                                );
-                                if rv != 0 {
-                                    break;
-                                }
-                            }
-                            rv
+                            push_progressive_audio_chunks(
+                                aq_p,
+                                aqa_p,
+                                dec.decode(pkt, pts),
+                                gate,
+                                &mut headroom,
+                                session.media(),
+                                || state.drain_wire(),
+                            )
                         } else if aac_adts.is_some() {
                             // one 7-byte ADTS header so LG's decoder can frame the AAC: added to the raw
                             // frames of Matroska/MP4, not stacked on a transport stream's own (#1084)
-                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            let raw = packet_bytes(pkt);
                             let framed = adts_framed(raw, aac_adts).unwrap_or(std::borrow::Cow::Borrowed(raw));
-                            crate::aq::aq_push_gated(
+                            push_progressive_audio_au(
+                                aq_p,
                                 aqa_p,
-                                framed.as_ptr(),
-                                framed.len() as c_int,
+                                &framed,
                                 pts,
-                                1,
-                                2,
                                 gate,
+                                &mut headroom,
+                                session.media(),
                                 || state.drain_wire(),
                             )
                         } else if let Some(dec) = pcm_dec.as_mut() {
@@ -8692,13 +8828,19 @@ pub fn demux(
                             };
                             match pcm_batch.as_mut().and_then(|b| b.push(pcm_pts, pcm)) {
                                 None => 0,
-                                Some((au_pts, au)) => crate::aq::aq_push_gated(
-                                    aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, gate,
+                                Some((au_pts, au)) => push_progressive_audio_au(
+                                    aq_p,
+                                    aqa_p,
+                                    au,
+                                    au_pts,
+                                    gate,
+                                    &mut headroom,
+                                    session.media(),
                                     || state.drain_wire(),
                                 ),
                             }
                         } else if receiver_mode == ReceiverMode::DtsCore {
-                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            let raw = packet_bytes(pkt);
                             #[cfg(feature = "devtriggers")]
                             let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
                             #[cfg(not(feature = "devtriggers"))]
@@ -8713,12 +8855,18 @@ pub fn demux(
                                     break;
                                 }
                             };
-                            crate::aq::aq_push_gated(
-                                aqa_p, burst.as_ptr(), burst.len() as c_int, pts, 1, 2, gate,
+                            push_progressive_audio_au(
+                                aq_p,
+                                aqa_p,
+                                &burst,
+                                pts,
+                                gate,
+                                &mut headroom,
+                                session.media(),
                                 || state.drain_wire(),
                             )
                         } else if receiver_mode == ReceiverMode::HbrDts {
-                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            let raw = packet_bytes(pkt);
                             #[cfg(feature = "devtriggers")]
                             let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
                             #[cfg(not(feature = "devtriggers"))]
@@ -8739,19 +8887,17 @@ pub fn demux(
                                     break;
                                 }
                             };
-                            let mut push_rc = 0;
-                            for (chunk_pts, chunk) in chunks {
-                                push_rc = crate::aq::aq_push_gated(
-                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
-                                    || state.drain_wire(),
-                                );
-                                if push_rc != 0 {
-                                    break;
-                                }
-                            }
-                            push_rc
+                            push_progressive_audio_chunks(
+                                aq_p,
+                                aqa_p,
+                                chunks,
+                                gate,
+                                &mut headroom,
+                                session.media(),
+                                || state.drain_wire(),
+                            )
                         } else if receiver_mode == ReceiverMode::HbrTrueHd {
-                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            let raw = packet_bytes(pkt);
                             #[cfg(feature = "devtriggers")]
                             let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
                             #[cfg(not(feature = "devtriggers"))]
@@ -8771,19 +8917,17 @@ pub fn demux(
                                     break;
                                 }
                             };
-                            let mut push_rc = 0;
-                            for (chunk_pts, chunk) in chunks {
-                                push_rc = crate::aq::aq_push_gated(
-                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
-                                    || state.drain_wire(),
-                                );
-                                if push_rc != 0 {
-                                    break;
-                                }
-                            }
-                            push_rc
+                            push_progressive_audio_chunks(
+                                aq_p,
+                                aqa_p,
+                                chunks,
+                                gate,
+                                &mut headroom,
+                                session.media(),
+                                || state.drain_wire(),
+                            )
                         } else if dts_audio {
-                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            let raw = packet_bytes(pkt);
                             let Some(core) = dts_core_packet(raw) else {
                                 session.media().record("ff: DTS packet has no complete supported core; refusing audio feed");
                                 session.media().publish(DemuxEffect::FailFault(DemuxFault::DtsCoreMissing));
@@ -8791,19 +8935,26 @@ pub fn demux(
                                 av_packet_unref(pkt);
                                 break;
                             };
-                            crate::aq::aq_push_gated(
-                                aqa_p, core.as_ptr(), core.len() as c_int, pts, 1, 2, gate,
+                            push_progressive_audio_au(
+                                aq_p,
+                                aqa_p,
+                                &core,
+                                pts,
+                                gate,
+                                &mut headroom,
+                                session.media(),
                                 || state.drain_wire(),
                             )
                         } else {
-                            crate::aq::aq_push_gated(
+                            let raw = packet_bytes(pkt);
+                            push_progressive_audio_au(
+                                aq_p,
                                 aqa_p,
-                                (*pkt).data,
-                                (*pkt).size,
+                                raw,
                                 pts,
-                                1,
-                                2,
                                 gate,
+                                &mut headroom,
+                                session.media(),
                                 || state.drain_wire(),
                             )
                             // AUDIO lane
@@ -8831,27 +8982,6 @@ pub fn demux(
                             }
                             break;
                         }
-                        let step = headroom.after_audio(pts);
-                        if step.first && headroom.granted {
-                            // The late audio arrived: say how far ahead video had to run.
-                            session.media().record(&format!(
-                                "ff: first audio at {}ms after {} bytes of video queued ahead of it",
-                                pts / 1_000_000,
-                                crate::aq::aq_bytes(aq_p)
-                            ));
-                        }
-                        if step.release {
-                            // The engine's lead-in is on the audio lane: from here the video lane
-                            // falls back to its base cap as the consumer drains it, never under what
-                            // it holds (see `PRE_AUDIO_VIDEO_HEADROOM`).
-                            crate::aq::aq_release_headroom(aq_p);
-                            session.media().record(&format!(
-                                "ff: audio lead-in pushed ({}ms past the first); video headroom released with {} bytes queued",
-                                (pts - headroom.first_audio_ns.unwrap_or(pts)) / 1_000_000,
-                                crate::aq::aq_bytes(aq_p)
-                            ));
-                        }
-                        session.media().publish(DemuxEffect::AudioTailNs(pts));
                     } else if let Some(sub_pos) = sub_tracks.position(si) {
                         // Subtitle packet: a cue for EVERY text track (not just the selected one), a
                         // decode of every image track while subtitles are on, and while they are Off
@@ -9124,6 +9254,372 @@ mod progressive_demux_exit_tests {
         assert!(queue_eof(&mut *aqa));
         crate::aq::aq_destroy(&mut *aq);
         crate::aq::aq_destroy(&mut *aqa);
+    }
+}
+
+#[cfg(test)]
+mod progressive_audio_push_tests {
+    use super::*;
+    use plx_playback_contract::demux::DemuxMedia;
+
+    #[derive(Default)]
+    struct AudioEffects {
+        first_audio_pts: Vec<i64>,
+        audio_tails: Vec<i64>,
+    }
+
+    impl DemuxMedia for AudioEffects {
+        fn publish(&mut self, effect: DemuxEffect) {
+            match effect {
+                DemuxEffect::FirstAudioPts(pts) => self.first_audio_pts.push(pts),
+                DemuxEffect::AudioTailNs(pts) => self.audio_tails.push(pts),
+                _ => {}
+            }
+        }
+        fn record(&self, _line: &str) {}
+    }
+
+    fn drain_audio_pts_and_len(q: *mut AuQueue) -> Vec<(i64, usize)> {
+        let mut out = Vec::new();
+        loop {
+            let mut eof: c_int = 0;
+            let n = crate::aq::aq_pop(q, &mut eof);
+            if n.is_null() {
+                break;
+            }
+            let (_es, _key, pts, len, _data) = unsafe { crate::aq::au_fields(n) };
+            out.push((pts, len as usize));
+            unsafe { libc::free(n as *mut c_void) };
+        }
+        out
+    }
+
+    #[test]
+    fn hbr_truehd_pre_major_sync_skips_first_audio_pts_headroom_and_tail() {
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(2 * 1024 * 1024);
+        let aq_p: *mut AuQueue = &mut *aq;
+        let aqa_p: *mut AuQueue = &mut *aqa;
+        let mut headroom = PreAudioHeadroom::default();
+        let mut media = AudioEffects::default();
+        let mut packer = receiver::Mat::default();
+        let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
+
+        // Video fills its base cap while only pre-major-sync TrueHD packets arrive.
+        assert_eq!(
+            headroom.before_video(true, true, 0),
+            VideoStep::Grant(PRE_AUDIO_VIDEO_HEADROOM)
+        );
+        let non_sync = [0x00, 0x05, 0x00, 0x28, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        let t0 = 30_000_000_000_i64;
+        for i in 0..16_i64 {
+            let chunks =
+                pack_receiver_hbr_truehd_packet(&mut packer, &non_sync, t0 + i * 833_333, false)
+                    .expect("pre-major-sync packet within budget");
+            assert!(chunks.is_empty());
+            let rv = push_progressive_audio_chunks(
+                aq_p, aqa_p, chunks, gate, &mut headroom, &mut media, || false,
+            );
+            assert_eq!(rv, 0);
+        }
+        assert!(media.first_audio_pts.is_empty(), "pre-sync AUs must not publish FirstAudioPts");
+        assert!(media.audio_tails.is_empty(), "pre-sync AUs must not publish AudioTailNs");
+        assert_eq!(headroom.first_audio_ns, None);
+        assert_eq!(
+            headroom.before_video(true, true, 0),
+            VideoStep::Fail,
+            "NoAudioAu protection must remain armed while no audio chunk has been pushed"
+        );
+
+        // First major sync arrives at T_1 > T_0: chunks anchor to T_1 and FirstAudioPts(T_1) is
+        // published once when the first carrier chunk is actually pushed.
+        let t1 = 30_100_000_000_i64;
+        let mut input =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts = t1;
+        let mut first_emitted = false;
+        while !input.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input[0], input[1]]) & 0xfff) * 2;
+            let (packet, rest) = input.split_at(size);
+            input = rest;
+            let chunks = pack_receiver_hbr_truehd_packet(&mut packer, packet, pts, false)
+                .expect("valid TrueHD packet");
+            if !first_emitted && chunks.is_empty() {
+                assert!(
+                    media.first_audio_pts.is_empty(),
+                    "buffering before first carrier chunk must not publish FirstAudioPts"
+                );
+            } else if !chunks.is_empty() {
+                first_emitted = true;
+            }
+            let rv = push_progressive_audio_chunks(
+                aq_p, aqa_p, chunks, gate, &mut headroom, &mut media, || false,
+            );
+            assert_eq!(rv, 0);
+            pts += 833_333;
+        }
+        assert_eq!(media.first_audio_pts, [t1], "FirstAudioPts must be T_1 once, never T_0");
+        assert_eq!(headroom.first_audio_ns, Some(t1));
+        assert_eq!(
+            media.audio_tails,
+            [t1, t1 + receiver::FRAME_NS, t1 + 2 * receiver::FRAME_NS]
+        );
+        let pushed = drain_audio_pts_and_len(aqa_p);
+        assert_eq!(
+            pushed,
+            [
+                (t1, receiver::CARRIER_BYTES),
+                (t1 + receiver::FRAME_NS, receiver::CARRIER_BYTES),
+                (t1 + 2 * receiver::FRAME_NS, receiver::CARRIER_BYTES),
+            ]
+        );
+
+        // Corrupt TrueHD stream with no major sync errors out as ReceiverPackRefused without
+        // ever publishing FirstAudioPts.
+        let mut corrupt = receiver::Mat::default();
+        let mut corrupt_headroom = PreAudioHeadroom::default();
+        let mut corrupt_media = AudioEffects::default();
+        for i in 0..receiver::MAT_MAX_PRE_SYNC_AUS {
+            let chunks =
+                pack_receiver_hbr_truehd_packet(&mut corrupt, &non_sync, i as i64 * 833_333, false)
+                    .unwrap();
+            assert!(chunks.is_empty());
+            assert_eq!(
+                push_progressive_audio_chunks(
+                    aq_p,
+                    aqa_p,
+                    chunks,
+                    gate,
+                    &mut corrupt_headroom,
+                    &mut corrupt_media,
+                    || false,
+                ),
+                0
+            );
+        }
+        assert!(
+            pack_receiver_hbr_truehd_packet(
+                &mut corrupt,
+                &non_sync,
+                receiver::MAT_MAX_PRE_SYNC_AUS as i64 * 833_333,
+                false,
+            )
+            .is_err()
+        );
+        assert!(corrupt_media.first_audio_pts.is_empty());
+        assert_eq!(corrupt_headroom.first_audio_ns, None);
+
+        // Short TrueHD clip flushed only at EOF via Mat::finish() still publishes FirstAudioPts.
+        let raw = include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd");
+        let au_len = usize::from(u16::from_be_bytes([raw[0], raw[1]]) & 0xfff) * 2;
+        let mut short_mat = receiver::Mat::default();
+        let mut short_headroom = PreAudioHeadroom::default();
+        let mut short_media = AudioEffects::default();
+        let pre = pack_receiver_hbr_truehd_packet(&mut short_mat, &raw[..au_len], 500_000_000, false)
+            .unwrap();
+        assert!(pre.is_empty());
+        let rv = push_progressive_audio_chunks(
+            aq_p,
+            aqa_p,
+            short_mat.finish(),
+            gate,
+            &mut short_headroom,
+            &mut short_media,
+            || false,
+        );
+        assert_eq!(rv, 0);
+        assert_eq!(short_media.first_audio_pts, [500_000_000]);
+        assert_eq!(short_media.audio_tails, [500_000_000]);
+        assert_eq!(short_headroom.first_audio_ns, Some(500_000_000));
+        let _ = drain_audio_pts_and_len(aqa_p);
+        crate::aq::aq_destroy(aq_p);
+        crate::aq::aq_destroy(aqa_p);
+    }
+
+    #[test]
+    fn hbr_dts_and_pcm_batch_publish_first_audio_pts_only_for_emitted_aus() {
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(2 * 1024 * 1024);
+        let aq_p: *mut AuQueue = &mut *aq;
+        let aqa_p: *mut AuQueue = &mut *aqa;
+        let gate = audio_push_gate(aq_p, 0);
+
+        // HBR DTS-HD: first 2 bursts buffer inside CarrierChunks; FirstAudioPts and AudioTailNs
+        // publish only when the 3rd packet emits the first 98 304-byte carrier chunk.
+        let core = include_bytes!("../../../tests/fixtures/dts-core-frame.dts");
+        let mut hd = core.to_vec();
+        hd.extend_from_slice(&receiver::EXSS_SYNC);
+        hd.extend_from_slice(&[0x42; 64]);
+        let mut dts_packer = receiver::DtsHd::default();
+        let mut exss_verified = false;
+        let mut dts_headroom = PreAudioHeadroom::default();
+        let mut dts_media = AudioEffects::default();
+        for (idx, pts) in [1_000_000_000_i64, 1_010_666_667, 1_021_333_333].into_iter().enumerate() {
+            let chunks = pack_receiver_hbr_dts_packet(
+                &mut dts_packer,
+                &mut exss_verified,
+                &hd,
+                pts,
+                false,
+            )
+            .unwrap();
+            let rv = push_progressive_audio_chunks(
+                aq_p,
+                aqa_p,
+                chunks,
+                gate,
+                &mut dts_headroom,
+                &mut dts_media,
+                || false,
+            );
+            assert_eq!(rv, 0);
+            if idx < 2 {
+                assert!(dts_media.first_audio_pts.is_empty());
+                assert!(dts_media.audio_tails.is_empty());
+                assert_eq!(dts_headroom.first_audio_ns, None);
+            }
+        }
+        assert_eq!(dts_media.first_audio_pts, [1_000_000_000]);
+        assert_eq!(dts_media.audio_tails, [1_000_000_000]);
+        assert_eq!(dts_headroom.first_audio_ns, Some(1_000_000_000));
+        let _ = drain_audio_pts_and_len(aqa_p);
+
+        // PCM AuBatcher: empty packet at T_0 (e.g. Vorbis/skipped lossy decode) and partial <10ms
+        // block at T_1 publish nothing; once 10ms gathers, FirstAudioPts(T_1) publishes once.
+        let mut batch = crate::ff_pcm::AuBatcher::new(crate::ff_pcm::PcmOut::exact(48_000, 16, 2));
+        let mut pcm_headroom = PreAudioHeadroom::default();
+        let mut pcm_media = AudioEffects::default();
+        let t0 = 5_000_000_000_i64;
+        let t1 = 5_020_000_000_i64;
+        assert!(batch.push(t0, &[]).is_none());
+        let half_block = vec![0u8; 48_000 * 4 * 5 / 1000]; // 5 ms < MIN_AU_MS (10 ms)
+        assert!(batch.push(t1, &half_block).is_none());
+        assert!(pcm_media.first_audio_pts.is_empty());
+        assert_eq!(pcm_headroom.first_audio_ns, None);
+
+        let (au_pts, au) = batch.push(t1 + 5_000_000, &half_block).expect("10ms AU ready");
+        assert_eq!(au_pts, t1);
+        let rv = push_progressive_audio_au(
+            aq_p, aqa_p, au, au_pts, gate, &mut pcm_headroom, &mut pcm_media, || false,
+        );
+        assert_eq!(rv, 0);
+        assert_eq!(pcm_media.first_audio_pts, [t1], "FirstAudioPts must be T_1, not empty T_0");
+        assert_eq!(pcm_media.audio_tails, [t1]);
+        assert_eq!(pcm_headroom.first_audio_ns, Some(t1));
+
+        // EOF flush of a single short <10ms PCM batch still publishes FirstAudioPts and AudioTailNs.
+        let mut short_batch =
+            crate::ff_pcm::AuBatcher::new(crate::ff_pcm::PcmOut::exact(48_000, 16, 2));
+        let mut eof_headroom = PreAudioHeadroom::default();
+        let mut eof_media = AudioEffects::default();
+        assert!(short_batch.push(7_000_000_000, &half_block).is_none());
+        let (eof_pts, eof_au) = short_batch.take().expect("trailing PCM batch at EOF");
+        let rv = push_progressive_audio_au(
+            aq_p, aqa_p, eof_au, eof_pts, gate, &mut eof_headroom, &mut eof_media, || false,
+        );
+        assert_eq!(rv, 0);
+        assert_eq!(eof_media.first_audio_pts, [7_000_000_000]);
+        assert_eq!(eof_media.audio_tails, [7_000_000_000]);
+        assert_eq!(eof_headroom.first_audio_ns, Some(7_000_000_000));
+        let _ = drain_audio_pts_and_len(aqa_p);
+
+        // Headroom releases only once emitted chunks reach AUDIO_LEAD_IN_NS + LEAD_IN_MARGIN_NS
+        // past T_1 (never counted from skipped pre-major-sync T_0).
+        let lead_in_span = crate::feed_state::AUDIO_LEAD_IN_NS + LEAD_IN_MARGIN_NS;
+        let mut lead_aq = crate::aq::aq_new(1024);
+        let mut lead_aqa = crate::aq::aq_new(2 * 1024 * 1024);
+        let lead_aq_p: *mut AuQueue = &mut *lead_aq;
+        let lead_aqa_p: *mut AuQueue = &mut *lead_aqa;
+        let mut lead_headroom = PreAudioHeadroom::default();
+        let mut lead_media = AudioEffects::default();
+        let lead_gate = audio_push_gate(lead_aq_p, 0);
+        assert_eq!(
+            lead_headroom.before_video(true, true, 0),
+            VideoStep::Grant(PRE_AUDIO_VIDEO_HEADROOM)
+        );
+        crate::aq::aq_set_headroom(lead_aq_p, PRE_AUDIO_VIDEO_HEADROOM);
+        assert_eq!(
+            push_progressive_audio_au(
+                lead_aq_p, lead_aqa_p, &half_block, t1, lead_gate, &mut lead_headroom,
+                &mut lead_media, || false,
+            ),
+            0
+        );
+        assert!(!lead_headroom.released, "first emitted AU must not release headroom yet");
+        assert_eq!(
+            push_progressive_audio_au(
+                lead_aq_p,
+                lead_aqa_p,
+                &half_block,
+                t1 + lead_in_span - 1,
+                lead_gate,
+                &mut lead_headroom,
+                &mut lead_media,
+                || false,
+            ),
+            0
+        );
+        assert!(!lead_headroom.released, "just under lead-in past T_1 must keep headroom granted");
+        assert_eq!(
+            push_progressive_audio_au(
+                lead_aq_p,
+                lead_aqa_p,
+                &half_block,
+                t1 + lead_in_span,
+                lead_gate,
+                &mut lead_headroom,
+                &mut lead_media,
+                || false,
+            ),
+            0
+        );
+        assert!(lead_headroom.released, "reaching lead-in past T_1 must release video headroom");
+        let _ = drain_audio_pts_and_len(lead_aqa_p);
+        crate::aq::aq_destroy(lead_aq_p);
+        crate::aq::aq_destroy(lead_aqa_p);
+
+        // Failed first push (aborted queue) must roll back FirstAudioPts to i64::MIN and not
+        // update headroom or publish AudioTailNs.
+        let mut fail_headroom = PreAudioHeadroom::default();
+        let mut fail_media = AudioEffects::default();
+        crate::aq::aq_abort(aqa_p);
+        let rv = push_progressive_audio_au(
+            aq_p, aqa_p, &half_block, 9_000_000_000, gate, &mut fail_headroom, &mut fail_media,
+            || false,
+        );
+        assert_ne!(rv, 0);
+        assert_eq!(
+            fail_media.first_audio_pts,
+            [9_000_000_000, i64::MIN],
+            "failed first audio push must roll back FirstAudioPts to i64::MIN"
+        );
+        assert_eq!(fail_headroom.first_audio_ns, None);
+        assert!(fail_media.audio_tails.is_empty());
+
+        // EOF flush on an aborted audio queue must return false so clean EOF is not signalled.
+        let mut aborted_batch =
+            crate::ff_pcm::AuBatcher::new(crate::ff_pcm::PcmOut::exact(48_000, 16, 2));
+        assert!(aborted_batch.push(8_000_000_000, &half_block).is_none());
+        let mut aborted_headroom = PreAudioHeadroom::default();
+        let mut aborted_media = AudioEffects::default();
+        assert!(
+            !flush_progressive_audio_eof(
+                aq_p,
+                aqa_p,
+                Some(&mut aborted_batch),
+                None,
+                None,
+                &mut aborted_headroom,
+                &mut aborted_media,
+                || false,
+            ),
+            "aborted EOF flush must clear reached_eof"
+        );
+        assert_eq!(aborted_media.first_audio_pts, [8_000_000_000, i64::MIN]);
+        assert!(aborted_media.audio_tails.is_empty());
+
+        crate::aq::aq_destroy(aq_p);
+        crate::aq::aq_destroy(aqa_p);
     }
 }
 
