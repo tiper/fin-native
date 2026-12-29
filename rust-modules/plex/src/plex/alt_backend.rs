@@ -41,6 +41,10 @@ macro_rules! alt_some {
 
 /// Whether an alternative backend answers instead of Plex.
 pub fn alt_installed() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if VIDEO_ONLY_COPIED.get() {
+        return true;
+    }
     #[cfg(feature = "alt-backend")]
     if backend::active().is_some() {
         return true;
@@ -91,6 +95,15 @@ pub fn video_only_copied() -> bool {
     }
     crate::alt!(b => b.video_transcoding_off());
     false
+}
+
+/// Bring [`video_only_copied`] up to date before a play is planned from it. A request at most, so
+/// never on a frame.
+pub fn refresh_video_only_copied(_off: &plx_base::task::OffFrame) {
+    #[cfg(feature = "alt-backend")]
+    if let Some(b) = backend::active() {
+        b.refresh_video_transcoding();
+    }
 }
 
 /// The signed-in user's name and avatar path from an alternative backend, for the account chip
@@ -222,7 +235,7 @@ impl Drop for CarriesSubtitles {
 }
 
 /// [`video_only_copied`] answers `true` on this thread while it lives, for a test of what
-/// the route does on such a server.
+/// the route does on such a server, which is never Plex ([`alt_installed`]).
 #[cfg(any(test, feature = "test-support"))]
 pub struct VideoOnlyCopied(());
 

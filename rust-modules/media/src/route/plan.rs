@@ -467,12 +467,6 @@ pub(super) fn transcode_spec<'a>(
     }
 }
 
-/// The quality a play and its preview start from: a saved rung means nothing where the server only
-/// copies the video, so the film plays as Original instead of being sent as a "transcode" that copies.
-pub(super) fn starting_quality(quality: Quality) -> Quality {
-    if quality.ceiling().is_some() && plx_plex::plex::video_only_copied() { Quality::Original } else { quality }
-}
-
 /// [`transcode_spec`] without the remux rule: the subtitle id is sent as given. The cold start's
 /// `ResolveEnv::sub_sid` is a burn the session was already carrying (`build_stream` keeps its
 /// remux-shaped contract and the server re-encodes for the burn), which the rule must not erase.
@@ -1855,6 +1849,8 @@ pub struct Plan {
     /// by `apply_plan` (`None` when the root fetch had not landed) — visibility/UI wording only,
     /// never routing.
     pub video_remux_only: Option<bool>,
+    /// The play runs as Original in place of the saved rung ([`settle_quality`]).
+    pub rung_dropped: bool,
     pub url: String,
     /// Source intent is shared by URI and Feed; effective Feed streams may differ.
     pub source_selection: Option<SourceSelection>,
@@ -2146,7 +2142,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         }
         let Some(client) = client else { return base_plan() };
         let forced = env.direct_play_mode == DirectPlayMode::Forced;
-        let playback_quality = if forced { Quality::Original } else { starting_quality(env.quality) };
+        let playback_quality = if forced { Quality::Original } else { env.quality };
         let session = new_sess(rk);
         let new_plan = || Plan { sess: session.clone(), ..base_plan() };
         let queue = if !rk.is_empty() && !env.preview {

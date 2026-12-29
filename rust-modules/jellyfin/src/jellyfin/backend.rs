@@ -289,10 +289,9 @@ impl JfBackend {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
-        let raster_bound = raster_of(spec.caps);
-        let source = m.media.get(spec.media_index).and_then(source_of);
+        let file = m.media.get(spec.media_index).and_then(source_of).map(|source| (item.to_owned(), source));
         let encoders = encoders(&c);
-        let held = self.verdict_for(&(item.to_owned(), source)).map(|v| v.under(encoders));
+        let held = file.and_then(|f| self.verdict_for(&f)).map(|v| v.under(encoders));
         let audio = transcode::carried_audio(&m, spec);
         let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
         let (video_encode, audio_encode) = server.as_ref().map_or((false, false), |v| v.encodes_for_audio(audio));
@@ -304,7 +303,7 @@ impl JfBackend {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
             encoders,
-            ..copy_device(spec.caps, &video_copy, &audio_ok, &raster_bound)
+            ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
         p.server_url = server.filter(|v| v.is_for_audio(audio)).and_then(|v| transcode::server_url(&p, &v));
@@ -329,8 +328,8 @@ impl JfBackend {
         held.as_ref().filter(|(b, _)| b == base).map(|(_, n)| n.clone())
     }
 
-    fn remember_verdict(&self, file: FileKey, v: Option<playback_info::Verdict>) {
-        *self.verdict.lock().unwrap_or_else(|p| p.into_inner()) = v.map(|v| (file, v));
+    fn remember_verdict(&self, read: Option<(FileKey, playback_info::Verdict)>) {
+        *self.verdict.lock().unwrap_or_else(|p| p.into_inner()) = read;
     }
 
     fn verdict_for(&self, file: &FileKey) -> Option<playback_info::Verdict> {
@@ -550,8 +549,8 @@ fn prove_grant(
     }
 }
 
-/// One file of an item: its rating key and, where the server names it, its media source id.
-type FileKey = (String, Option<String>);
+/// One file of an item: its rating key and its media source id.
+type FileKey = (String, String);
 
 fn source_of(media: &plx_plex::plex::Media) -> Option<String> {
     media.part.first().and_then(|p| transcode::media_source_of(&p.key))
@@ -564,22 +563,17 @@ fn dp_audio(caps: &plx_os::devcaps::Caps) -> impl Fn(&str, i64, i64) -> bool + '
 
 /// This device as [`transcode`] reads it: what it copies and decodes, the codec a server encodes
 /// its audio to, nothing forced and every encode allowed.
-fn copy_device<'a>(caps: &plx_os::devcaps::Caps, video_copy: &'a [&'a str], audio_ok: &'a dyn Fn(&str, i64, i64) -> bool,
-    raster_bound: &'a dyn Fn(&str) -> (u32, u32)) -> transcode::Device<'a> {
+fn copy_device<'a>(caps: &'a plx_os::devcaps::Caps, video_copy: &'a [&'a str], audio_ok: &'a dyn Fn(&str, i64, i64) -> bool)
+    -> transcode::Device<'a> {
     transcode::Device {
+        caps,
         video_copy,
-        raster_bound,
         audio_target: audio_encode_target(caps),
         audio_ok,
         force_video_encode: false,
         force_audio_encode: false,
         encoders: playback_info::Encoders::ALL,
     }
-}
-
-/// The player's raster limit for a video codec over `caps`, as [`transcode::Device::raster_bound`] reads it.
-fn raster_of(caps: &plx_os::devcaps::Caps) -> impl Fn(&str) -> (u32, u32) + '_ {
-    move |codec| caps.raster_bound(codec)
 }
 
 /// The device as the server's profile describes it: the capability table the player's own
@@ -1120,8 +1114,7 @@ impl Backend for Shared {
         // Which versions the server will convert, so their plain-text subtitles come as files.
         let caps = plx_os::devcaps::caps();
         let (video_copy, audio_ok) = (plx_plex::plex::direct_play_video_codecs(&caps), dp_audio(&caps));
-        let raster_bound = raster_of(&caps);
-        let dev = copy_device(&caps, &video_copy, &audio_ok, &raster_bound);
+        let dev = copy_device(&caps, &video_copy, &audio_ok);
         translate::key_extracted_subtitles(&mut m, |md| transcode::plays_as_is(md, &dev));
         Some(m)
     }
@@ -1260,28 +1253,25 @@ impl Backend for Shared {
         // The policy is asked for beside the verdict, since neither needs the other.
         let ask = || c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), Some(translate::subtitle_index(subtitle)), &profile);
         let (asked, encoders) = if forced { (None, Encoders::ALL) } else { super::client::both(|| Some(ask()), || c.encoders()) };
-        let remember = |v| self.0.remember_verdict((rating_key.to_owned(), source.clone()), v);
+        self.0.remember_verdict(None);
         let verdict = match asked {
             None => None,
             Some(Outcome::Verdict(v)) => {
+                self.0.remember_verdict(source.map(|source| ((rating_key.to_owned(), source), v.clone())));
+                let v = v.under(encoders);
                 plx_base::eventlog::log(&format!(
                     "jellyfin: verdict direct_play={} video_encode={} audio_encode={} reasons={}",
                     v.direct_play, v.video_encode, v.audio_encode, v.reasons.join(",")
                 ));
                 Some(v)
             }
-            Some(Outcome::Refused(code)) => {
-                remember(None);
-                return Some(transcode::playback_refusal(&code));
-            }
+            Some(Outcome::Refused(code)) => return Some(transcode::playback_refusal(&code)),
             Some(Outcome::NoVerdict(status)) => {
                 let why = status.map_or("no answer".into(), |s| format!("HTTP {s}"));
                 plx_base::eventlog::log(&format!("jellyfin: no verdict ({why}), the file plays as it is"));
                 None
             }
         };
-        remember(verdict.clone());
-        let verdict = verdict.map(|v| v.under(encoders));
         let direct = verdict.as_ref().is_none_or(|v| v.direct_play);
         for part in m.media.iter_mut().flat_map(|md| md.part.iter_mut()) {
             part.decision = if direct { "directplay" } else { "transcode" }.into();
@@ -1356,6 +1346,11 @@ impl Backend for Shared {
     }
     fn video_transcoding_off(&self) -> bool {
         self.0.installed().and_then(|c| c.known_encoders()).is_some_and(|may| !may.video)
+    }
+    fn refresh_video_transcoding(&self) {
+        if let Some(c) = self.0.client() {
+            c.encoders();
+        }
     }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec, |c| c.known_encoders().unwrap_or(Encoders::ALL))?;
@@ -1931,6 +1926,21 @@ mod resume_tests {
             backend.transcode_start_url(&spec).expect("an address");
             let reads = server.log.lock().unwrap().iter().filter(|(path, ..)| path.starts_with("/Users/")).count();
             assert_eq!(reads, 1, "only the decision asks for the policy");
+        }
+    }
+
+    /// A play that would plan from the policy asks for it first, unknown or "off" as last heard.
+    #[test]
+    fn a_play_settles_the_policy_before_it_plans() {
+        use super::Backend;
+        let _serial = plx_base::testlock::serial();
+        for (known, policy, off) in [(None, OFF, true), (Some(OFF), r#"{"Id":"u","Policy":{}}"#, false)] {
+            let (backend, _) = answering(vec![("/Users/", 200, policy)]);
+            if let Some(known) = known {
+                backend.0.installed().expect("signed in").learn_encoders(&serde_json::from_str(known).unwrap());
+            }
+            backend.refresh_video_transcoding();
+            assert_eq!(backend.video_transcoding_off(), off, "{known:?}, now {policy}");
         }
     }
 

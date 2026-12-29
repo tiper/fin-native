@@ -284,7 +284,8 @@ const AUDIO_REASONS: [&str; 7] = [
 /// What the user's policy lets the server encode. A stream the server may not encode is copied as
 /// it is, whatever its transcode reasons said (Jellyfin's `EncodingHelper::TryStreamCopy`: "force
 /// stream copy, regardless of whether it will be compatible or not"), so the verdict must not
-/// promise a new picture or sound the server will never make.
+/// promise a new picture or sound the server will never make; [`Verdict::under`] applies it and
+/// names the one encode that stays asked for, to be refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Encoders {
     pub video: bool,

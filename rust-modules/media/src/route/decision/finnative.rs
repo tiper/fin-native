@@ -171,6 +171,12 @@ pub(super) fn awaits_carried(ps: &PlaybackSession, stream_id: i64, sub_idx: i32)
     stream_id != 0 && carries(ps, sub_idx < 0) && ps.asked_carried_ordinal != Some(sub_idx)
 }
 
+/// The quality the live play runs at: the picker's, or Original while it runs without the saved rung
+/// ([`settle_quality`]), until the viewer picks another.
+pub(super) fn play_quality(ps: &PlaybackSession) -> Quality {
+    if ps.rung_dropped { Quality::Original } else { quality() }
+}
+
 // ---- Why the side reader is not reading -------------------------------------------------------
 
 /// Say why the side reader does not read the selected embedded subtitle over this remux, if it
@@ -198,7 +204,7 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     } else if !original_remux_shape(ps) {
         return Some(format!(
             "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
-            quality(),
+            play_quality(ps),
             ps.auto_original.is_some(),
             ps.cur_contract.ceiling,
             cur_delivery(ps),

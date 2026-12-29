@@ -441,6 +441,8 @@ pub struct PlaybackSession {
     /// rule: captured once in `ResolveEnv::snapshot` → `Plan` → installed only by `apply_plan`
     /// (never cleared by `clear_track_selection` or `AppliedSubtitle`). Visibility/wording only.
     cur_video_remux_only: Option<bool>,
+    /// See [`play_quality`]; installed by `apply_plan`, cleared by a quality pick ([`set_quality`]).
+    rung_dropped: bool,
     /// current audio track carried by any TRANSCODE of the current item, and — on the Original
     /// family — the direct-played/remuxed track's own facts (codec, channels, loudness capability,
     /// immersive), when known. `None` means "server default, facts unknown" and every reader fails
@@ -2195,6 +2197,7 @@ impl PlaybackSession {
         cur_media_index: 0,
         cur_sid: ServerId::UNSET,
         cur_video_remux_only: None,
+        rung_dropped: false,
         cur_audio: None,
         source_selection: None,
         server_selection: None,
@@ -2328,6 +2331,7 @@ impl PlaybackSession {
             cur_media_index,
             cur_sid,
             cur_video_remux_only,
+            rung_dropped,
             cur_audio,
             source_selection,
             server_selection,
@@ -2442,6 +2446,7 @@ impl PlaybackSession {
             cur_media_index: *cur_media_index,
             cur_sid: *cur_sid,
             cur_video_remux_only: *cur_video_remux_only,
+            rung_dropped: *rung_dropped,
             cur_audio: cur_audio.clone(),
             source_selection: *source_selection,
             server_selection: *server_selection,
@@ -3833,7 +3838,7 @@ fn queue_user_route_intent(ps: &PlaybackSession, intent: UserRouteIntent, displa
     // Audio, subtitle On, and a fixed/Auto quality pick invalidate either the candidate or the
     // `Original` selection before reaching this merge, so their newer actions still win.
     let preserve_original_recovery =
-        quality() == Quality::Original && ps.auto_original.is_some();
+        play_quality(ps) == Quality::Original && ps.auto_original.is_some();
     control.pending_user = Some(merge_user_route_intent(
         control.pending_user.take(),
         intent,
@@ -11582,6 +11587,7 @@ pub fn set_quality(ps: &mut PlaybackSession, q: Quality) -> bool {
     if unchanged {
         return true;
     }
+    ps.rung_dropped = false;
     if original_recovery_pending() {
         // The current Load has not produced a frame yet. Mutating its declaration or publishing
         // another encoder now would invalidate PendingOriginal's exact rollback identities. The
@@ -12672,6 +12678,7 @@ fn playback_preview_with_capability<'d>(
             }))
             .then_some((Preview::DirectPlay, file));
     }
+    let quality = starting_quality(quality());
     let p = playback_preview_with_audio(
         &caps,
         part,
@@ -12683,7 +12690,7 @@ fn playback_preview_with_capability<'d>(
         AudioPreviewInputs {
             default_acodec: file.acodec,
             sub_selected: pick_dp_subtitle(subs).is_some(),
-            quality: starting_quality(quality()),
+            quality,
             dv_declared: false, // filled from `presentation` by the preview itself
             local_link: plx_plex::plex::client_for(d.sid)
                 .is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
@@ -12702,7 +12709,7 @@ fn playback_preview_with_capability<'d>(
     // conversion because its independent link policy refuses both original-rate flavors.
     let policy = direct_play_policy(mode, flavors_allowed(
         plx_plex::plex::link_policy(location),
-        quality_policy(starting_quality(quality()), true, file.ceiling_kbps, file.width, file.height),
+        quality_policy(quality, true, file.ceiling_kbps, file.width, file.height),
     ));
     let preview = match p {
         Preview::DirectPlay if !policy.direct_play && policy.remux && mode == DirectPlayMode::Disabled => Preview::Remux,
@@ -12710,7 +12717,7 @@ fn playback_preview_with_capability<'d>(
         Preview::Remux | Preview::OriginalAudioConverted if !policy.remux => Preview::Converts,
         _ => p,
     };
-    Some((preview, file))
+    (!promises_unmade_picture(preview)).then_some((preview, file))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -13927,6 +13934,7 @@ fn request_play_with_queue(
             // the replacement encoder, so pay that wait here, on the resolve worker.
             drain_scrobble();
         }
+        let rung_dropped = settle_quality(off, &mut env);
         // Admit receiver passthrough (and start the active sound-output watch) BEFORE
         // `build_stream` so audio track selection and the MDE direct-play profile see the typed
         // `Caps.receiver` admission without mutating `Caps::audio`/`audio_channels`.
@@ -14000,6 +14008,7 @@ fn request_play_with_queue(
             })
                 .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
         }
+        plan.rung_dropped = rung_dropped;
         finalize_resolve_receiver_watch(
             gen,
             receiver_watch_token,
@@ -14953,6 +14962,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_media_index: plan.media_index,
             cur_sid: plan.sid,
             cur_video_remux_only: plan.video_remux_only,
+            rung_dropped: plan.rung_dropped,
             // The carried track, as `build_stream` froze it from the fetched stream. `None` = the
             // plan names the server default, or its track list was never fetched.
             cur_audio: plan.audio,
@@ -15408,7 +15418,7 @@ fn plain_rebuild_is_remux(ps: &PlaybackSession) -> bool {
 /// copyable. [`plain_rebuild_is_remux`] adds the subtitle term; [`side_subs_allowed`] adds who
 /// draws it.
 fn original_remux_shape(ps: &PlaybackSession) -> bool {
-    enhancement_quality()
+    enhancement_quality(ps)
         && ps.auto_original.is_some()
         && ps.cur_contract.ceiling.is_none()
         && cur_delivery(ps) == plx_plex::plex::TranscodeDelivery::ProgressiveMkv
@@ -16131,7 +16141,7 @@ pub(super) fn facts(ps: &PlaybackSession) -> EnhancementFacts<'_> {
         carried: ps.cur_audio.as_ref(),
         subtitle_effect: subtitle_effect_of(ps),
         refused: ps.cur_enhancement == EnhancementOutcome::Refused,
-        quality: quality(),
+        quality: play_quality(ps),
         declined: ps.original_declined,
     }
 }
@@ -16519,7 +16529,7 @@ pub fn live_is_own_burn(ps: &PlaybackSession) -> bool {
 /// Vision) or a sidecar the client draws itself all fail one of these terms and stay an
 /// unrelated `Other`-family re-encode.
 fn live_is_original_burn(ps: &PlaybackSession) -> bool {
-    enhancement_quality()
+    enhancement_quality(ps)
         && ps.auto_original.is_some()
         && is_transcoding(ps)
         && !ps.cur_contract.remux
@@ -16552,7 +16562,7 @@ fn enhancement_family(ps: &PlaybackSession) -> RouteFamily {
 /// would override the bitrate cap the viewer picked (I5) — the quality refresh already queued
 /// rebuilds that route as a capped re-encode without the params.
 fn want_live(ps: &PlaybackSession) -> plx_plex::plex::AudioEnhancements {
-    if !enhancement_quality() {
+    if !enhancement_quality(ps) {
         return plx_plex::plex::AudioEnhancements::NONE;
     }
     desired_audio(crate::player::audio_enhancements(), audio_enhancements_offered_live(ps))
@@ -16563,7 +16573,7 @@ fn want_live(ps: &PlaybackSession) -> plx_plex::plex::AudioEnhancements {
 /// to a bool for the menu's toggle; `enhancement_step` needs the flavour too, since a subtitle
 /// change can flip Remux↔Burn without changing the boost/loudness preference at all.
 fn want_route_live(ps: &PlaybackSession) -> Option<EnhancementRoute> {
-    if !enhancement_quality() {
+    if !enhancement_quality(ps) {
         return None;
     }
     enhancement_route(&facts(ps), enhancement_family(ps))
@@ -16571,8 +16581,8 @@ fn want_route_live(ps: &PlaybackSession) -> Option<EnhancementRoute> {
 
 /// Whether the quality preference admits an Original-family route at all — Auto (which may run
 /// Original) or Original itself. A fixed rung is a bitrate cap, and the enhanced route is not.
-fn enhancement_quality() -> bool {
-    matches!(starting_quality(quality()), Quality::Auto | Quality::Original)
+fn enhancement_quality(ps: &PlaybackSession) -> bool {
+    matches!(play_quality(ps), Quality::Auto | Quality::Original)
 }
 
 /// The shape an enhanced Original takes: a codec-preserving progressive-MKV remux, video copied,
@@ -16613,7 +16623,7 @@ pub enum EnhancementStep {
 pub fn enhancement_step(ps: &PlaybackSession) -> EnhancementStep {
     // Under a fixed rung the rebuild is the quality refresh's own (a capped re-encode, which
     // drops the params by family); a release to the uncapped candidate would erase that cap.
-    if !enhancement_quality() {
+    if !enhancement_quality(ps) {
         return EnhancementStep::NotInvolved;
     }
     let want_route = want_route_live(ps);
@@ -17173,9 +17183,9 @@ pub fn menu_enhancement_availability(ps: &PlaybackSession) -> EnhancementAvailab
         if forced_direct_play(ps) {
             return EnhancementAvailability::Disabled(DisabledReason::ForcedDirectPlay);
         }
-        if !ps.backends.feed || !enhancement_quality() || !source_decodable(ps)
+        if !ps.backends.feed || !enhancement_quality(ps) || !source_decodable(ps)
             || ps.request.as_ref().is_none_or(|request| request.part.is_empty()) {
-            return EnhancementAvailability::Disabled(if !enhancement_quality() {
+            return EnhancementAvailability::Disabled(if !enhancement_quality(ps) {
                 DisabledReason::NotOriginalQuality
             } else { DisabledReason::NotCopyable });
         }

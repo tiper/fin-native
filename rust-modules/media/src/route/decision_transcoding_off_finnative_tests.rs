@@ -26,7 +26,10 @@ fn a_play_is_worded_by_what_its_own_resolve_learned() {
 #[cfg(feature = "devtriggers")]
 fn a_saved_rung_plays_as_original_where_video_is_only_copied() {
     let _copied = plx_plex::plex::VideoOnlyCopied::new();
-    let (plan, requests) = cold_audio_resolve("saved-rung", 2, MDE_DIRECTPLAY, vec![], vec![], "ac3", |env, _| env.quality = Quality::P720);
+    let (plan, requests) = cold_audio_resolve("saved-rung", 2, MDE_DIRECTPLAY, vec![], vec![], "ac3", |env, _| {
+        env.quality = Quality::P720;
+        assert!(settle_quality(&plx_base::task::OffFrame::for_test(), env));
+    });
     assert!(plan.url.contains("/library/parts/"), "{requests:?}");
 }
 
@@ -42,10 +45,15 @@ fn a_refusal_the_owner_can_lift_offers_to_try_again() {
     let _g = plx_base::testlock::serial();
     let mut ps = PlaybackSession { request: Some(request), ..PlaybackSession::IDLE };
     let codes = DecisionCodes { general: Some(2000), transcode: Some(4010) };
-    let plan = Plan { verdict: Some(PlayVerdict::Server("refused".into(), codes)), part_id: 1, ..Default::default() };
-    super::super::test_support::apply_plan(&mut ps, plan, "rk-1");
+    let refused = |video_remux_only| Plan {
+        verdict: Some(PlayVerdict::Server("refused".into(), codes)), part_id: 1, video_remux_only, ..Default::default()
+    };
+    super::super::test_support::apply_plan(&mut ps, refused(Some(true)), "rk-1");
     assert!(!failure_for_test(&ps).refusal_may_lift(), "Plex answers the same");
     let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    super::super::test_support::apply_plan(&mut ps, refused(None), "rk-1");
+    assert!(!failure_for_test(&ps).refusal_may_lift(), "offered by what the play learned, as it is worded");
+    super::super::test_support::apply_plan(&mut ps, refused(Some(true)), "rk-1");
     let failure = failure_for_test(&ps);
     assert_eq!(failure_actions(&failure, live), [FailureAction::TryAgain, FailureAction::Back]);
     reset_player_control_for_test(&ps);
@@ -65,20 +73,47 @@ fn the_preview_does_not_promise_a_rung_where_video_is_only_copied() {
         audio: vec![plx_data::metadata::Stream { codec: "eac3".into(), ..Default::default() }],
         ..Default::default()
     };
-    let preview = || playback_preview_with_capability_for_test(&movie, plx_os::devcaps::dv::DvCapability::Supported);
-    assert_eq!(preview(), Some(Preview::Converts), "Plex converts to the rung");
+    let undecodable = plx_data::metadata::Detail { vcodec: "vc1".into(), ..movie.clone() };
+    let preview = |d| playback_preview_with_capability_for_test(d, plx_os::devcaps::dv::DvCapability::Supported);
+    assert_eq!((preview(&movie), preview(&undecodable)), (Some(Preview::Converts), Some(Preview::Converts)), "Plex converts both");
     let _copied = plx_plex::plex::VideoOnlyCopied::new();
-    assert_eq!(preview(), Some(Preview::DirectPlay));
+    assert_eq!(preview(&movie), Some(Preview::DirectPlay));
+    assert_eq!(preview(&undecodable), None, "refused, so nothing is promised");
     restore_quality(Quality::Original);
 }
 
-/// A rung the server cannot make is no bitrate cap on the live session either: a track pick keeps the remux.
+/// The quality a play started at is its own until the viewer picks another: a policy lifted meanwhile
+/// brings back no bitrate cap, so a track pick keeps the remux and its subtitle.
 #[test]
-fn a_saved_rung_does_not_leave_the_original_family_where_video_is_only_copied() {
+fn a_dropped_rung_stays_dropped_for_the_play() {
     let _g = plx_base::testlock::serial();
     restore_quality(Quality::P720);
-    assert!(!enhancement_quality(), "Plex caps at the rung");
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
-    assert!(enhancement_quality());
+    let mut ps = PlaybackSession::IDLE;
+    assert!(!enhancement_quality(&ps), "Plex caps at the rung");
+    super::super::test_support::apply_plan(&mut ps, Plan { rung_dropped: true, ..Default::default() }, "rk-1");
+    assert!(!plx_plex::plex::video_only_copied(), "lifted since");
+    assert!(enhancement_quality(&ps) && enhancement_quality(&ps.publication()));
+    assert_eq!(facts(&ps).quality, Quality::Original);
+    ps.rung_dropped = false;
+    assert_eq!(play_quality(&ps), Quality::P720);
     restore_quality(Quality::Original);
+    reset_player_control_for_test(&ps);
+}
+
+/// Only a rung a server might make is asked about, and only a play the server could convert.
+#[test]
+fn a_play_settles_its_quality_once() {
+    let ps = PlaybackSession::IDLE;
+    let _g = plx_base::testlock::serial();
+    let off = plx_base::task::OffFrame::for_test();
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), plx_plex::plex::ServerId::UNSET, "rk-1");
+    let mut settled = |quality, mode| {
+        (env.quality, env.direct_play_mode) = (quality, mode);
+        (settle_quality(&off, &mut env), env.quality)
+    };
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (false, Quality::P720), "Plex makes the rung");
+    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (true, Quality::Original));
+    assert_eq!(settled(Quality::Auto, DirectPlayMode::Auto), (false, Quality::Auto));
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Forced), (false, Quality::P720));
 }

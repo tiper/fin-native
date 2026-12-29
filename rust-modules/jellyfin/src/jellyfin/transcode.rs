@@ -23,10 +23,10 @@ use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, Transcode
 /// What the device takes, read once per request from its capability table.
 #[derive(Clone, Copy)]
 pub struct Device<'a> {
+    /// Its capability table, which bounds the frame it decodes in a codec.
+    pub caps: &'a plx_os::devcaps::Caps,
     /// Video codecs the device decodes, which a server may copy.
     pub video_copy: &'a [&'a str],
-    /// The largest frame the device decodes in a codec.
-    pub raster_bound: &'a dyn Fn(&str) -> (u32, u32),
     /// The audio codec the server encodes to.
     pub audio_target: &'a str,
     /// Whether the device decodes this audio codec at this channel count.
@@ -43,7 +43,7 @@ pub struct Device<'a> {
 
 impl Device<'_> {
     fn decodes_video(&self, codec: &str, width: i64, height: i64) -> bool {
-        let (w, h) = (self.raster_bound)(codec);
+        let (w, h) = self.caps.raster_bound(codec);
         self.video_copy.contains(&codec) && width <= i64::from(w) && height <= i64::from(h)
     }
 }
@@ -117,13 +117,13 @@ pub fn playback_refusal(error_code: &str) -> MediaContainer {
     }
 }
 
-/// The server may not encode a stream that cannot play as it is, so it would send it so anyway. A
-/// refused video encode carries the player's code for it (4010), which words it for the viewer.
+/// The server may not encode a stream this request needs encoded (this TV cannot play it as it is, or
+/// a subtitle is to be burned into it), so it would send it as it is anyway. A refused video encode carries the player's code for it (4010), which words it for the viewer.
 pub fn copy_refusal(kind: &str, codec: &str) -> MediaContainer {
     MediaContainer {
         transcode_decision_code: (kind == "video").then_some(4010),
         ..unplayable(&format!(
-            "This server only sends this {kind} as it is ({codec}), which this TV cannot play: its user may not transcode {kind}."
+            "This play needs the {kind} ({codec}) converted, and this server's user may not transcode {kind}."
         ))
     }
 }
@@ -177,16 +177,14 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     // source already fits: the device decodes it and it is inside the ceiling.
     // A server whose user may not encode copies the stream whatever it was asked for.
     let video_decodable = video.as_ref().is_some_and(|v| dev.decodes_video(&v.codec, width, height));
-    let copy_video = video.as_ref().is_some_and(|_| {
-        let fits = c.ceiling.is_none_or(|ceil| ceil.admits(bitrate, width, height));
-        !dev.encoders.video || ((c.remux || (!c.no_video_copy && video_decodable && fits)) && !dev.force_video_encode)
-    });
+    let wants_encode = dev.force_video_encode || (!c.remux && (!video_decodable || c.no_video_copy));
+    let fits = c.remux || c.ceiling.is_none_or(|ceil| ceil.admits(bitrate, width, height));
+    let copy_video = video.is_some() && (!dev.encoders.video || (!wants_encode && fits));
     let audio_decodable = audio.as_ref().is_some_and(|a| (dev.audio_ok)(&a.codec, a.channels, a.sampling_rate));
     let copy_audio = audio.is_some() && (!dev.encoders.audio || (audio_decodable && !dev.force_audio_encode));
     let burn = super::translate::stream_index(spec.subtitle_stream_id).filter(|_| !spec.client_subtitles);
-    let needs_encode = dev.force_video_encode || (!c.remux && (!video_decodable || c.no_video_copy || burn.is_some()));
     let refusal = match (&video, &audio) {
-        (Some(v), _) if !dev.encoders.video && needs_encode => Some(copy_refusal("video", &v.codec)),
+        (Some(v), _) if !dev.encoders.video && (wants_encode || (!c.remux && burn.is_some())) => Some(copy_refusal("video", &v.codec)),
         (_, Some(a)) if copy_audio && !audio_decodable => Some(copy_refusal("audio", &a.codec)),
         _ => None,
     };
@@ -234,7 +232,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
 }
 
 /// Does `dev` play `media` as it is: a container it pulls itself, a video codec it copies inside
-/// that codec's frame bound ([`Device::raster_bound`]), and the default audio track (`pick_audio`) it
+/// that codec's frame bound ([`plx_os::devcaps::Caps::raster_bound`]), and the default audio track (`pick_audio`) it
 /// decodes (the checks the device profile sends the server)?
 /// Where it does not, the server converts the version and the stream it sends carries no
 /// subtitle ([`super::translate::key_extracted_subtitles`]).
@@ -367,9 +365,13 @@ pub(crate) mod tests {
 
     fn device() -> Device<'static> {
         // HEVC to 4K, h264 to 1080p: each codec's own frame bound.
-        static BOUND: fn(&str) -> (u32, u32) = |c| if c == "h264" { (1920, 1080) } else { (3840, 2160) };
+        static CAPS: std::sync::LazyLock<plx_os::devcaps::Caps> = std::sync::LazyLock::new(|| plx_os::devcaps::Caps {
+            hevc_max: (3840, 2160),
+            video_ceiling: [("h264".to_owned(), (1920, 1080))].into(),
+            ..plx_os::devcaps::Caps::assumed()
+        });
         static OK: fn(&str, i64, i64) -> bool = |c, ch, _| matches!(c, "ac3" | "eac3" | "aac") && ch <= 6;
-        Device { video_copy: &["h264", "hevc"], raster_bound: &BOUND, audio_target: "ac3", audio_ok: &OK, force_video_encode: false, force_audio_encode: false, encoders: Encoders::ALL }
+        Device { caps: &CAPS, video_copy: &["h264", "hevc"], audio_target: "ac3", audio_ok: &OK, force_video_encode: false, force_audio_encode: false, encoders: Encoders::ALL }
     }
 
     fn codecs(p: &Plan) -> Vec<(i64, String, String)> {
