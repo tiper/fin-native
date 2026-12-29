@@ -544,6 +544,13 @@ fn receiver_audio_picker_gates_hbr_option_and_clamps_stored_hbr_on_core_only_off
         ],
         "webOS 6 DtsCoreAndHbr offer exposes all three receiver audio choices"
     );
+    assert_eq!(
+        receiver_audio_options(ReceiverOffer::TrueHdHbr),
+        [ReceiverAudio::Off, ReceiverAudio::Hbr],
+        "a TrueHD-only offer has no DTS core choice"
+    );
+    assert_eq!(effective_receiver_audio(ReceiverAudio::DtsCore, ReceiverOffer::TrueHdHbr), ReceiverAudio::Off);
+    assert_eq!(effective_receiver_audio(ReceiverAudio::Hbr, ReceiverOffer::TrueHdHbr), ReceiverAudio::Hbr);
 
     let mut local_core = crate::registry::ScreenInputs {
         preferences: Some(ProfilePrefs { receiver_audio: Some(ReceiverAudio::Hbr), ..Default::default() }),

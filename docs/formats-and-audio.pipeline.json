@@ -136,7 +136,7 @@
     "sound_out": [
       {
         "heading": "Bitstreams to AVR",
-        "body": "Optical or legacy ARC: DTS 5.1 core bitstream. Rooted webOS 6 eARC: lossless TrueHD Atmos and DTS-HD MA / DTS:X."
+        "body": "webOS 5 and 6, optical or legacy ARC: DTS 5.1 core bitstream. Rooted webOS 6 eARC: lossless TrueHD Atmos and DTS-HD MA / DTS:X. Rooted webOS 26 eARC: lossless TrueHD Atmos."
       }
     ],
     "rows": [
@@ -152,6 +152,16 @@
       },
       {
         "in": ["TrueHD, DTS-HD MA", "Atmos / DTS:X · webOS 6 eARC"],
+        "caps": [["Root + earc_route", "root"]],
+        "pills": [["High-bitrate eARC", "hbr"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["sends lossless bitstream", "leases /dev/earc_route · 8 ch 192 kHz", "pt"],
+        "sent": ["Lossless HBR stream", "8 ch · 192 kHz"],
+        "tv": ["earc_route to eARC", "bypasses LG mixer", "pt"],
+        "passthrough": true
+      },
+      {
+        "in": ["TrueHD", "Atmos · webOS 26 eARC"],
         "caps": [["Root + earc_route", "root"]],
         "pills": [["High-bitrate eARC", "hbr"]],
         "pms": ["sends as is", "", ""],
@@ -385,7 +395,7 @@
         {
           "leaf": {
             "cls": "pt",
-            "strong": "Active output is optical (or non-HBR ARC)",
+            "strong": "Active output is optical (or non-HBR ARC), webOS 6",
             "text": "steps down to DTS 5.1 core for 48 kHz DTS tracks."
           }
         },

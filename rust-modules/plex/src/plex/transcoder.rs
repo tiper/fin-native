@@ -345,7 +345,7 @@ fn profile_with(
     }
     let mut dp_audio = caps.audio.split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
     let receiver_only_dts =
-        dts_fed_as_core && (caps.receiver.dts_core || caps.receiver.hbr) && !caps.audio_has("dts");
+        dts_fed_as_core && (caps.receiver.dts_core || caps.receiver.hbr_dts) && !caps.audio_has("dts");
     if receiver_only_dts {
         if !dp_audio.is_empty() {
             dp_audio.push(',');
@@ -405,7 +405,7 @@ fn profile_with(
     // adding them to `add-transcode-target` (`profile_for_delivery` never enters here).
     if receiver_only_dts {
         audio_limits.push_str(&audio_limit("dca", "audio.channels", plx_os::devcaps::DTS_HD_CHANNELS));
-        if caps.receiver.hbr {
+        if caps.receiver.hbr_dts {
             audio_limits.push_str(&audio_limit("dca", "audio.samplingRate", 192_000));
         } else {
             audio_limits.push_str(&format!(
@@ -2410,7 +2410,7 @@ mod tests {
         let base = Caps::assumed();
         let admitted = base
             .clone()
-            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true, hbr: false });
+            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false });
         let dp = super::profile_for(&admitted);
         let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
         let forced = super::forced_direct_profile_for(&admitted);
@@ -2432,7 +2432,7 @@ mod tests {
         let base = Caps::assumed();
         let admitted = base
             .clone()
-            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: false, hbr: true });
+            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: false, hbr: true, hbr_dts: true });
         let dp = super::profile_for(&admitted);
         let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
         let forced = super::forced_direct_profile_for(&admitted);

@@ -111,6 +111,8 @@ int plx_kadp_feed_renderer_interposer(uintptr_t a0, uintptr_t a1, uintptr_t a2, 
     __asm__(KADP_FEED_RENDERER_SYMBOL);
 int plx_kadp_feed_available(void);
 void plx_kadp_feed_set_armed(int armed);
+extern int plx_lgao_feed_available(void);
+extern void plx_lgao_feed_set_armed(int armed);
 extern int plx_receiver_feed(uintptr_t handle, struct plx_lx_aud_render_feed *param,
                              uintptr_t a2, uintptr_t a3, KADP_FeedRendererFn real);
 
@@ -291,11 +293,13 @@ static int kadp_try_resolve(void) {
     return 0;
 }
 
+/* Either renderer seam: this one, or `lgaudiosink`'s on webOS 26 (src/lgao_feed.c). */
 int plx_kadp_feed_available(void) {
-    return kadp_try_resolve();
+    return kadp_try_resolve() || plx_lgao_feed_available();
 }
 
 void plx_kadp_feed_set_armed(int armed) {
+    plx_lgao_feed_set_armed(armed);
     if (armed) {
         if (!__atomic_load_n(&g_resolved_ok, __ATOMIC_ACQUIRE) && !kadp_try_resolve()) {
             return;

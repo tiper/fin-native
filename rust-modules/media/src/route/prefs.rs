@@ -1070,6 +1070,7 @@ pub fn set_receiver_offer(offer: plx_os::tv::sound::ReceiverOffer) {
         plx_os::tv::sound::ReceiverOffer::None => 0,
         plx_os::tv::sound::ReceiverOffer::DtsCore => 1,
         plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr => 2,
+        plx_os::tv::sound::ReceiverOffer::TrueHdHbr => 3,
     };
     RECEIVER_OFFER.store(v, std::sync::atomic::Ordering::Relaxed);
 }
@@ -1078,6 +1079,7 @@ pub fn receiver_offer() -> plx_os::tv::sound::ReceiverOffer {
     match RECEIVER_OFFER.load(std::sync::atomic::Ordering::Relaxed) {
         1 => plx_os::tv::sound::ReceiverOffer::DtsCore,
         2 => plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr,
+        3 => plx_os::tv::sound::ReceiverOffer::TrueHdHbr,
         _ => plx_os::tv::sound::ReceiverOffer::None,
     }
 }

@@ -6570,7 +6570,7 @@ mod flight_tests {
         );
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert!(crate::route::receiver_watch_active(&rig.ps));
         assert_eq!(spy.counts(), (1, 0), "downgrade preserves live watch");
@@ -6657,7 +6657,7 @@ mod flight_tests {
         assert_eq!(spy.counts(), (1, 0), "watch stays active during PendingDowngrade");
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
 
         // Once Load finishes, the very next frame downgrades cleanly to DtsCore on optical locally.
@@ -7039,7 +7039,7 @@ mod flight_tests {
         );
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert_eq!(spy.counts(), (1, 0), "downgrade keeps sound-output watch alive");
         assert!(!crate::route::flight_outstanding(), "downgrade reloads locally, not via server");

@@ -97,6 +97,10 @@ pub enum ReceiverOffer {
     DtsCore,
     /// DTS 5.1 core + high-bitrate eARC (DTS-HD MA / DTS:X, TrueHD / Atmos) on webOS 6 `liblxa` ARM.
     DtsCoreAndHbr,
+    /// High-bitrate eARC for TrueHD / Atmos alone, on webOS 26 (11.x) `lgaudiosink` ARM. DTS stays on
+    /// the regular path there: on an OLED65G33LA with a Sonos Arc, which takes no DTS-HD, the DTS core
+    /// bursts played as noise and the high-bitrate DTS carrier was silent.
+    TrueHdHbr,
 }
 
 impl ReceiverOffer {
@@ -109,14 +113,40 @@ impl ReceiverOffer {
     }
 
     pub const fn supports_hbr(self) -> bool {
+        matches!(self, Self::DtsCoreAndHbr | Self::TrueHdHbr)
+    }
+
+    pub const fn supports_hbr_dts(self) -> bool {
         matches!(self, Self::DtsCoreAndHbr)
+    }
+
+    /// What this offer admits on a receiver output, with the high-bitrate carrier active or not.
+    /// `dts_core` is off while it is active (#1784).
+    pub const fn admission(self, hbr: bool) -> crate::devcaps::ReceiverAdmission {
+        let hbr = hbr && self.supports_hbr();
+        crate::devcaps::ReceiverAdmission {
+            dts_core: !hbr && self.supports_dts_core(),
+            hbr,
+            hbr_dts: hbr && self.supports_hbr_dts(),
+        }
     }
 }
 
-/// Pure offer decision from probed audio stack, firmware major, and target architecture.
-/// webOS 5 `liblxa` ARM offers DTS 5.1 core; webOS 6 `liblxa` ARM adds high-bitrate eARC.
-pub const fn offer(stack: crate::devcaps::AudioStack, major: u32, arm: bool) -> ReceiverOffer {
-    if !arm || !matches!(stack, crate::devcaps::AudioStack::Liblxa) {
+/// Pure offer decision from probed audio stack, firmware major, target architecture, and whether the
+/// app's jail holds the `earc_route` node.
+/// webOS 5 `liblxa` ARM offers DTS 5.1 core; webOS 6 `liblxa` ARM adds high-bitrate eARC. webOS 26
+/// (11.x) `lgaudiosink` offers TrueHD alone, and only on a television prepared with the node: the
+/// carrier needs the lease there, and nothing else about the television says that it is rooted.
+pub const fn offer(
+    stack: crate::devcaps::AudioStack, major: u32, arm: bool, earc_node: bool,
+) -> ReceiverOffer {
+    if !arm {
+        return ReceiverOffer::None;
+    }
+    if matches!(stack, crate::devcaps::AudioStack::LgAudioSink) {
+        return if major == 11 && earc_node { ReceiverOffer::TrueHdHbr } else { ReceiverOffer::None };
+    }
+    if !matches!(stack, crate::devcaps::AudioStack::Liblxa) {
         return ReceiverOffer::None;
     }
     match major {
@@ -127,7 +157,7 @@ pub const fn offer(stack: crate::devcaps::AudioStack, major: u32, arm: bool) -> 
 }
 
 /// The offer for this television, computed once by the Bridge after device/capability probing.
-/// Debug builds honour the `receiveroffer` devtrigger (`core` / `hbr` / `none`) for host/W19H testing.
+/// Debug builds honour the `receiveroffer` devtrigger (`core` / `hbr` / `truehd` / `none`) for host/W19H testing.
 pub fn current_offer() -> ReceiverOffer {
     #[cfg(feature = "devtriggers")]
     if let Some(raw) = plx_base::devtrig::read("receiveroffer") {
@@ -136,6 +166,7 @@ pub fn current_offer() -> ReceiverOffer {
                 return ReceiverOffer::DtsCoreAndHbr;
             }
             "core" | "dtscore" | "dts_core" => return ReceiverOffer::DtsCore,
+            "truehd" => return ReceiverOffer::TrueHdHbr,
             "none" | "off" => return ReceiverOffer::None,
             _ => {}
         }
@@ -144,7 +175,18 @@ pub fn current_offer() -> ReceiverOffer {
         crate::devcaps::audio_stack(),
         crate::tv::device::info().major,
         cfg!(target_arch = "arm"),
+        earc_node_present(),
     )
+}
+
+/// Whether the jail holds [`EARC_ROUTE_DEV`], read once: the offer is asked for on the main thread,
+/// and a node added while the app runs counts from the next launch. Playback validates it again.
+fn earc_node_present() -> bool {
+    static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRESENT.get_or_init(|| {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::symlink_metadata(EARC_ROUTE_DEV).is_ok_and(|meta| meta.file_type().is_char_device())
+    })
 }
 
 /// Device node exposed by the external `earc_route` kernel module inside the app jail.
@@ -298,8 +340,15 @@ pub fn probe_earc_route_logged() -> bool {
     }
 }
 
+/// The `earc_route` lease value, the app renderer's index + 1: LG plays an app on decoder 0 where
+/// the sink is `lgaudiosink` (`ADEC0`, measured on webOS 11.2), on renderer 1 under `liblxa`.
+#[cfg(any(target_os = "linux", test))]
+fn lease_renderer(stack: crate::devcaps::AudioStack) -> &'static [u8] {
+    if matches!(stack, crate::devcaps::AudioStack::LgAudioSink) { b"1" } else { b"2" }
+}
+
 /// Acquire a live `earc_route` HBR kernel lease by validating `/dev/earc_route`, opening it
-/// without following symlinks, and writing `"2"`. Dropping the returned `File` releases the lease.
+/// without following symlinks, and writing [`lease_renderer`]. Dropping the returned `File` releases the lease.
 pub fn hbr_lease() -> std::io::Result<std::fs::File> {
     match probe_earc_route() {
         EarcRouteStatus::Ready { .. } => {}
@@ -341,7 +390,7 @@ pub fn hbr_lease() -> std::io::Result<std::fs::File> {
                 ));
             }
         }
-        file.write_all(b"2")?;
+        file.write_all(lease_renderer(crate::devcaps::audio_stack()))?;
         Ok(file)
     }
     #[cfg(not(target_os = "linux"))]
@@ -712,21 +761,42 @@ mod tests {
     }
 
     #[test]
+    fn the_lease_names_the_renderer_of_the_audio_stack() {
+        assert_eq!(super::lease_renderer(AudioStack::Liblxa), b"2");
+        assert_eq!(super::lease_renderer(AudioStack::LgAudioSink), b"1");
+    }
+
+    #[test]
+    fn a_truehd_only_offer_never_admits_dts() {
+        let offer = ReceiverOffer::TrueHdHbr;
+        assert!(offer.is_offered() && offer.supports_hbr());
+        assert!(!offer.supports_dts_core() && !offer.supports_hbr_dts());
+        let active = offer.admission(true);
+        assert!(active.hbr && !active.hbr_dts && !active.dts_core);
+        assert_eq!(offer.admission(false), crate::devcaps::ReceiverAdmission::NONE);
+    }
+
+    #[test]
     fn offer_gates_dts_core_on_webos_5_and_hbr_on_webos_6_liblxa_arm() {
-        assert_eq!(offer(AudioStack::Liblxa, 5, true), ReceiverOffer::DtsCore);
-        assert_eq!(offer(AudioStack::Liblxa, 6, true), ReceiverOffer::DtsCoreAndHbr);
+        assert_eq!(offer(AudioStack::Liblxa, 5, true, false), ReceiverOffer::DtsCore);
+        assert_eq!(offer(AudioStack::Liblxa, 6, true, false), ReceiverOffer::DtsCoreAndHbr);
         assert!(ReceiverOffer::DtsCore.supports_dts_core());
         assert!(!ReceiverOffer::DtsCore.supports_hbr());
         assert!(ReceiverOffer::DtsCoreAndHbr.supports_dts_core());
         assert!(ReceiverOffer::DtsCoreAndHbr.supports_hbr());
-        assert_eq!(offer(AudioStack::Liblxa, 4, true), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::Liblxa, 7, true), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::Liblxa, 8, true), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::Liblxa, 5, false), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::Liblxa, 6, false), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::LgAudioSink, 6, true), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::AudioSinkNew, 5, true), ReceiverOffer::None);
-        assert_eq!(offer(AudioStack::Unknown, 6, true), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Liblxa, 4, true, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Liblxa, 7, true, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Liblxa, 8, true, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Liblxa, 5, false, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Liblxa, 6, false, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::LgAudioSink, 6, true, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::LgAudioSink, 11, true, true), ReceiverOffer::TrueHdHbr);
+        assert_eq!(offer(AudioStack::LgAudioSink, 11, true, false), ReceiverOffer::None, "no node, no offer");
+        assert_eq!(offer(AudioStack::LgAudioSink, 11, false, true), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::LgAudioSink, 10, true, true), ReceiverOffer::None, "measured on 11.2 only");
+        assert_eq!(offer(AudioStack::Liblxa, 5, true, true), ReceiverOffer::DtsCore);
+        assert_eq!(offer(AudioStack::AudioSinkNew, 5, true, false), ReceiverOffer::None);
+        assert_eq!(offer(AudioStack::Unknown, 6, true, false), ReceiverOffer::None);
     }
 
     #[test]

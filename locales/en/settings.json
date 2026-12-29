@@ -1796,7 +1796,7 @@
     "description": "Playback settings row for sending DTS 5.1 core or high-bitrate eARC audio to a compatible receiver."
   },
   "settings.playback.receiver_audio.copy": {
-    "value": "Requires Direct Play Auto and Standard. DTS 5.1 core: webOS 5/6 ARC or optical. High-bitrate eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): rooted webOS 6 with earc_route. Stops and reopens if sound output changes.",
+    "value": "Requires Direct Play Auto and Standard. DTS 5.1 core: webOS 5/6 ARC or optical. High-bitrate eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): rooted webOS 6 (26: TrueHD only) with earc_route. Stops and reopens if sound output changes.",
     "description": "Explanation shown for the receiver audio passthrough setting."
   },
   "settings.playback.receiver_audio.off": {

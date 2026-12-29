@@ -399,7 +399,7 @@
   "settings.playback.intro_skip.copy": "Disattivato nasconde il pulsante. Manuale propone di saltare l’introduzione. Automatico la salta dopo cinque secondi, salvo che tu scelga di guardarla. Il valore viene salvato per questo profilo.",
   "settings.playback.credits_skip.copy": "Disattivato nasconde Salta titoli di coda. Manuale mantiene i controlli attuali. Automatico salta dopo cinque secondi, salvo che tu scelga di guardare i titoli. L’episodio successivo e il suo conto alla rovescia si impostano separatamente.",
   "settings.playback.receiver_audio": "Passthrough al ricevitore",
-  "settings.playback.receiver_audio.copy": "Richiede Direct Play Automatico e Standard. Core DTS 5.1: webOS 5/6, ARC o ottico. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 con root ed earc_route. Si interrompe e si riapre se cambia l'uscita audio.",
+  "settings.playback.receiver_audio.copy": "Richiede Direct Play Automatico e Standard. Core DTS 5.1: webOS 5/6, ARC o ottico. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 (26: TrueHD) con root ed earc_route. Si interrompe e si riapre se cambia l'uscita audio.",
   "settings.playback.receiver_audio.off": "Disattivato",
   "settings.playback.receiver_audio.core": "Core DTS 5.1",
   "settings.playback.receiver_audio.hbr": "eARC ad alto bitrate",

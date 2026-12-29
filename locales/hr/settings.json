@@ -399,7 +399,7 @@
   "settings.playback.intro_skip.copy": "„Isključeno” skriva gumb za preskakanje. „Ručno” prikazuje gumb „Preskoči uvod”. „Automatski” preskače nakon pet sekundi, osim ako odaberete „Gledaj uvod”. Sprema se za ovaj profil.",
   "settings.playback.credits_skip.copy": "„Isključeno” skriva „Preskoči odjavnu špicu”. „Ručno” zadržava kontrole. „Automatski” preskače nakon pet sekundi, osim ako odaberete „Gledaj odjavnu špicu”. Sljedeća epizoda i odbrojavanje podešavaju se zasebno.",
   "settings.playback.receiver_audio": "Prolaz zvuka na prijamnik",
-  "settings.playback.receiver_audio.copy": "Zahtijeva Izravnu reprodukciju „Automatski“ i „Standardno“. DTS 5.1: webOS 5/6, ARC/optički. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): rootani webOS 6 i earc_route. Zaustavlja se i ponovno otvara ako se promijeni izlaz zvuka.",
+  "settings.playback.receiver_audio.copy": "Zahtijeva Izravnu reprodukciju „Automatski“ i „Standardno“. DTS 5.1: webOS 5/6, ARC/optički. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): rootani webOS 6 (26: TrueHD) i earc_route. Zaustavlja se i ponovno otvara ako se promijeni izlaz zvuka.",
   "settings.playback.receiver_audio.off": "Isključeno",
   "settings.playback.receiver_audio.core": "DTS 5.1 jezgra",
   "settings.playback.receiver_audio.hbr": "eARC visoke brzine",

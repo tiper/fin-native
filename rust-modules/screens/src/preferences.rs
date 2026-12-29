@@ -860,12 +860,14 @@ fn effective_receiver_audio(
 ) -> ReceiverAudio {
     match (stored, offer) {
         (ReceiverAudio::Hbr, plx_os::tv::sound::ReceiverOffer::DtsCore) => ReceiverAudio::DtsCore,
+        (ReceiverAudio::DtsCore, plx_os::tv::sound::ReceiverOffer::TrueHdHbr) => ReceiverAudio::Off,
         _ => stored,
     }
 }
 fn receiver_audio_options(offer: plx_os::tv::sound::ReceiverOffer) -> &'static [ReceiverAudio] {
     match offer {
         plx_os::tv::sound::ReceiverOffer::DtsCore => &[ReceiverAudio::Off, ReceiverAudio::DtsCore],
+        plx_os::tv::sound::ReceiverOffer::TrueHdHbr => &[ReceiverAudio::Off, ReceiverAudio::Hbr],
         plx_os::tv::sound::ReceiverOffer::None
         | plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr => &ReceiverAudio::LADDER,
     }

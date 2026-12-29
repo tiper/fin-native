@@ -399,7 +399,7 @@
   "settings.playback.intro_skip.copy": "Desactivado oculta el botón. Manual permite saltar la introducción. Automático la salta tras cinco segundos, salvo que elijas Ver introducción. Se guarda para este perfil.",
   "settings.playback.credits_skip.copy": "Desactivado oculta Saltar créditos. Manual conserva los controles actuales. Automático salta tras cinco segundos, salvo que elijas Ver créditos. El siguiente episodio y su cuenta atrás se configuran por separado.",
   "settings.playback.receiver_audio": "Paso de audio al receptor",
-  "settings.playback.receiver_audio.copy": "Requiere Reproducción directa Automático y Estándar. Núcleo DTS 5.1: webOS 5/6, ARC u óptico. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 con root y earc_route. Se detiene y reabre si cambia la salida de sonido.",
+  "settings.playback.receiver_audio.copy": "Requiere Reproducción directa Automático y Estándar. Núcleo DTS 5.1: webOS 5/6, ARC u óptico. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 (26: TrueHD) con root y earc_route. Se detiene y reabre si cambia la salida de sonido.",
   "settings.playback.receiver_audio.off": "Desactivado",
   "settings.playback.receiver_audio.core": "Núcleo DTS 5.1",
   "settings.playback.receiver_audio.hbr": "eARC de alta tasa",

@@ -362,7 +362,7 @@
   "settings.playback.intro_skip.copy": "Desactivat amaga el botó. Manual permet ometre la introducció. Automàtic l'omet al cap de cinc segons, tret que triïs Veure la introducció. Es desa per a aquest perfil.",
   "settings.playback.credits_skip.copy": "Desactivat amaga el botó. Manual manté els controls actuals. Automàtic salta els crèdits al cap de cinc segons, tret que triïs «Mira els crèdits».",
   "settings.playback.receiver_audio": "Pas directe al receptor",
-  "settings.playback.receiver_audio.copy": "Requereix Reproducció directa Automàtic i Estàndard. Nucli DTS 5.1: webOS 5/6, ARC o òptic. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 amb root i earc_route. S'atura i es reobre si canvia la sortida.",
+  "settings.playback.receiver_audio.copy": "Requereix Reproducció directa Automàtic i Estàndard. Nucli DTS 5.1: webOS 5/6, ARC o òptic. eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): webOS 6 (26: TrueHD) amb root i earc_route. S'atura i es reobre si canvia la sortida.",
   "settings.playback.receiver_audio.off": "Desactivat",
   "settings.playback.receiver_audio.core": "Nucli DTS 5.1",
   "settings.playback.receiver_audio.hbr": "eARC d'alta taxa de bits",

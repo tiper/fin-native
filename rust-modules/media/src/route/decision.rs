@@ -9389,10 +9389,7 @@ pub fn withdraw_receiver_with_fallback(
                         .map_or_else(plx_os::devcaps::assumed_shared, |r| r.attempt());
                     let core_only_caps = (*base_caps)
                         .clone()
-                        .with_receiver_admission(plx_os::devcaps::ReceiverAdmission {
-                            dts_core: true,
-                            hbr: false,
-                        });
+                        .with_receiver_admission(offer.admission(false));
                     let playable_without_hbr = audio_direct_plays_track_with(
                         &core_only_caps,
                         ps.direct_play_mode,
@@ -18526,7 +18523,7 @@ mod companion_coderabbit_tests {
         let base_caps = Caps::assumed();
         let admitted_caps = base_caps
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false });
         assert!(audio_direct_plays_with(
             &admitted_caps,
             DirectPlayMode::Auto,
@@ -18990,7 +18987,7 @@ mod companion_coderabbit_tests {
         assert!(!stream_pcm_is_lossy(&ps));
         assert_eq!(
             ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: false, hbr: true },
+            ReceiverAdmission { dts_core: false, hbr: true, hbr_dts: true },
             "active HBR on eARC leaves dts_core off (#1784)"
         );
         assert!(
@@ -19016,7 +19013,7 @@ mod companion_coderabbit_tests {
         );
         assert_eq!(
             ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert_eq!(stream_pcm(&ps), Some(Ok(PcmFormat::STEREO_48K)));
         assert_eq!(spy.counts(), (1, 0), "downgrade keeps watch active for optical");

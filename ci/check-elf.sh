@@ -106,6 +106,26 @@ else
   ok "KADP_AUDIO_FeedRenderer exported GLOBAL/DEFAULT"
 fi
 
+echo "== lgaudiosink module interposers =="
+# src/lgao_feed.c defines libaabase's `module_appsrc_push_data` and `module_appsrc_push_event` on Feed
+# builds, so libgstlgaudiosink's R_ARM_JUMP_SLOTs bind here on webOS 26. The rule is the one above.
+for LGAO_HOOK in module_appsrc_push_data module_appsrc_push_event; do
+  LGAO_ROWS=$(awk -v symbol="$LGAO_HOOK" '$8 == symbol || index($8, symbol "@") == 1 { n++ } END { print n + 0 }' <<<"$DYN_SYMS")
+  LGAO_DEFINED=$(awk -v symbol="$LGAO_HOOK" '$8 == symbol && $4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" { n++ } \
+                      END { print n + 0 }' <<<"$DYN_SYMS")
+  if [ "$PLAYBACK_MODE" = uri ]; then
+    [ "$LGAO_ROWS" -eq 0 ] || fail "URI backend exports Feed $LGAO_HOOK in .dynsym"
+    if grep -Fq "$LGAO_HOOK" <<<"$RELOCS"; then
+      fail "URI backend has a Feed $LGAO_HOOK relocation"
+    fi
+    ok "no Feed $LGAO_HOOK hook or relocation"
+  else
+    [ "$LGAO_ROWS" -eq 1 ] && [ "$LGAO_DEFINED" -eq 1 ] \
+      || fail "$LGAO_HOOK interposer: .dynsym must define $LGAO_HOOK exactly once (FUNC GLOBAL DEFAULT) and import no versioned copy (src/lgao_feed.c, LGAO_FEED_LDFLAG)"
+    ok "$LGAO_HOOK exported GLOBAL/DEFAULT"
+  fi
+done
+
 echo "== no libc ioctl interposer =="
 # Regression guard against exporting a global libc `ioctl` interposer: high-bitrate eARC
 # substitution interposes `KADP_AUDIO_FeedRenderer` directly (src/kadp_feed.c) and must never

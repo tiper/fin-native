@@ -425,7 +425,7 @@
   "settings.playback.intro_skip.copy": "사용 안 함은 건너뛰기 버튼을 숨깁니다. 수동은 ‘오프닝 건너뛰기’ 버튼을 표시합니다. 자동은 ‘오프닝 보기’를 선택하지 않으면 5초 후 건너뜁니다. 이 프로필에 저장됩니다.",
   "settings.playback.credits_skip.copy": "사용 안 함은 ‘크레딧 건너뛰기’를 숨깁니다. 수동은 현재 크레딧 컨트롤을 유지합니다. 자동은 ‘크레딧 보기’를 선택하지 않으면 5초 후 건너뜁니다. 다음에 재생할 항목은 다음 에피소드 설정을 따르며, 다음 재생 카운트다운은 별개입니다.",
   "settings.playback.receiver_audio": "리시버 오디오 패스스루",
-  "settings.playback.receiver_audio.copy": "직접 재생 자동과 표준 엔진이 필요합니다. DTS 5.1 코어: webOS 5/6 ARC 또는 광출력. 고비트레이트 eARC(DTS-HD MA/DTS:X, TrueHD/Atmos): earc_route가 있는 루팅된 webOS 6. 사운드 출력이 바뀌면 멈췄다가 다시 엽니다.",
+  "settings.playback.receiver_audio.copy": "직접 재생 자동과 표준 엔진이 필요합니다. DTS 5.1 코어: webOS 5/6 ARC 또는 광출력. 고비트레이트 eARC(DTS-HD MA/DTS:X, TrueHD/Atmos): earc_route가 있는 루팅된 webOS 6 (26: TrueHD). 사운드 출력이 바뀌면 멈췄다가 다시 엽니다.",
   "settings.playback.receiver_audio.off": "끔",
   "settings.playback.receiver_audio.core": "DTS 5.1 코어",
   "settings.playback.receiver_audio.hbr": "고비트레이트 eARC",

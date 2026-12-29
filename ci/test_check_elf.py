@@ -17,6 +17,11 @@ HOOK_ROW = f"1: 00000000 16 FUNC GLOBAL DEFAULT 1 {HOOK}\n"
 KADP_HOOK = "KADP_AUDIO_FeedRenderer"
 KADP_ROW = f"6: 00010480 64 FUNC GLOBAL DEFAULT 13 {KADP_HOOK}\n"
 KADP_IMPORT_ROW = f"7: 00000000 0 FUNC GLOBAL DEFAULT UND {KADP_HOOK}@LIBKADAPTOR (2)\n"
+LGAO_DATA_HOOK = "module_appsrc_push_data"
+LGAO_EVENT_HOOK = "module_appsrc_push_event"
+LGAO_DATA_ROW = f"10: 00010500 64 FUNC GLOBAL DEFAULT 13 {LGAO_DATA_HOOK}\n"
+LGAO_EVENT_ROW = f"11: 00010540 64 FUNC GLOBAL DEFAULT 13 {LGAO_EVENT_HOOK}\n"
+LGAO_ROWS = LGAO_DATA_ROW + LGAO_EVENT_ROW
 IOCTL_ROW = "8: 000104c0 32 FUNC GLOBAL DEFAULT 13 ioctl\n"
 IOCTL_IMPORT_ROW = "9: 00000000 0 FUNC GLOBAL DEFAULT UND ioctl@GLIBC_2.4 (2)\n"
 # src/exit.c's `exit` as the executable's .dynsym shows it (a definition prints bare), and the import
@@ -71,7 +76,7 @@ def defaults():
     return {key: {"output": value} for key, value in {
         "readelf:-h": "Class: ELF32\nMachine: ARM\nFlags: soft-float\nType: EXEC\n",
         "readelf:-A": "Tag_CPU_arch: v7\n",
-        "readelf:--dyn-syms": HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW,
+        "readelf:--dyn-syms": HOOK_ROW + KADP_ROW + LGAO_ROWS + EXIT_ROW + ACCESS_ROW,
         "readelf:-rW": "No relocations\n",
         "readelf:-l": "  LOAD 0x000000 0x00010000 0x00010000\n",
         "readelf:-n": "Build ID: " + "a" * 40 + "\n",
@@ -156,6 +161,9 @@ class ElfGateTests(unittest.TestCase):
             ("hook", lambda spec: spec["readelf:--dyn-syms"].update(output=HOOK_ROW + EXIT_ROW + ACCESS_ROW), "callbackFunctionHook"),
             ("kadp", lambda spec: spec["readelf:--dyn-syms"].update(output=KADP_ROW + EXIT_ROW + ACCESS_ROW), "KADP_AUDIO_FeedRenderer"),
             ("kadp reloc", lambda spec: spec["readelf:-rW"].update(output=KADP_HOOK + "\n"), "KADP_AUDIO_FeedRenderer"),
+            ("lgao data", lambda spec: spec["readelf:--dyn-syms"].update(output=LGAO_DATA_ROW + EXIT_ROW + ACCESS_ROW), LGAO_DATA_HOOK),
+            ("lgao event", lambda spec: spec["readelf:--dyn-syms"].update(output=LGAO_EVENT_ROW + EXIT_ROW + ACCESS_ROW), LGAO_EVENT_HOOK),
+            ("lgao reloc", lambda spec: spec["readelf:-rW"].update(output=LGAO_DATA_HOOK + "\n"), LGAO_DATA_HOOK),
             ("player", lambda spec: spec["readelf:-d"].update(output="Shared library: [libalpha.so]\nShared library: [libplayerAPIs.so.1]\n"), "Feed library"),
             ("pipeline", lambda spec: spec["readelf:-d"].update(output="Shared library: [libalpha.so]\nShared library: [libpf-1.0.so.1]\n"), "Feed library"),
         ]:
@@ -288,7 +296,7 @@ class ElfGateTests(unittest.TestCase):
                 ("local", HOOK_ROW + KADP_ROW + "2: 00010440 8 FUNC LOCAL DEFAULT 13 exit\n" + ACCESS_ROW)]:
             with self.subTest(label=label):
                 spec = defaults()
-                spec["readelf:--dyn-syms"]["output"] = rows
+                spec["readelf:--dyn-syms"]["output"] = rows + LGAO_ROWS
                 result = self.run_gate(spec)
                 self.assertNotEqual(result.returncode, 0, "exit interposer drift was allowed: " + result.stdout)
                 self.assertIn("libc exit interposer", result.stdout)
@@ -304,7 +312,7 @@ class ElfGateTests(unittest.TestCase):
                 ("local", HOOK_ROW + KADP_ROW + EXIT_ROW + "4: 00010460 120 FUNC LOCAL DEFAULT 13 access\n")]:
             with self.subTest(label=label):
                 spec = defaults()
-                spec["readelf:--dyn-syms"]["output"] = rows
+                spec["readelf:--dyn-syms"]["output"] = rows + LGAO_ROWS
                 result = self.run_gate(spec)
                 self.assertNotEqual(result.returncode, 0, "access interposer drift was allowed: " + result.stdout)
                 self.assertIn("libc access interposer", result.stdout)
@@ -320,10 +328,30 @@ class ElfGateTests(unittest.TestCase):
                 ("local", HOOK_ROW + f"6: 00010480 64 FUNC LOCAL DEFAULT 13 {KADP_HOOK}\n" + EXIT_ROW + ACCESS_ROW)]:
             with self.subTest(label=label):
                 spec = defaults()
-                spec["readelf:--dyn-syms"]["output"] = rows
+                spec["readelf:--dyn-syms"]["output"] = rows + LGAO_ROWS
                 result = self.run_gate(spec)
                 self.assertNotEqual(result.returncode, 0, "kadp interposer drift was allowed: " + result.stdout)
                 self.assertIn("KADP_AUDIO_FeedRenderer interposer", result.stdout)
+
+    def test_lgaudiosink_interposers_must_each_be_defined_once_in_feed_builds(self):
+        base = HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW
+        for hook, row, other in ((LGAO_DATA_HOOK, LGAO_DATA_ROW, LGAO_EVENT_ROW),
+                                 (LGAO_EVENT_HOOK, LGAO_EVENT_ROW, LGAO_DATA_ROW)):
+            imported = f"12: 00000000 0 FUNC GLOBAL DEFAULT UND {hook}@LIBAABASE (2)\n"
+            for label, rows in [
+                    ("missing", ""),
+                    ("only imported", imported),
+                    ("defined and imported", row + imported),
+                    ("defined twice", row + row),
+                    ("a data object", row.replace("FUNC", "OBJECT")),
+                    ("undefined without a version", row.replace(" 13 ", " UND ")),
+                    ("local", row.replace("GLOBAL", "LOCAL"))]:
+                with self.subTest(hook=hook, label=label):
+                    spec = defaults()
+                    spec["readelf:--dyn-syms"]["output"] = base + other + rows
+                    result = self.run_gate(spec)
+                    self.assertNotEqual(result.returncode, 0, "lgaudiosink interposer drift was allowed: " + result.stdout)
+                    self.assertIn(hook + " interposer", result.stdout)
 
     def test_ioctl_may_be_imported_but_must_never_be_defined(self):
         for mode, base in (("both", defaults), ("feed", defaults), ("uri", uri_defaults)):

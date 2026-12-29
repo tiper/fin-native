@@ -83,13 +83,14 @@ setting. If it sounds slow or deep on a soundbar, see [the troubleshooting note]
 [Receiver audio passthrough](../README.md#receiver-passthrough-experimental) separately opts into
 DTS 5.1 core passthrough on webOS 5 and 6 (`liblxa`, for optical and legacy HDMI ARC; over eARC,
 webOS 6 marks PCM output as linear PCM), or high-bitrate eARC (DTS-HD MA / DTS:X and TrueHD /
-Atmos) on rooted webOS 6 sets with the external `earc_route` module. When HBR is active over eARC,
+Atmos) on rooted webOS 6 sets with the external `earc_route` module. Rooted webOS 26 sets with that
+module offer high-bitrate eARC for TrueHD / Atmos only; their DTS stays on the regular audio path. When HBR is active over eARC,
 plain DTS 5.1 stays on the regular audio path (native TV decode where restored, or server
-conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; optical output and ARC without
-`earc_route` still use DTS 5.1 core. Use Direct Play **Auto** and the **Standard** playback engine.
+conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; on webOS 6, optical output and ARC without
+`earc_route` still use DTS 5.1 core. webOS 26 never offers DTS 5.1 core, on any output. Use Direct Play **Auto** and the **Standard** playback engine.
 The TV and receiver must be configured for passthrough; the app cannot enable it for them. If the
 TV's sound output changes or is not suitable during playback, or if the eARC lease or seam cannot
-be opened, playback steps down to DTS 5.1 core on optical or stops and reopens on the regular
+be opened, playback steps down to DTS 5.1 core on optical (webOS 5 and 6) or stops and reopens on the regular
 audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagrams (including
 High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
 [playback routing decision trees](playback-routing.md).
