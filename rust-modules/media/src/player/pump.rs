@@ -1342,7 +1342,11 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     if !ps.readout().seek_preroll() {
         super::restore_preroll_volume(pa);
     }
-    settle_paused_seek(ps, pa, now);
+    // An Engine under the failure read-out is done: no preroll, no seek-prime Play and no re-pause
+    // on a pipeline whose source failed (0.11.0-rc.3: a Pause 3 s after the failure opened one).
+    if ps.readout().state() != PlaybackState::Error {
+        settle_paused_seek(ps, pa, now);
+    }
     // An Engine that failed for good last frame: let go of its pipeline and the video plane.
     if super::route_start::release_failed_engine(ps, pa) {
         return;
@@ -3392,6 +3396,161 @@ mod flight_tests {
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "still, a frame later");
     }
 
+    /// 0.11.0-rc.3 (`rk=3101`): an in-place seek zeroes `FEED_SHARED.frames` so only post-seek frames
+    /// count; when the reopen then fails for good (HTTP 404 / transport failure) before a post-seek
+    /// frame lands, `player::state` must still report `Error` over the interrupted seek (not
+    /// `Seeking`), and `release_failed_engine` must release the failed Engine and its video plane
+    /// because the session DID show a picture (`seen_frame == Some(true)`).
+    #[test]
+    fn a_terminal_error_right_after_an_in_place_seek_still_releases_the_pipeline() {
+        const SEEK_TARGET_NS: i64 = 229_000_000_000;
+        let mut rig = Rig::direct(0);
+        FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
+        FEED_SHARED.frames.store(10, Relaxed);
+        FEED_SHARED.seen_frame.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        rig.frame();
+        let epoch = engine_epoch(&mut rig);
+
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, SEEK_TARGET_NS);
+        for _ in 0..20 {
+            rig.frame();
+            if rig.pa.engine().is_some_and(|e| e.flushed) {
+                break;
+            }
+        }
+        assert!(
+            rig.pa.engine().is_some_and(|e| e.flushed),
+            "the in-place seek is armed"
+        );
+        assert_eq!(FEED_SHARED.frames.load(Relaxed), 0, "the in-place seek zeroed frames");
+        assert_eq!(crate::player::seen_frame(&rig.ps), Some(true), "the session did show a picture");
+        assert_eq!(engine_epoch(&mut rig), epoch, "in place, not a reload");
+        assert!(!crate::route::flight_outstanding());
+
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        let cause_before = crate::player::error_for_test(&rig.ps).kind;
+        rig.frame();
+        assert_eq!(rig.ps.readout().state(), crate::player::PlaybackState::Error);
+        assert!(rig.ps.readout().seeking(), "the interrupted seek never landed");
+        assert_eq!(
+            crate::player::state(&rig.ps),
+            crate::player::PlaybackState::Error,
+            "the failure read-out outranks an interrupted seek"
+        );
+        assert!(!crate::route::flight_outstanding(), "no recovery rung for SourceFailed");
+
+        rig.frame();
+        assert!(
+            !rig.pa.is_live(),
+            "the failed Engine is released although the in-place seek zeroed frames"
+        );
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(crate::player::error_for_test(&rig.ps).kind, cause_before);
+        assert_eq!(
+            crate::route::unpresented_resume_ns(&rig.ps),
+            SEEK_TARGET_NS,
+            "a retry resumes where the viewer scrubbed to"
+        );
+    }
+
+    /// If the viewer scrubs a second time while an in-place seek is reopening and the source fails
+    /// before that newer seek runs, `playpos_ns` still holds the first target while `pending_seek`
+    /// holds the newer one. Returning `Error` over `Seeking` makes `loading(ps)` false, so
+    /// `intended_pos_known_ns` must still honor `unconfirmed_seek_target()` before teardown clears
+    /// it — Try Again resumes at the viewer's latest scrub target, not the superseded first one.
+    #[test]
+    fn a_terminal_error_after_a_second_unapplied_seek_preserves_the_latest_target() {
+        const FIRST_SEEK_NS: i64 = 229_000_000_000;
+        const SECOND_SEEK_NS: i64 = 415_000_000_000;
+        let mut rig = Rig::direct(0);
+        FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
+        FEED_SHARED.frames.store(10, Relaxed);
+        FEED_SHARED.seen_frame.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        rig.frame();
+
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, FIRST_SEEK_NS);
+        for _ in 0..20 {
+            rig.frame();
+            if rig.pa.engine().is_some_and(|e| e.flushed) {
+                break;
+            }
+        }
+        assert!(rig.pa.engine().is_some_and(|e| e.flushed), "first in-place seek is armed");
+        assert_eq!(FEED_SHARED.playpos_ns.load(Relaxed), FIRST_SEEK_NS);
+
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, SECOND_SEEK_NS);
+        assert_eq!(rig.ps.readout().pending_seek(), Some(SECOND_SEEK_NS));
+        assert_eq!(FEED_SHARED.playpos_ns.load(Relaxed), FIRST_SEEK_NS);
+
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        rig.frame();
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(
+            crate::player::intended_pos_known_ns(&rig.ps),
+            Some(SECOND_SEEK_NS),
+            "Error makes loading() false, yet intended_pos_known_ns keeps the unapplied seek target"
+        );
+
+        rig.frame();
+        assert!(!rig.pa.is_live(), "the failed Engine is released");
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(
+            crate::route::unpresented_resume_ns(&rig.ps),
+            SECOND_SEEK_NS,
+            "a retry resumes at the viewer's latest scrub target, not the superseded first one"
+        );
+    }
+
+    /// 0.11.0-rc.3 (`rk=3101`): a Pause pressed after a terminal source failure on a kept
+    /// pre-picture Engine must not open a paused-seek preroll on the dead pipeline, and
+    /// `player::state` must keep reporting `Error` over the interrupted seek.
+    #[test]
+    fn a_pause_on_a_failed_engine_opens_no_preroll() {
+        const SEEK_TARGET_NS: i64 = 229_000_000_000;
+        let mut rig = Rig::direct(0);
+        FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, SEEK_TARGET_NS);
+        for _ in 0..20 {
+            rig.frame();
+            if rig.pa.engine().is_some_and(|e| e.flushed) {
+                break;
+            }
+        }
+        assert!(
+            rig.pa.engine().is_some_and(|e| e.flushed),
+            "the in-place seek is armed"
+        );
+
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.frame();
+        assert_eq!(rig.ps.readout().state(), crate::player::PlaybackState::Error);
+        assert_eq!(
+            crate::player::state(&rig.ps),
+            crate::player::PlaybackState::Error,
+            "the failure read-out outranks an interrupted seek"
+        );
+        assert!(!crate::route::flight_outstanding());
+        assert!(rig.pa.is_live(), "pre-picture policy keeps the Engine");
+
+        super::MID_SEEK_CLAIMS.store(0, Relaxed);
+        FEED_SHARED.reset_hls_clock_for_test();
+        assert!(crate::player::pause(&mut rig.ps, &mut rig.pa));
+        rig.frame();
+        rig.frame();
+        assert_eq!(
+            super::MID_SEEK_CLAIMS.load(Relaxed),
+            0,
+            "a failed Engine must not take the mid-seek preroll branch"
+        );
+        assert!(!FEED_TX.seek_preroll_active());
+        assert!(!rig.ps.readout().seek_preroll());
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+    }
+
     /// **A channel whose playlist stopped advancing for good ends in the read-out, and its
     /// conversion is never asked for** (PR #993 review). The maintainer's webOS 4.5 run: a direct
     /// play's stall was taken for a decode failure, the same recording was converted, and the
@@ -4817,9 +4976,10 @@ mod flight_tests {
     /// A conversion the server refuses ends on the read-out, once: the recovery flight flew (the
     /// frames between its dispatch and its landing kept the Engine and its spinner), the refusal
     /// asked for no further rung (a manual Original has no HLS contingency), and the route is still
-    /// the one the pipeline refused. A failure before any picture holds nothing the television
-    /// mistakes for playback, so [`release_failed_engine`](super::super::route_start::release_failed_engine)
-    /// leaves the Engine to the viewer's Back.
+    /// the one the pipeline refused. A failure before any picture this session (`frames == 0` and
+    /// no `seen_frame`) holds nothing the television mistakes for playback, so
+    /// [`release_failed_engine`](super::super::route_start::release_failed_engine) leaves the
+    /// Engine to the viewer's Back.
     #[test]
     fn a_refused_conversion_ends_on_the_read_out_and_keeps_the_engine() {
         let mut rig = dts_rig(Rig::new(40));
@@ -6917,6 +7077,7 @@ mod native_seek_pump_tests {
     impl Rig {
         pub(super) fn new(force_seek: Option<c_int>) -> Rig {
             crate::player::reset_session_for_test();
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_TX.reset();
             super::super::claim_hold::clear();
             ffi_host::reset_native_lifecycle_for_test();
@@ -7000,6 +7161,7 @@ mod native_seek_pump_tests {
             ffi_host::reset_native_lifecycle_for_test();
             ffi_host::force_clocksink_for_test(false);
             ffi_host::force_object_ready_for_test(false);
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -8468,6 +8630,7 @@ mod end_of_film_tests {
         fn drop(&mut self) {
             ffi_host::reset_native_lifecycle_for_test();
             ffi_host::force_clocksink_for_test(false);
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();

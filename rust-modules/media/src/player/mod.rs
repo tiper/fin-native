@@ -914,6 +914,13 @@ pub fn state(ps: &crate::route::PlaybackSession) -> PlaybackState {
     if !ps.backends().feed {
         return PlaybackState::Idle;
     }
+    // The pump's terminal read-out outranks a seek it interrupted: a source that failed between
+    // an in-place seek and its landing leaves the seek in flight for good (nothing lands it), and
+    // the failed Engine is kept or released only by `release_failed_engine`. Ranked below it, the
+    // viewer got a Seeking spinner over a dead Engine and the busy HUD's key rules (0.11.0-rc.3).
+    if ps.readout().state() == PlaybackState::Error {
+        return PlaybackState::Error;
+    }
     if ps.readout().seeking() {
         return PlaybackState::Seeking;
     }
@@ -2159,6 +2166,11 @@ pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> 
             || facts.status == Some(PlaybackState::Playing) {
             if let Some(position) = facts.position_ns { return Some(position); }
         }
+    } else if let Some(target_ns) = ps.readout().unconfirmed_seek_target() {
+        // An unconfirmed Feed seek target (including one interrupted by a terminal Error, where
+        // `state()` outranks `Seeking` and `loading()` is false) still names where the viewer
+        // scrubbed to so `release_failed_engine` and retry preserve their latest target.
+        return Some(target_ns);
     }
     let t = seek_display_ns(ps);
     if loading(ps) && t.is_some() {
