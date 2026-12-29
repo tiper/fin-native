@@ -2540,6 +2540,16 @@ pub enum VideoFraming {
     Vp9,
 }
 
+fn hold_before_keyframe(wait: &mut Option<u32>, is_key: bool) -> bool {
+    let Some(count) = wait else { return false };
+    if is_key {
+        *wait = None;
+        return false;
+    }
+    *count += 1;
+    true
+}
+
 impl VideoFraming {
     pub(crate) fn of_codec_id(id: c_int) -> Option<Self> {
         match id {
@@ -2549,6 +2559,12 @@ impl VideoFraming {
             AV_CODEC_ID_VP9 => Some(Self::Vp9),
             _ => None,
         }
+    }
+
+    // A length-prefixed H.264 file can start mid-GOP too. The decoder needs the
+    // parameter sets we send with the first keyframe before it can use other pictures.
+    fn initial_keyframe_wait(self) -> Option<u32> {
+        matches!(self, Self::AnnexB { hevc: false }).then_some(0)
     }
 
     /// The Load declaration this framing belongs with. The Load is sent before the demuxer opens the
@@ -8851,12 +8867,7 @@ pub fn demux(
                 // A start-code stream's own parameter sets, cached from the units that carry them so
                 // a keyframe without its own can take them (`annexb_h264_access_unit`).
                 let mut annexb_params = H264ParamSets::default();
-                // Such a stream can open mid-GOP (a capture cut where it was): pictures that need
-                // parameter sets the pipeline has not been given are held back until the first
-                // keyframe, here and after every seek, where the file is not a length-prefixed one
-                // whose first packet is a keyframe by construction. `Some(n)`: still waiting, `n`
-                // pictures held back so far.
-                let mut annexb_wait_key = (nal_input == NalInput::StartCodes).then_some(0u32);
+                let mut annexb_wait_key = framing.initial_keyframe_wait();
                 let mut annexb_rejected = 0u32;
 
                 let pkt = av_packet_alloc();
@@ -9048,29 +9059,19 @@ pub fn demux(
                         };
                         let is_key = kf.is_key();
                         let pts = pts_ns(pkt, vst);
-                        if nal_input == NalInput::StartCodes {
-                            // Neither a packet the framing refused (`aubuf` is empty) nor a picture
-                            // ahead of the first keyframe reaches the lane. A skipped packet also
-                            // skips this iteration's Auto Original bookkeeping below, which the next
-                            // packet runs; the run is bounded by a GOP, or by the audio lane's ceiling
-                            // (`NoUsableVideo`) for a stream with no keyframe at all.
-                            if aubuf.is_empty() {
-                                av_packet_unref(pkt);
-                                continue;
-                            }
-                            if let Some(held_back) = annexb_wait_key.as_mut() {
-                                if !is_key {
-                                    *held_back += 1;
-                                    av_packet_unref(pkt);
-                                    continue;
-                                }
-                                if *held_back > 0 {
-                                    session.media().record(&format!(
-                                        "ff: start-code stream: first keyframe after {held_back} video packets that needed parameter sets not yet seen"
-                                    ));
-                                }
-                                annexb_wait_key = None;
-                            }
+                        // Don't let a rejected packet open the gate. The audio queue ceiling
+                        // still bounds the wait if no usable video arrives (NoUsableVideo).
+                        let held_back = annexb_wait_key.unwrap_or(0);
+                        if (aubuf.is_empty() && (nal_input == NalInput::StartCodes || annexb_wait_key.is_some()))
+                            || hold_before_keyframe(&mut annexb_wait_key, is_key)
+                        {
+                            av_packet_unref(pkt);
+                            continue;
+                        }
+                        if held_back > 0 {
+                            session.media().record(&format!(
+                                "ff: H.264: skipped {held_back} video packets before the first keyframe"
+                            ));
                         }
                         if DIAG_FIRST.swap(false, Ordering::Relaxed) {
                             let n = aubuf.len().min(40);

@@ -1672,13 +1672,18 @@ fn feed_stream(
             crate::shared::vclock_ms(),
             shared.applied_rate_permille.load(Ordering::Relaxed),
         );
+        // A late first picture needs a full decode window before the clock can advance.
+        if es == 1 && key != 0 && VTOT.load(Ordering::Relaxed) == 0 {
+            eng.feed_pace.opening_video_pts = fp;
+        }
         if !eng.prime_play {
             let budget = if es == 1 {
                 MAX_FEED_AHEAD_NS
             } else {
                 MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
             };
-            if pres != PRES_NONE && fp - pres > budget {
+            let base = if es == 1 && clock_raw == 0 { pres.max(eng.feed_pace.opening_video_pts) } else { pres };
+            if base != PRES_NONE && fp - base > budget {
                 shared.dg_feed_state.store(4, Ordering::Relaxed); // waiting for a frame
                 break;
             }
