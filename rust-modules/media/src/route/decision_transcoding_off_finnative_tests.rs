@@ -9,13 +9,14 @@ fn a_play_is_worded_by_what_its_own_resolve_learned() {
     let _g = fresh_registry(&mut ps);
     let (port, requests, server) = plan_pms(2, MDE_DIRECTPLAY);
     let sid = plx_plex::plex::register_for_test("learned-late", "127.0.0.1", port, "tok", "cid");
+    let learn = |off| store_facts_for_test(sid, Subscription::Yes, "1.43.6", false, off);
+    learn(false);
     let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
-    assert_eq!(env.video_remux_only, None, "not known at the request");
     env.cached_item = Some(fourk_item(sid, vec![]));
-    store_facts_for_test(sid, Subscription::Yes, "1.43.6", false, true);
+    learn(true);
     let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-4k", "/library/parts/36013/1/file.mkv", "hevc", "ac3", &env);
     requests.recv_timeout(std::time::Duration::from_secs(15)).expect("the resolve's requests");
     server.join().unwrap();
-    assert_eq!(plan.video_remux_only, Some(true));
+    assert_eq!((env.video_remux_only, plan.video_remux_only), (Some(false), Some(true)));
     plx_plex::plex::reset_servers_for_test();
 }
