@@ -276,8 +276,8 @@ something.
   `num=601 Resource Allocation Error`, while the identical envelope carrying `"H265"` played in the
   same session, and a 1920x1080 H.264 declaration loaded in 117 ms. The rule now is exactly that
   measurement and no more: HEVC keeps 4K60; H.264 declares 1920x1080@60 when the session's widest
-  raster (`route::sink_max_raster` — source for direct play, min(source, ceiling) for any fixed-quality delivery (HLS or progressive), the
-  catalog's widest feasible actuator for Auto, since a rung commit never re-Loads) fits FHD, and
+  raster (`route::sink_max_raster` — source for direct play, min(source, ceiling) for any fixed-quality delivery (HLS or progressive) and any Live TV `FixedHls` conversion (which has no ABR rung climbing), the
+  catalog's widest feasible actuator for VOD Auto, since a rung commit never re-Loads) fits FHD, and
   stays 4K60 otherwise; the device table's per-codec row (`devcaps::Caps::{h264_row,hevc_row}`,
   frame rate included) clamps it only when the table was actually read. The `load:` line carries
   `max=WxH@F`, the pipeline echoes what it was handed as `smp_cb type=5`, and the pipeline tier

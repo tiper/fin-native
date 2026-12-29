@@ -2034,9 +2034,12 @@ The app retains the tune's HTTP status and distinguishes `Tuned`, `Busy` and `Fa
 Every other HTTP rejection, a transport failure, malformed JSON or a successful answer without a
 session remains a generic failure; the UI must not claim a cause that the response does not prove.
 
-The live decision's selected playlist also carries its own `Media.width`, `Media.height` and
-`Media.audioChannels`, parsed with the same lenient numeric handling as library decisions; missing
-values stay 0 (unknown). These output facts allow routing to check the actual stream against the
+The live decision's selected playlist reads `Media.width`, `Media.height` and
+`Media.audioChannels` with the same lenient numeric handling as library decisions, falling back to
+the video `Part.Stream` (`streamType == 1`) `width`/`height` when `Media` omits them (as PMS does
+on live streams without a SAR) so FHD/HD channels do not read as unknown and declare 4K60;
+dimensions stay 0 (unknown) only when both `Media` and the video stream omit them
+(`Media.audioChannels` has no stream fallback). These output facts allow routing to check the actual stream against the
 attempt's device capabilities and the feed HLS reader's H.264/AAC codec contract instead of
 assuming the measured channel represents every tuner. Direct play requires both; other codecs
 take the conversion route below, refusing video copy when the reader cannot accept the source

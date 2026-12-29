@@ -492,13 +492,21 @@ pub fn live_part_of(session: &LiveSession, decision: &super::MediaContainer) -> 
                 } else {
                     (String::new(), LiveAudio::Unknown)
                 };
+                let (width, height) = if media.width > 0 && media.height > 0 {
+                    (media.width, media.height)
+                } else {
+                    part.stream
+                        .iter()
+                        .find(|s| s.stream_type == 1 && s.width > 0 && s.height > 0)
+                        .map_or((media.width, media.height), |s| (s.width, s.height))
+                };
                 LivePlay {
                     part: format!("{}{LIVE_EDGE}", key.split_once('?').map_or(key, |(path, _)| path)),
                     vcodec: media.video_codec.clone(),
                     acodec,
                     audio,
-                    width: media.width,
-                    height: media.height,
+                    width,
+                    height,
                     channels: media.audio_channels,
                 }
             })
@@ -1020,6 +1028,24 @@ mod tests {
             let play = live_part_of(&session(), &decided(facts)).unwrap();
             assert_eq!((play.width, play.height, play.channels), expected);
         }
+    }
+
+    /// PMS omits `Media.width`/`Media.height` on Live TV direct-play decisions whose stream lacks a
+    /// SAR while still carrying `width`/`height` on the video `Part.Stream` (observed on 5 of 7
+    /// channels on k6lp, webOS 5.6.2). `live_part_of` must fall back to the video stream so 720p
+    /// and 1080p channels do not declare 4K60 and fail Load with `num=601`.
+    #[test]
+    fn the_live_part_falls_back_to_video_stream_dimensions_when_media_omits_them() {
+        let key = format!("{}/client/index.m3u8", session().key);
+        let decided = page(format!(r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{
+            "videoCodec":"h264","audioCodec":"aac",
+            "Part":[{{"key":"{key}","Stream":[
+                {{"streamType":1,"codec":"h264","width":"1280","height":720}},
+                {{"streamType":2,"codec":"aac","channels":2}}
+            ]}}]
+        }}]}}]}}}}"#).as_bytes());
+        let play = live_part_of(&session(), &decided).unwrap();
+        assert_eq!((play.width, play.height), (1280, 720));
     }
 
     /// A decision may list a version it did not pick ahead of the one it did (PR #993 review): the
