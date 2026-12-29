@@ -219,27 +219,42 @@ pub(super) fn write_partial(socket: &mut std::net::TcpStream, n: usize) {
     socket.write_all(&vec![0x55; n]).expect("partial body");
 }
 
-/// How long [`plan_pms`]'s server waits for the `n` requests it was told to expect.
+/// How long [`plan_pms`]'s server answers at most, whether or not it saw its requests.
 const PLAN_PMS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
 
-type PlanPms = (
-    i32,
-    std::sync::mpsc::Receiver<Vec<String>>,
-    std::thread::JoinHandle<()>,
-);
+type PlanPms = (i32, PlanRequests, std::thread::JoinHandle<()>);
+
+/// The requests a [`plan_pms`] server saw. Asking for them says the scenario has made its last one.
+pub(super) struct PlanRequests {
+    requests: std::sync::mpsc::Receiver<Vec<String>>,
+    finished: std::sync::mpsc::Sender<()>,
+}
+
+impl PlanRequests {
+    pub(super) fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<String>, std::sync::mpsc::RecvTimeoutError> {
+        // A server already past its deadline has published what it saw.
+        let _ = self.finished.send(());
+        self.requests.recv_timeout(timeout)
+    }
+}
 
 /// Loopback PMS that answers PlayQueue / PUT / `/decision` long enough for `build_stream`.
 ///
 /// **`n` is the exact number of requests the scenario makes, and the server enforces it.** It
-/// serves until it has seen `n`, then stops and publishes them; if its deadline passes first it
-/// PANICS (after publishing what it saw), so the caller's `server.join().unwrap()` fails the test
-/// naming the count it expected and the requests it got. A count that is too high used to be
-/// silent: the server sat out the whole deadline while the test held the crate-wide serial lock,
-/// every later test queued behind it, and the suite only paid the idle seconds (PR #446 found it
-/// at four requests where the code made three; six tests were doing it again at 8 s each). A
-/// scenario that legitimately makes FEWER requests under some outcomes says so with
-/// [`plan_pms_within`] with `exact = false`. A count that is too LOW is caught by the caller's own assertions, because
-/// the server stops answering at `n`.
+/// serves until it has seen `n` and the caller asks for them ([`PlanRequests`]), or its deadline
+/// passes; if it saw more or fewer, it PANICS (after publishing what it saw), so the caller's
+/// `server.join().unwrap()` fails the test naming the count it expected and the requests it got.
+/// `n` includes what the scenario leaves to a detached worker, such as a sidecar fetch: the server
+/// waits for it when counted, but may have stopped before it when not. A count that is too high
+/// used to be silent: the server sat out the whole deadline while the test held the crate-wide
+/// serial lock, every later test queued behind it, and the suite only paid the idle seconds (PR
+/// #446 found it at four requests where the code made three; six tests were doing it again at 8 s
+/// each). A scenario that legitimately makes FEWER requests under some outcomes says so with
+/// [`plan_pms_within`] with `exact = false`. A count that is too LOW used to be silent as well: the
+/// server stopped answering at `n`, so whichever requests raced in first decided the plan.
 pub(super) fn plan_pms(n: usize, mde_body: &'static [u8]) -> PlanPms {
     serve_plan_pms(n, mde_body, None, PLAN_PMS_DEADLINE, true, None)
 }
@@ -292,11 +307,13 @@ fn serve_plan_pms(
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().unwrap().port() as i32;
     let (tx, rx) = std::sync::mpsc::channel();
+    let (finished, asked) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
         let deadline = std::time::Instant::now() + deadline;
         let mut requests = Vec::new();
-        while requests.len() < n && std::time::Instant::now() < deadline {
+        let mut caller_finished = false;
+        while std::time::Instant::now() < deadline {
             match plx_base::testnet::accept(&listener) {
                 Ok((mut socket, _)) => {
                     let first = drain_http(&mut socket);
@@ -334,6 +351,11 @@ fn serve_plan_pms(
                     requests.push(first);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if caller_finished && requests.len() >= n {
+                        break;
+                    }
+                    // Checked on the next idle accept, so every request made before the call is counted.
+                    caller_finished |= asked.try_recv() != Err(std::sync::mpsc::TryRecvError::Empty);
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
                 Err(error) => panic!("accept plan request: {error}"),
@@ -347,8 +369,12 @@ fn serve_plan_pms(
              test sat idle holding the serial lock: either the code makes fewer requests than the \
              count says (fix the count) or a request that should be made is missing: {requests:#?}"
         );
+        assert!(
+            seen <= n,
+            "the mock PMS was told to expect {n} requests and saw {seen}: {requests:#?}"
+        );
     });
-    (port, rx, handle)
+    (port, PlanRequests { requests: rx, finished }, handle)
 }
 
 /// Selection is PMS state, not a promise made by a GET's query parameters.
