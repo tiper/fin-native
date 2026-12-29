@@ -223,9 +223,10 @@ fn remux_review_probe_installs_effective_selection_before_decision_and_start() {
     let _g = fresh_registry(&mut ps);
     assert!(plx_net::net::global_init() && crate::curlio::available());
     restore_quality(Quality::Auto);
-    // Cold client-rendered subtitles stay off server-side; an explicit burn remains a burn.
+    // Cold client-rendered subtitles keep the server's subtitle selection untouched (no spurious
+    // `subtitleStreamID=0` PUT) and suppress burn with `subtitles=none`; an explicit burn keeps 9.
     for burn in [0, 9] {
-        let (port, done, server) = selection_probe_pms(false, burn);
+        let (port, done, server) = selection_probe_pms(false, 9);
         let sid = plx_plex::plex::register_for_test("selection-probe", "127.0.0.1", port, "token", "selection-probe-client");
         plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Remote);
         let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
@@ -243,15 +244,16 @@ fn remux_review_probe_installs_effective_selection_before_decision_and_start() {
         let decision = requests.iter().position(|(r, _)| r.contains("/decision?") && !r.contains("hasMDE=1")).expect("probe decision");
         let put = requests.iter().position(|(r, _)| r.starts_with("PUT /library/parts/")).expect("selection PUT");
         assert!(put < decision, "PUT must precede probe decision: {requests:?}");
+        assert_eq!(query_param(&requests[put].0, "subtitleStreamID"), if burn == 0 { None } else { Some("9") }, "{requests:?}");
         let start = requests.iter().position(|(r, _)| r.contains("start.mkv")).expect("sample GET");
         assert!(decision < start);
         for index in [decision, start] {
             let (request, state) = &requests[index];
-            assert_eq!(*state, (2, burn), "effective PMS selection");
+            assert_eq!(*state, (2, 9), "effective PMS selection");
             assert_eq!(query_param(request, "audioStreamID"), Some("2"));
-            // Progressive requests omit zero; the prior PUT is what suppresses defaults.
+            // `subtitles=none` suppresses burning without writing `subtitleStreamID=0` on the Part.
             assert_eq!(query_param(request, "subtitleStreamID"), if burn == 0 { None } else { Some("9") });
-            assert_eq!(query_param(request, "subtitles"), if burn == 0 { None } else { Some("burn") });
+            assert_eq!(query_param(request, "subtitles"), if burn == 0 { Some("none") } else { Some("burn") });
         }
         assert!(plan.contract.remux && plan.url.contains("start.mkv"), "state-dependent sample must admit remux: {}", plan.url);
     }
@@ -267,7 +269,7 @@ fn remux_review_http_200_refusal_never_gets_media() {
     assert!(plx_net::net::global_init() && crate::curlio::available());
     let (port, done, server) = selection_probe_pms(true, 0);
     let sid = plx_plex::plex::register_for_test("refused-probe", "127.0.0.1", port, "token", "refused-probe-client");
-    let sample = measure_remote_remux(&plx_base::task::OffFrame::for_test(), plx_plex::plex::client_for(sid).unwrap(), &plx_os::devcaps::caps(), "rk", 0, "refused-session", 2, 0, false, 320, plx_plex::plex::AudioEnhancements::NONE).sample;
+    let sample = measure_remote_remux(&plx_base::task::OffFrame::for_test(), plx_plex::plex::client_for(sid).unwrap(), &plx_os::devcaps::caps(), "rk", 0, "refused-session", 2, plx_plex::plex::TranscodeSubtitles::None, 320, plx_plex::plex::AudioEnhancements::NONE).sample;
     done.send(()).unwrap();
     let requests = server.join().unwrap();
     assert!(sample.is_none());
@@ -1685,7 +1687,9 @@ fn an_undecodable_dts_only_file_does_not_direct_play_when_mde_says_it_may() {
         let mut ps = crate::route::PlaybackSession::IDLE;
         let _g = fresh_registry(&mut ps);
         assert!(plx_net::net::global_init());
-        let (port, rx, server) = plan_pms(4, MDE_DIRECTPLAY);
+        // When tracks are loaded, the remux PUT selects audioStreamID=29381 (4 requests);
+        // with no tracks loaded and subtitles untouched, the no-op PUT is omitted (3 requests, #1908).
+        let (port, rx, server) = plan_pms(if with_tracks { 4 } else { 3 }, MDE_DIRECTPLAY);
         let sid = plx_plex::plex::register_for_test("dts-only", "127.0.0.1", port, "token", "dts-only-client");
         let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
         let tracks = if with_tracks {
@@ -1918,7 +1922,7 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
     assert!(rig.store.run(MetadataCmd::PatchTracks { sid: rig.sid, rk: "m1".into(), pick: off }));
     let mut under_retry = ResolveEnv::snapshot(&rig.ps, rig.store.view(), rig.sid, "m1");
     under_retry.selection_before_retry = Some(SelectionBeforeRetry {
-        retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, sub_mode: SubMode::Track, memory: Vec::new(),
+        retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, subtitle_override_put: None, sub_mode: SubMode::Track, memory: Vec::new(),
     });
     assert!(under_retry.picks_in_force().is_empty(), "setup: the retry is planned under no pick");
     let attempt = rig.land(retry).expect("the retry's plan is playable");

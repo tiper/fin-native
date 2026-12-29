@@ -290,8 +290,8 @@ pub fn related(&self, rating_key: &str) -> Option<MediaContainer>;
 
 /// PUT /library/parts/{part_id}?allParts=1[&subtitleStreamID=…][&audioStreamID=…]
 /// The correct server-side stream selection (catalog #8). Returns the HTTP status. Both ids are
-/// optional on the wire: `subtitle_stream_id: None` omits the field (an audio-only write-back with
-/// no subtitle selected), `Some(0)` is Off.
+/// optional on the wire: `SubtitleSelection::Unchanged` omits `subtitleStreamID`, `Off` sends `0`,
+/// `Stream(id)` sends `id`.
 pub fn select_streams(&self, sel: &StreamSelection) -> i32;
 
 /// Direct-play target: http://host:port{part_key}?X-Plex-Token — for stream::http_open.
@@ -355,9 +355,8 @@ pub fn timeline(&self, report: &TimelineReport);
 ```rust
 pub struct StreamSelection {
     pub part_id: i64,
-    pub audio_stream_id: i64,    // 0 = keep server default (omit from query)
-    pub subtitle_stream_id: Option<i64>, // Some(0) = subs OFF, Some(id) = select, None = field omitted from the PUT (audio-only write-back)
-    pub all_parts: bool,         // true → allParts=1
+    pub audio_stream_id: i64,        // 0 = keep server default (omit from query)
+    pub subtitle: SubtitleSelection, // Unchanged = omit, Off = 0, Stream(id) = select id
 }
 
 /// Everything transcode_decision + transcode_start_url need. The Client fills in token,

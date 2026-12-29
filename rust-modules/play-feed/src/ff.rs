@@ -8628,7 +8628,7 @@ pub fn demux(
                 // from the original Part; this stream's own enumeration and ASS source would be
                 // replaced by it.
                 let side_owner = session.clock().side_subtitle_owner();
-                // ... unless this remux was asked for that very track (`TranscodeSpec::embed_subtitle_id`)
+                // ... unless this remux was asked for that very track (`TranscodeSubtitles::Embedded`)
                 // and carries it: then this demuxer pushes it, and the reader, still waiting for the
                 // anchor below, never opens the Part.
                 let carried = carried_ask.and_then(|ask| {

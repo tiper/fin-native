@@ -416,14 +416,15 @@ impl Client {
     /// PUT /library/parts/{id} — select the part's audio/subtitle streams SERVER-side (the
     /// transcoder encodes the SELECTED audio and burns the SELECTED subtitle; a query-param
     /// on the stream URL does NOT change them, only this PUT does). `subtitleStreamID` is sent
-    /// whenever the selection names one — `Some(0)` keeps subs OFF (suppresses a default-selected
-    /// burn) — and omitted for `None` (an audio-only write that must not move the subtitle);
-    /// `audioStreamID` only when the user switched, or when an applied remembered audio is written
-    /// back. Returns the HTTP status (route logs it).
+    /// only when [`SubtitleSelection::wire_id`] is `Some` — [`SubtitleSelection::Off`] sends `0`
+    /// for an explicit Off, [`SubtitleSelection::Stream`] sends the stream id, and
+    /// [`SubtitleSelection::Unchanged`] omits `subtitleStreamID` so the server's subtitle
+    /// selection (and auto-select eligibility) stays untouched. `audioStreamID` is sent whenever
+    /// positive. Returns the HTTP status (route logs it).
     #[track_caller]
     pub fn select_streams(&self, sel: &StreamSelection) -> i32 {
         let mut q = QueryBuilder::new(format!("/library/parts/{}", sel.part_id)).int("allParts", 1);
-        if let Some(subtitle) = sel.subtitle_stream_id {
+        if let Some(subtitle) = sel.subtitle.wire_id() {
             q = q.int("subtitleStreamID", subtitle);
         }
         let q = q.opt_int("audioStreamID", sel.audio_stream_id);
@@ -843,19 +844,21 @@ mod tests {
         );
     }
 
-    /// **The selection PUT's wire shape** (write-back, W5): `subtitleStreamID` rides the PUT only
-    /// when the selection names one — `0` is the viewer's Off and is still sent — and an
-    /// audio-only write that has no subtitle to keep omits it, so it cannot create an explicit Off.
+    /// **The selection PUT's wire shape** (write-back, W5, #1908): `subtitleStreamID` rides the
+    /// PUT only when [`SubtitleSelection`] names one — `Off` sends `0`, `Stream(id)` sends `id`,
+    /// and `Unchanged` omits it so it cannot create an explicit Off.
     #[cfg(feature = "devtriggers")]
     #[test]
     fn select_streams_sends_the_subtitle_only_when_the_selection_names_one() {
         use std::io::{Read, Write};
         use std::time::{Duration, Instant};
-        let cases: [(i64, Option<i64>, &[(&str, &str)], &[&str]); 4] = [
-            (36015, Some(55001), &[("audioStreamID", "36015"), ("subtitleStreamID", "55001")], &[]),
-            (36015, Some(0), &[("audioStreamID", "36015"), ("subtitleStreamID", "0")], &[]),
-            (36015, None, &[("audioStreamID", "36015")], &["subtitleStreamID"]),
-            (0, Some(55001), &[("subtitleStreamID", "55001")], &["audioStreamID"]),
+        use crate::plex::SubtitleSelection;
+        let cases: [(i64, SubtitleSelection, &[(&str, &str)], &[&str]); 5] = [
+            (36015, SubtitleSelection::Stream(55001), &[("audioStreamID", "36015"), ("subtitleStreamID", "55001")], &[]),
+            (36015, SubtitleSelection::Off, &[("audioStreamID", "36015"), ("subtitleStreamID", "0")], &[]),
+            (36015, SubtitleSelection::Unchanged, &[("audioStreamID", "36015")], &["subtitleStreamID"]),
+            (36015, SubtitleSelection::Stream(0), &[("audioStreamID", "36015")], &["subtitleStreamID"]),
+            (0, SubtitleSelection::Stream(55001), &[("subtitleStreamID", "55001")], &["audioStreamID"]),
         ];
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -882,7 +885,7 @@ mod tests {
             crate::plex::Origin::http("127.0.0.1", port as i32), "", "cid",
         );
         for (audio, subtitle, _, _) in cases {
-            let status = client.select_streams(&StreamSelection { part_id: 77, audio_stream_id: audio, subtitle_stream_id: subtitle });
+            let status = client.select_streams(&StreamSelection { part_id: 77, audio_stream_id: audio, subtitle });
             assert_eq!(status, 200);
         }
         let requests = server.join().unwrap();

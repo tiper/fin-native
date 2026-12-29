@@ -749,9 +749,14 @@ a dead source is **absent** from Home and states itself in its own library secti
 - **Track selection is server-side, via `PUT /library/parts/{id}`** (set the chosen audio/subtitle
   stream + subtitle burn), **not** query params on the stream URL. The server re-selects for the next
   decision; the client re-requests the part. See `[[audio-subtitle-track-switching]]`.
-  `StreamSelection.subtitle_stream_id` is an `Option<i64>`: `Some(0)` is Off, `None` omits the
-  parameter, which an audio-only write-back uses so it never creates an explicit Off (PMS deletes a
-  downloaded subtitle once the selection moves off it, `docs/pms-api.md`).
+  `StreamSelection.subtitle` is a [`SubtitleSelection`]: `Off` sends `subtitleStreamID=0` (only when
+  the viewer or an applied remembered Off explicitly chose Off), `Stream(id)` selects `id`, and
+  `Unchanged` omits `subtitleStreamID` so the server's subtitle selection and auto-select eligibility
+  stay untouched (PMS 1.43.6 permanently disables `autoSelectSubtitle` for a Part once `subtitleStreamID=0`
+  is written, and deletes a downloaded subtitle once the selection moves off it, `docs/pms-api.md`).
+  On `/decision` and `/start.*`, `TranscodeSpec.subtitles` (`TranscodeSubtitles`) emits `subtitles=none`
+  for `None` (suppressing any server-selected burn without a `subtitleStreamID=0` PUT), `subtitles=embedded`
+  for `Embedded(id)` (M11), and `subtitles=burn` for `Burn(id)`.
 - **Subtitles: assume client rendering, not the server.** WebVTT sidecars do **not** deliver on our
   progressive-MKV pipeline (they come back empty / 501), so during a transcode the only server option
   is **burn** — which is why direct-play + our own subtitle renderer (see `player/`) is the real
