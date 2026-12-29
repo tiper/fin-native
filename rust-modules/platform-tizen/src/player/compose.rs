@@ -960,7 +960,7 @@ mod tests {
                 video_bit_depth: None,
                 dolby_vision: plx_data::metadata::Dovi::default(),
                 dolby_vision_mode: Default::default(),
-                dolby_vision_base_layer_only: false,
+                dolby_vision_base_layer_only: false, dolby_vision_expected: false,
                 pipeline_drops_dts: false,
                 uri_opt_in: false,
                 standard: StandardDirectPlay {

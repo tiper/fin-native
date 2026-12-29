@@ -97,6 +97,9 @@ fn body(entry: EntryId, rk: &str) -> DetailScreen {
         cast: plx_ui::cards::Shelf::new(entry, plx_ui::cards::RowStyle::CAST), tabs: TabStrip::new(), season_pop: CtlPop::new(),
         ctl_pop: CtlPop::new(), disc_unfurl: [Spring::at(0.0); hero::DISCS], watchlist: plx_appkit::watchlist_disc::Disc::new(plx_data::catalog::Membership::Unknown), watchlist_hex: None,
         season_metrics: season::Metrics::new(), about_rows: about::Rows::new(),
+        opener_art: String::new(),
+        title_only: Default::default(),
+        backdrop_phase: Default::default(),
         ground: AmbientWash::flat(theme::SURFACE_APP), selected: None, spin_ms: 0.0,
         spin_phase: plx_machine::motion::Phase::default(),
         layout: std::cell::Cell::new(None),
@@ -357,6 +360,48 @@ fn reordered_detail_keys_activate_the_same_related_cast_and_episode_text_targets
         assert_eq!(rig.opened.len(), 1);
         assert!(rig.opened[0] == expected, "activation follows identity, never the stale local slot");
     }
+    test_store().run(MetadataCmd::Clear);
+}
+
+#[test]
+fn episode_caption_expands_its_own_still_and_cast_checks_the_person() {
+    let _guard = plx_base::testlock::serial();
+    let (d, rig) = boot();
+    let page = screen(&d);
+    let cx = d.page_cx(tick(32), page.entry, (), &rig.measure);
+    let focus = |located| Some(FocusKey { entry: page.entry, elem: page.key_of(located).unwrap() });
+    let text = focus(Located::Episode(0, episodes::Row::Text));
+    let still = focus(Located::Episode(0, episodes::Row::Still));
+    let episode = ContentArg::Detail { sid: ServerId::UNSET, rk: "e1".into() };
+    assert_eq!(page.child_opener(text, &cx, &episode).unwrap().0,
+        page.focused_rect(still, &cx, At::Drawn).unwrap());
+    assert!(page.child_opener(still, &cx, &episode).is_none());
+    assert!(page.child_opener(focus(Located::Episode(1, episodes::Row::Text)), &cx, &episode).is_none());
+    let person = ContentArg::Person { sid: ServerId::UNSET, key: "1".into(),
+        guid: "plex://person/1".into(), name: "Person 1".into(), thumb: String::new() };
+    assert!(page.child_opener(focus(Located::Cast(0)), &cx, &person).is_some());
+    assert!(page.child_opener(focus(Located::Cast(1)), &cx, &person).is_none());
+    test_store().run(MetadataCmd::Clear);
+}
+
+#[test]
+fn returning_to_a_card_keeps_focus_before_the_restore_request_is_admitted() {
+    let _guard = plx_base::testlock::serial();
+    let (mut d, mut rig) = boot();
+    let key = first(&d, related::RELATED_GROUP);
+    d.set_focus_in(Some(key), Some(related::RELATED_GROUP));
+    d.request(MachineId::Nav, NavOp::Push(Arg("b".into())));
+    plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(item("b", false)));
+    frame(&mut d, &mut rig, 32);
+    d.request(MachineId::Nav, NavOp::Pop);
+    frame(&mut d, &mut rig, 48);
+    assert_eq!(d.focus(), Some(key));
+    plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(item("a", false)));
+    let cx = d.page_cx(tick(64), key.entry, (), &rig.measure);
+    assert_eq!(screen(&d).reconcile(key, &cx), key, "before StoreChanged projects the shelf");
+    d.store_changed(StoreId::Metadata.ord(), 64);
+    frame(&mut d, &mut rig, 64);
+    assert_eq!(d.focus(), Some(key));
     test_store().run(MetadataCmd::Clear);
 }
 

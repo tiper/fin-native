@@ -136,6 +136,17 @@ pub struct MediaContainer {
         deserialize_with = "de_opt_i64"
     )]
     pub my_plex_subscription: Option<i64>,
+    /// `GET /` (the server root) only: has the server's owner enabled *Settings → Transcoder →
+    /// Disable video stream transcoding* (`TranscoderCanOnlyRemuxVideo=1`)? Present as `true` when
+    /// on and omitted when off on PMS 1.43.6.11212 (probed for both owner and guest tokens), and
+    /// lenient like every flag here because PMS string-encodes freely. Consumed by `serverinfo.rs`
+    /// only.
+    #[serde(
+        rename = "transcoderVideoRemuxOnly",
+        default,
+        deserialize_with = "de_opt_i64"
+    )]
+    pub transcoder_video_remux_only: Option<i64>,
     /// `GET /` only: the PMS build string ("1.43.3.10861-cd85035e7"). Diagnostics
     /// (`serverinfo.rs`); every other endpoint simply omits it.
     #[serde(default)]
@@ -895,6 +906,12 @@ pub struct Stream {
     pub key: String,
     #[serde(default)]
     pub codec: String,
+    /// Video stream only: pixel dimensions as PMS reports them on the stream (present on Live TV
+    /// direct-play decisions even when `Media.width`/`Media.height` are omitted).
+    #[serde(default, deserialize_with = "de_i64")]
+    pub width: i64,
+    #[serde(default, deserialize_with = "de_i64")]
+    pub height: i64,
     /// `/decision` only: this lane's verdict — `"directplay"` | `"transcode"` | `"copy"`.
     /// [`MediaPart::video_forbids_copy`] is the playback reader; a library metadata body omits it.
     #[serde(default)]

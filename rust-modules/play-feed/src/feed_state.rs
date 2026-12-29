@@ -41,6 +41,8 @@ pub const FEED_PACE_CAP_MS: u32 = 250;
 /// stop changing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FeedPace {
+    /// Base of the video feed window while the playback clock is still at zero.
+    pub(crate) opening_video_pts: i64,
     /// The last distinct `pres_fed` seen, and when it was first seen (player clock, ms).
     last: Option<(i64, u32)>,
 }

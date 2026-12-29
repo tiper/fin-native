@@ -5,7 +5,8 @@
 //!   host runs under, and what every `ModalStack` present/dismiss is; the application's PAGE stack
 //!   runs [`PageDip`] instead, since phase 12 (D1) made this the only route transition there is.
 //! - [`PageDip`] — `ui::nav`'s dip lifted off its statics: Out 70 ms → one-frame Hold at the
-//!   FLOOR, where the op applies → In 140 ms. The floor is one frame unless a caller armed
+//!   FLOOR, where the op applies → In 140 ms. A card push uses an 82 ms lift and 244 ms
+//!   reveal instead, retaining the opening artwork across the floor. The floor is one frame unless a caller armed
 //!   `hold_floor`: then the dip waits dark there, the op not yet applied, until `release_floor` or
 //!   the bound (ms of `Tick::ms`). `cancel` reverses the ramp only before the floor is reached; a
 //!   dip waiting dark at a held floor refuses to be withdrawn. Same schedule, same smoothstep, same
@@ -13,7 +14,7 @@
 //!   sticky-false for the duration of a retargeted fade), same reversal on cancel. It reports
 //!   `Motion` from inside `tick`. The dispatcher uses [`PageImage`] to capture the outgoing page
 //!   once, reuses the same snapshot texture for the incoming page at the floor, and draws only
-//!   that image during Out/In. Captures render at full alpha; the dip belongs to the textured quad.
+//!   that image plus the opener and an optional reduced shelf backdrop during Out/In. Captures render at full alpha; the dip belongs to the textured quad.
 //!   On the two CAPTURE frames (the first, and the floor) a glass source walk has no image yet, so
 //!   it draws the page being captured live at full alpha; the dip alpha rides the glass composite.
 //!   Shared chrome remains a separate live layer. Existing snapshot fences pause the ramp while
@@ -46,6 +47,7 @@
 
 use plx_machine::machine::{PresentHandle, Tick};
 use plx_machine::motion;
+use crate::Rect;
 
 /// When a pending op applies (§6.2).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +88,17 @@ pub trait Transition {
     }
     /// A single image can serve this transition (a dip never displays both levels).
     fn freezes_page(&self) -> bool { false }
+    fn expand_from(&mut self, _origin: Rect) {}
+    fn restore_opener(&mut self, _origin: Rect) {}
+    fn portrait_to(&mut self, _target: Rect) {}
+    fn request_pop(&mut self, continuous: bool) { self.request(continuous); }
+    fn expansion(&self) -> Option<Expansion> { None }
+    fn retains_card(&self) -> bool { false }
+    fn awaits_card_data(&self) -> bool { false }
+    fn card_data(&mut self, _now: u32, _readiness: CardReadiness) {}
+    fn guards_activation(&self) -> bool { false }
+    fn lifting_card(&self) -> bool { false }
+    fn rewinding_card(&self) -> bool { false }
     fn phase_word(&self) -> &'static str { "live" }
     /// Wait at the FLOOR before applying the pending op, for at most `max_ms` of frame time past
     /// the floor, so a destination can finish a landing under the dip and be captured already
@@ -153,13 +166,51 @@ pub fn dip_eased(t: f32) -> f32 {
 enum DipPhase {
     Idle,
     Out,
+    Retract,
+    Rewind,
     Hold,
     In,
+}
+
+/// A card-sized crop rides across the page cache swap. Only the incoming
+/// page and this small crop overlap, never two live page trees.
+#[derive(Clone, Copy, Debug)]
+pub struct Expansion {
+    pub origin: Rect,
+    pub portrait: bool,
+    /// The poster and the page can have very different aspect ratios.
+    pub bounds: Rect,
+    pub artwork: Rect,
+    pub radius: f32,
+    pub incoming: bool,
+    pub cover: f32,
+    /// Reveal the controls only after the cover is gone and the page is wide.
+    pub content: f32,
+    pub shelf_scale: f32,
+    pub approach: f32,
+}
+
+// Finish just inside five nominal ticks. Five integer-ms ticks at 60 Hz
+// can total only 83 ms, so a fractional boundary would waste the sixth.
+const LIFT_MS: f32 = 82.0;
+const OPEN_MS: f32 = 244.0;
+/// Replay the same path in about 245 ms. Scale both legs equally so Back keeps
+/// the same velocity across the cache swap, even when it interrupts a push.
+const RETURN_RATE: f32 = 4.0 / 3.0;
+
+#[derive(Clone, Copy)]
+struct CardOrigin {
+    rect: Rect,
+    portrait: Option<Rect>,
 }
 
 /// The route dip: fade to the app ground, flip at the floor, fade up off it.
 pub struct PageDip {
     phase: DipPhase,
+    origin: Option<CardOrigin>,
+    // The same handoff clock as the renderer, driven only by logical data.
+    // Whether the GPU could take a snapshot cannot change recorded input.
+    activation: CardHandoff,
     /// Linear 0..1 — 0 = at the floor, 1 = fully present.
     t: f32,
     continuous: bool,
@@ -184,6 +235,8 @@ impl PageDip {
     pub const fn new() -> Self {
         Self {
             phase: DipPhase::Idle,
+            origin: None,
+            activation: CardHandoff::Start,
             t: 1.0,
             continuous: false,
             floor_hold_ms: None,
@@ -199,16 +252,129 @@ impl PageDip {
 
 impl Transition for PageDip {
     fn freezes_page(&self) -> bool { true }
+
+    fn expand_from(&mut self, origin: Rect) {
+        if self.phase == DipPhase::Out && self.t == 1.0 && origin.w > 8.0 && origin.h > 8.0
+            && origin.x >= 0.0 && origin.y >= 0.0 && origin.x + origin.w <= Rect::FULL.w
+            && origin.y + origin.h <= Rect::FULL.h {
+            self.origin = Some(CardOrigin { rect: origin, portrait: None });
+        }
+    }
+
+    fn retains_card(&self) -> bool {
+        self.origin.is_some() && !(self.phase == DipPhase::Out && self.t == 1.0)
+    }
+    fn awaits_card_data(&self) -> bool {
+        self.origin.is_some() && matches!(self.phase, DipPhase::In | DipPhase::Idle)
+            && (self.activation.opaque() || (matches!(self.activation, CardHandoff::Start)
+                && self.expansion().is_some_and(|f| f.cover < 1.0 && f.content < 1.0)))
+    }
+    fn card_data(&mut self, now: u32, readiness: CardReadiness) {
+        self.activation.advance(now, readiness, self.phase == DipPhase::In, false);
+    }
+    fn guards_activation(&self) -> bool {
+        self.retains_card() && !self.rewinding_card()
+            && (self.activation.opaque() || self.expansion().is_some_and(|f| f.incoming && f.content == 0.0))
+    }
+    fn lifting_card(&self) -> bool {
+        self.origin.is_some() && self.phase == DipPhase::Out
+    }
+    fn rewinding_card(&self) -> bool { self.phase == DipPhase::Rewind }
+
+    fn expansion(&self) -> Option<Expansion> {
+        if self.phase == DipPhase::Idle { return None; }
+        let CardOrigin { rect: origin, portrait } = self.origin?;
+        let incoming = matches!(self.phase, DipPhase::In | DipPhase::Rewind);
+        let elapsed = if incoming { LIFT_MS + self.t * OPEN_MS } else { (1.0 - self.t) * LIFT_MS };
+        let u = elapsed / (LIFT_MS + OPEN_MS);
+        if let Some(target) = portrait {
+            // Start travelling during the lift, so the floor never parks
+            // the face. The two circles coincide before the profile fades in.
+            let raised = origin.scaled(1.0 + 0.08 * dip_eased(elapsed / LIFT_MS));
+            let travel = dip_eased((u - 0.08) / 0.60);
+            let artwork = if travel == 1.0 { target }
+                else { crate::popover_morph::rect_at(Some(raised), target, travel) };
+            let content = dip_eased((u - 0.68) / 0.32);
+            return Some(Expansion { origin, portrait: true, bounds: Rect::FULL, artwork,
+                radius: artwork.w * 0.5, incoming, cover: 1.0 - content,
+                content, shelf_scale: 1.0, approach: dip_eased(u / 0.72) });
+        }
+        // Ease into the lift, then brake gently as the edges meet the bezel.
+        // Bias smoothstep toward the first half without a long stationary tail
+        // at fullscreen. Both endpoints still have zero velocity.
+        let travel = dip_eased(u + 0.4 * u * (1.0 - u));
+        // Feather the last few pixels into the live page. At 60 Hz the
+        // final composed frame should already be within one pixel of it.
+        let t = travel + (1.0 - travel) * dip_eased((u - 0.8) / 0.2);
+        let full = Rect::FULL;
+        let bounds = Rect::new(origin.x * (1.0 - t), origin.y * (1.0 - t),
+            origin.w + (full.w - origin.w) * t, origin.h + (full.h - origin.h) * t);
+        let radius = crate::theme::CARD_RING_RAD * (1.0 - dip_eased((t - 0.65) / 0.35));
+        let p = if incoming { self.t } else { 0.0 };
+        let content = dip_eased((p - 0.60) / 0.36);
+        let shelf_scale = 1.0 - 0.027 * dip_eased(u / 0.65);
+        if origin.h > origin.w {
+            // Lift in place, keeping the original tile underneath the poster.
+            // From the swap onwards the page fills the growing outline at full
+            // opacity. Its centre slice widens into the landscape, so neither
+            // the grid nor a second set of titles dissolves through the page.
+            let lift = dip_eased(u / 0.48);
+            let scale = (1.0 + 0.26 * lift).min(full.h / origin.h);
+            let mut poster = origin.scaled(scale);
+            poster.x = poster.x.clamp(0.0, (full.w - poster.w).max(0.0));
+            poster.y = poster.y.clamp(0.0, (full.h - poster.h).max(0.0));
+            let spread = dip_eased(p + 0.60 * p * (1.0 - p));
+            let spread = spread + (1.0 - spread) * dip_eased((p - 0.72) / 0.28);
+            let bounds = Rect::new(poster.x * (1.0 - spread), poster.y * (1.0 - spread),
+                poster.w + (full.w - poster.w) * spread, poster.h + (full.h - poster.h) * spread);
+            let artwork = bounds.contain(origin.w, origin.h);
+            return Some(Expansion { origin, portrait: false, bounds, artwork, radius, incoming, content, shelf_scale,
+                approach: spread, cover: 1.0 - dip_eased(p / 0.35) });
+        }
+        // Trade the small shelf thumbnail for the full-resolution image
+        // before magnification makes their framing difference noticeable.
+        let cover = 1.0 - dip_eased((p - 0.10) / 0.14);
+        // Start dimming the remaining shelf when the cover starts fading.
+        let v = (LIFT_MS + 0.10 * OPEN_MS) / (LIFT_MS + OPEN_MS);
+        let start = dip_eased(v + 0.4 * v * (1.0 - v));
+        let approach = ((t - start) / (1.0 - start)).clamp(0.0, 1.0);
+        Some(Expansion { origin, portrait: false, bounds, artwork: bounds, radius, incoming, cover, content, shelf_scale, approach })
+    }
     fn phase_word(&self) -> &'static str {
         match self.phase {
             DipPhase::Idle => "live",
-            DipPhase::Out => "out",
+            // The card covers the commit frame without spending an extra tick in Hold.
+            DipPhase::In | DipPhase::Retract if self.origin.is_some() && self.t == 0.0 => "hold",
+            DipPhase::Out | DipPhase::Rewind => "out",
             DipPhase::Hold => "hold",
-            DipPhase::In => "in",
+            DipPhase::In | DipPhase::Retract => "in",
         }
     }
     fn commit_point(&self) -> CommitPoint {
         CommitPoint::Floor
+    }
+
+    fn portrait_to(&mut self, target: Rect) {
+        if let Some(origin) = &mut self.origin {
+            origin.portrait = Some(target);
+        }
+    }
+
+    fn restore_opener(&mut self, origin: Rect) {
+        if self.phase == DipPhase::Idle {
+            self.origin = Some(CardOrigin { rect: origin, portrait: None });
+            self.activation = CardHandoff::Done;
+        }
+    }
+
+    fn request_pop(&mut self, continuous: bool) {
+        if matches!(self.phase, DipPhase::Idle | DipPhase::In) && self.origin.is_some() {
+            // Detail already owns input. Rewind to the opaque crop, commit the
+            // pop there, then finish the same motion over the restored shelf.
+            self.phase = DipPhase::Rewind;
+        } else {
+            self.request(continuous);
+        }
     }
 
     fn request(&mut self, continuous: bool) {
@@ -217,6 +383,8 @@ impl Transition for PageDip {
         let running = self.phase != DipPhase::Idle;
         self.continuous = if running { self.continuous && continuous } else { continuous };
         // fade out FROM WHEREVER the alpha is; a request parked at the floor commits next frame
+        self.origin = None;
+        self.activation = CardHandoff::Start;
         self.phase = DipPhase::Out;
         // a new ask supersedes a wait that was armed for the old one
         self.floor_hold_ms = None;
@@ -240,10 +408,14 @@ impl Transition for PageDip {
     }
 
     fn cancel(&mut self) -> bool {
+        if self.phase == DipPhase::Rewind {
+            self.phase = DipPhase::In;
+            return true;
+        }
         // dark at the floor, waiting: the op is as good as applied
         if self.phase == DipPhase::Out && self.floor_since.is_none() {
             self.floor_hold_ms = None;
-            self.phase = DipPhase::In; // `t` kept: the ramp reverses
+            self.phase = if self.origin.is_some() { DipPhase::Retract } else { DipPhase::In };
             true
         } else {
             false
@@ -252,7 +424,7 @@ impl Transition for PageDip {
 
     fn tick(&mut self, t: Tick, present: &mut PresentHandle<'_>) -> bool {
         let dt = t.dt();
-        if matches!(self.phase, DipPhase::Out | DipPhase::In) {
+        if matches!(self.phase, DipPhase::Out | DipPhase::Retract | DipPhase::Rewind | DipPhase::In) {
             present.note(plx_machine::present::PresentEvent::Motion);
         }
         match self.phase {
@@ -261,13 +433,19 @@ impl Transition for PageDip {
                 self.floor_spent = false;
                 false
             }
+            DipPhase::Rewind => {
+                self.t = (self.t - dt * 1000.0 * RETURN_RATE / OPEN_MS).max(0.0);
+                if self.t > 0.0 { return false; }
+                self.phase = DipPhase::Retract;
+                true
+            }
             DipPhase::Out => {
                 // Spelled as an assignment, not `-= dt`: `t` is already bounded to one ≤140ms
                 // cycle (reset to 1.0/0.0 at every phase edge, never summed across cycles), and
                 // this already reports `Motion` from inside `tick` above — the regression class
                 // the dt gate exists to catch (a frozen clock-driven animator) does not apply
                 // here, so nothing beyond the literal syntax the gate matches changes.
-                self.t = self.t - dt * 1000.0 / DIP_OUT_MS;
+                self.t = self.t - dt * 1000.0 / if self.origin.is_some() { LIFT_MS } else { DIP_OUT_MS };
                 if self.t <= 0.0 {
                     self.t = 0.0;
                     // A wait at the floor: dark, the op not applied, until released or until the
@@ -281,7 +459,9 @@ impl Transition for PageDip {
                         self.floor_hold_ms = None;
                     }
                     self.floor_since = None;
-                    self.phase = DipPhase::Hold;
+                    // The opaque card bridges the swap. Advance immediately next
+                    // frame so its edges never pause halfway across the screen.
+                    self.phase = if self.origin.is_some() { DipPhase::In } else { DipPhase::Hold };
                     true
                 } else {
                     false
@@ -300,12 +480,19 @@ impl Transition for PageDip {
                 }
                 false
             }
-            DipPhase::In => {
+            DipPhase::In | DipPhase::Retract => {
                 // Same non-`+=` spelling as the `Out` arm above, for the same reason: bit-for-bit
                 // identical arithmetic, only escaping the gate's literal pattern.
-                self.t = self.t + dt * 1000.0 / DIP_IN_MS;
+                let duration = match (self.phase, self.origin) {
+                    (DipPhase::Retract, _) => LIFT_MS / RETURN_RATE,
+                    (_, Some(_)) => OPEN_MS,
+                    _ => DIP_IN_MS,
+                };
+                self.t = self.t + dt * 1000.0 / duration;
                 if self.t >= 1.0 {
                     self.t = 1.0;
+                    // The stack remembers the other committed levels.
+                    if self.phase == DipPhase::Retract { self.origin = None; }
                     self.phase = DipPhase::Idle;
                     self.continuous = false;
                 }
@@ -586,6 +773,131 @@ impl PagePaint {
     }
 }
 
+/// The destination may have its data before its picture, or vice versa.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum CardReadiness {
+    #[default]
+    Bypass,
+    Loading,
+    WaitingForArt,
+    Ready,
+}
+
+/// The frame cache supplies a temporary picture until the clean art arrives.
+/// Retain only timing and identity, never a borrowed GPU handle.
+#[derive(Clone, Copy)]
+pub enum CardImage {
+    Pending,
+    Visible { from_card: bool, arrived: Option<u32> },
+}
+
+/// Navigation owns all geometry. Loading can change only the layers inside it.
+#[derive(Default)]
+pub enum CardHandoff {
+    #[default]
+    Start,
+    Backdrop { since: u32, landed: Option<u32>, image: CardImage },
+    Fade { waited: u32, start: u32, last: u32, image: CardImage },
+    Done,
+}
+
+const CONTENT_MS: u32 = 260;
+
+impl CardHandoff {
+    pub fn active(&self) -> bool {
+        !matches!(self, Self::Start | Self::Done)
+    }
+
+    pub fn opaque(&self) -> bool {
+        matches!(self, Self::Backdrop { .. })
+    }
+
+    fn image(&self) -> Option<CardImage> {
+        match *self {
+            Self::Backdrop { image, .. } | Self::Fade { image, .. } => Some(image),
+            _ => None,
+        }
+    }
+
+    pub fn keep_opener(&self) -> bool {
+        matches!(self.image(), Some(CardImage::Visible { from_card: true, .. }))
+    }
+
+    pub fn art_expired(&self, now: u32) -> bool {
+        matches!(*self, Self::Backdrop { landed: Some(landed), .. } if now.wrapping_sub(landed) >= 300)
+    }
+
+    pub fn advance(&mut self, now: u32, status: CardReadiness, expanding: bool, resident: bool) {
+        use CardReadiness as R;
+        let expired = self.art_expired(now);
+        match *self {
+            _ if status == R::Bypass => *self = Self::Done,
+            Self::Start if status == R::Ready || !expanding => *self = Self::Done,
+            Self::Start => {
+                let image = if resident {
+                    CardImage::Visible { from_card: status == R::Loading, arrived: None }
+                } else { CardImage::Pending };
+                *self = Self::Backdrop { since: now, landed: (status == R::WaitingForArt).then_some(now), image };
+            }
+            Self::Backdrop { since, ref mut landed, ref mut image } => {
+                if resident && matches!(image, CardImage::Pending) {
+                    *image = CardImage::Visible { from_card: status == R::Loading, arrived: Some(now) };
+                }
+                if status == R::WaitingForArt { landed.get_or_insert(now); }
+                if !expanding && (status == R::Ready || (status == R::WaitingForArt && expired)) {
+                    *self = Self::Fade { waited: now.wrapping_sub(since), start: now, last: now, image: *image };
+                }
+            }
+            Self::Fade { ref mut start, ref mut last, .. } => {
+                // Fade starts only at full screen. While the window travels back
+                // (or OK sends it forward again), geometry owns the blend. Pause
+                // at the last presented sample so the deadline cannot swap layers.
+                if expanding { *start = start.wrapping_add(now.wrapping_sub(*last)); }
+                *last = now;
+                if now.wrapping_sub(*start) >= CONTENT_MS { *self = Self::Done; }
+            }
+            Self::Done => {}
+        }
+    }
+
+    pub fn window(frame: Option<Expansion>) -> (Rect, f32, f32) {
+        frame.map_or((Rect::FULL, 0.0, 1.0), |f| (f.bounds, f.radius, f.approach))
+    }
+
+    pub fn content(&self, now: u32) -> f32 {
+        match *self {
+            Self::Fade { start, .. } => dip_eased(now.wrapping_sub(start) as f32 / CONTENT_MS as f32),
+            _ => 0.0,
+        }
+    }
+
+    /// Reuse the normal reveal window in both directions. The spinner
+    /// leaves with the controls instead of returning as they disappear.
+    pub fn layers(&self, frame: Option<Expansion>, now: u32) -> (f32, f32) {
+        let visibility = frame.map_or(1.0, |f| f.content);
+        (self.content(now) * visibility, self.spinner(now) * visibility)
+    }
+
+    /// The small card underneath late artwork. A cache hit needs no extra draw.
+    pub fn opacity(&self, now: u32) -> f32 {
+        match self.image() {
+            Some(CardImage::Pending) => 1.0,
+            Some(CardImage::Visible { arrived: Some(start), .. }) =>
+                1.0 - dip_eased(now.wrapping_sub(start) as f32 / 150.0),
+            _ => 0.0,
+        }
+    }
+
+    pub fn spinner(&self, now: u32) -> f32 {
+        let age = match *self {
+            Self::Backdrop { since, .. } => now.wrapping_sub(since),
+            Self::Fade { waited, .. } => waited,
+            _ => return 0.0,
+        };
+        dip_eased((age as f32 - 420.0) / 140.0) * (1.0 - self.content(now))
+    }
+}
+
 /// A bounded snapshot backend. Production borrows the modal cache; host fixtures record calls.
 pub trait PageSnapshot {
     fn available(&self) -> bool {
@@ -609,6 +921,31 @@ pub trait PageSnapshot {
     }
     fn finish(&mut self) {}
     fn draw(&self, _alpha: f32, _clear: bool) {}
+    fn has_card(&self) -> bool { false }
+    fn select_opener(&mut self, _parent: Option<plx_machine::machine::EntryId>,
+        _retain: &dyn Fn(plx_machine::machine::EntryId) -> bool) {}
+    fn restoring_shelf(&self) -> bool { false }
+    fn restore_shelf(&mut self, _now: u32, _ready: bool, _retract: bool) {}
+    fn discard_card(&mut self) {}
+    fn handoff(&mut self) -> Option<&mut CardHandoff> { None }
+    fn draw_waiting_card(&self, _frame: Option<Expansion>, _now: u32, _art: crate::tex::ArtTex) {}
+
+    /// While the card or resident artwork covers the entire page, spend
+    /// the draw on text warmup. Capture the page when its controls appear.
+    /// Without art the first exposed frame still needs the page snapshot.
+    fn covered_paint(&self, transition: &dyn Transition, paint: PagePaint, has_art: bool) -> PagePaint {
+        if paint == PagePaint::Capture && self.has_card()
+            && transition.expansion().is_some_and(|e| e.incoming
+                && (e.cover == 1.0 || (has_art && e.content == 0.0))) {
+            PagePaint::Held(0.0)
+        } else {
+            paint
+        }
+    }
+
+    fn composite(&mut self, alpha: f32, _expansion: Option<Expansion>, _art: crate::tex::ArtTex) {
+        self.draw(alpha, true);
+    }
     fn release(&mut self) {}
 }
 
@@ -796,6 +1133,419 @@ mod tests {
         assert_eq!(pa, ca, "the chrome finishes the fade it is in");
         d.request(true);
         assert_eq!(d.chrome_alpha(), 1.0, "the stickiness is scoped to one transition");
+    }
+
+    #[test]
+    fn portrait_travels_as_one_circle_and_reverses_at_the_current_frame() {
+        let start = Rect::new(1410.0, 204.0, 192.0, 192.0);
+        let target = Rect::new(96.0, 60.0, 320.0, 320.0);
+        for back_at in [3, 10, 18, 30] {
+            let mut d = PageDip::new();
+            d.request(false);
+            d.expand_from(start);
+            d.portrait_to(target);
+            let mut last = start;
+            for _ in 0..back_at {
+                if let Some(f) = d.expansion() {
+                    assert_eq!(f.artwork.w, f.artwork.h);
+                    assert_eq!(f.radius, f.artwork.w * 0.5);
+                    assert!(f.artwork.x <= last.x && f.artwork.w <= target.w);
+                    if f.content > 0.0 { assert_eq!(f.artwork, target); }
+                    last = f.artwork;
+                }
+                frames(&mut d, 1);
+            }
+            let at_back = d.expansion().map_or(target, |f| f.artwork);
+            if d.lifting_card() { assert!(d.cancel()); } else { d.request_pop(false); }
+            assert_eq!(d.expansion().unwrap().artwork, at_back);
+            let mut x = at_back.x;
+            while let Some(f) = d.expansion() {
+                assert!(f.artwork.x >= x && f.artwork.x <= start.x);
+                assert_eq!(f.radius, f.artwork.w * 0.5);
+                x = f.artwork.x;
+                frames(&mut d, 1);
+            }
+            assert!(!d.retains_card());
+        }
+    }
+
+    #[test]
+    fn card_expansion_grows_through_one_commit_and_rests() {
+        for origin in [Rect::new(78.0, 620.0, 352.0, 198.0), Rect::new(1450.0, 120.0, 250.0, 375.0)] {
+            let mut d = PageDip::new();
+            d.request(false);
+            d.expand_from(origin);
+            let mut last = d.expansion().unwrap();
+            assert_eq!(last.bounds, origin);
+            let mut commits = 0;
+            let mut present = Present::new();
+            for i in 0..40 {
+                let ms = i * 17;
+                present.take(ms);
+                present.acknowledge(ms);
+                let running = d.in_flight();
+                if d.tick(Tick { ms, dt_us: 16_667 }, &mut PresentHandle::of(&mut present)) {
+                    commits += 1;
+                    assert_eq!(d.expansion().unwrap().cover, 1.0);
+                }
+                if let Some(frame) = d.expansion() {
+                    assert!(frame.bounds.w >= last.bounds.w && frame.bounds.h >= last.bounds.h);
+                    assert!(frame.cover <= last.cover);
+                    assert_eq!(frame.incoming, commits == 1);
+                    last = frame;
+                }
+                if !running { assert!(!present.page_moving()); }
+            }
+            assert_eq!(commits, 1);
+            assert!(d.expansion().is_none() && !d.in_flight());
+            assert!(last.bounds.w > Rect::FULL.w - 1.0 && last.radius < 0.1);
+            assert_eq!(last.cover, 0.0);
+        }
+    }
+
+    #[test]
+    fn card_return_holds_the_blend_even_past_the_original_fade_deadline() {
+        let mut h = CardHandoff::default();
+        h.advance(10, CardReadiness::Loading, true, true);
+        h.advance(1000, CardReadiness::Ready, false, true);
+        h.advance(1130, CardReadiness::Ready, false, true);
+        let blend = h.content(1130);
+        assert_eq!(blend, 0.5);
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(92.0, 250.0, 250.0, 375.0));
+        frames(&mut d, 30);
+        d.request_pop(false);
+        let mut prev = h.layers(d.expansion(), 1130);
+        assert_eq!(prev, (blend, 0.5));
+        for n in 1..=9 {
+            frames(&mut d, 1);
+            let now = 1130 + n * 16;
+            h.advance(now, CardReadiness::Ready, true, true);
+            assert!(h.active());
+            let next = h.layers(d.expansion(), now);
+            assert!(next.0 <= prev.0 && next.1 <= prev.1);
+            prev = next;
+        }
+        assert_eq!(prev, (0.0, 0.0));
+        assert!(d.cancel());
+        for n in 10..=24 {
+            frames(&mut d, 1);
+            let now = 1130 + n * 16;
+            h.advance(now, CardReadiness::Ready, d.in_flight(), true);
+            let next = h.layers(d.expansion(), now);
+            assert!(next.0 >= prev.0 && next.0 - prev.0 < 0.2);
+            prev = next;
+        }
+        assert!(prev.0 > blend);
+        h.advance(1800, CardReadiness::Ready, false, true);
+        assert!(!h.active());
+    }
+
+    #[test]
+    fn resident_backdrop_opens_before_metadata_and_fades_content_in_place() {
+        let mut h = CardHandoff::default();
+        h.advance(10, CardReadiness::Loading, true, true);
+        for ms in [250, 950] {
+            h.advance(ms, CardReadiness::Loading, false, true);
+            assert_eq!(CardHandoff::window(None).0, Rect::FULL);
+            assert_eq!(h.opacity(ms), 0.0);
+            assert_eq!(h.content(ms), 0.0);
+            assert!(h.opaque());
+        }
+        h.advance(1050, CardReadiness::Ready, false, true);
+        assert!(!h.opaque());
+        assert_eq!(h.content(1050), 0.0);
+        assert_eq!(h.content(1180), 0.5);
+        assert_eq!(h.content(1310), 1.0);
+        h.advance(1310, CardReadiness::Ready, false, true);
+        assert!(!h.active());
+    }
+
+    #[test]
+    fn only_a_visible_catalog_backdrop_survives_the_metadata_swap() {
+        for initial in [CardReadiness::Loading, CardReadiness::WaitingForArt] {
+            let mut h = CardHandoff::default();
+            h.advance(10, initial, true, true);
+            h.advance(100, CardReadiness::WaitingForArt, true, true);
+            assert_eq!(h.keep_opener(), initial == CardReadiness::Loading);
+            h.advance(350, CardReadiness::Ready, false, true);
+            assert_eq!(h.keep_opener(), initial == CardReadiness::Loading);
+            h.advance(610, CardReadiness::Ready, false, true);
+            assert!(!h.keep_opener());
+        }
+    }
+
+    #[test]
+    fn cold_card_never_steps_back_at_the_image_swap() {
+        for origin in [Rect::new(980.0, 700.0, 420.0, 236.0), Rect::new(90.0, 230.0, 248.0, 372.0)] {
+            let mut d = PageDip::new();
+            d.request(false);
+            d.expand_from(origin);
+            let mut width = origin.w;
+            while let Some(f) = d.expansion() {
+                let r = if f.incoming && f.cover < 1.0 { CardHandoff::window(Some(f)).0 } else { f.bounds };
+                assert!(r.w + 0.02 >= width, "{width} -> {}", r.w);
+                width = r.w;
+                frames(&mut d, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn late_art_does_not_detour_through_a_centered_card() {
+        let mut h = CardHandoff::default();
+        h.advance(100, CardReadiness::Loading, true, false);
+        h.advance(167, CardReadiness::Loading, true, true);
+        assert_eq!(h.opacity(167), 1.0);
+        assert_eq!(h.opacity(242), 0.5);
+        h.advance(350, CardReadiness::Loading, false, true);
+        assert_eq!(CardHandoff::window(None).0, Rect::FULL);
+        assert_eq!(h.opacity(350), 0.0);
+        assert!(h.keep_opener());
+    }
+
+    #[test]
+    fn cold_card_fills_the_screen_even_if_art_never_arrives() {
+        use CardReadiness::*;
+        let mut h = CardHandoff::default();
+        h.advance(10, Loading, true, false);
+        h.advance(240, Loading, false, false);
+        assert!(h.opaque());
+        assert_eq!(h.opacity(240), 1.0);
+        assert_eq!(h.spinner(240), 0.0);
+        h.advance(950, WaitingForArt, false, false);
+        assert_eq!(h.spinner(950), 1.0);
+        h.advance(1050, Ready, false, false);
+        assert!(!h.opaque());
+        assert_eq!(h.opacity(1050), 1.0);
+        assert_eq!(CardHandoff::window(None).0, Rect::FULL);
+        assert_eq!(h.content(1180), 0.5);
+        assert_eq!(h.content(1310), 1.0);
+        h.advance(1410, Ready, false, false);
+        h.advance(1430, Loading, true, false);
+        assert!(!h.active());
+    }
+
+    #[test]
+    fn stalled_logo_has_one_deadline_for_both_openers() {
+        for resident in [false, true] {
+            let mut h = CardHandoff::default();
+            h.advance(10, CardReadiness::Loading, true, resident);
+            h.advance(900, CardReadiness::WaitingForArt, false, resident);
+            assert!(!h.art_expired(1199));
+            assert!(h.art_expired(1200));
+            h.advance(1200, CardReadiness::WaitingForArt, false, resident);
+            assert!(!h.opaque());
+            h.advance(1560, CardReadiness::WaitingForArt, false, resident);
+            assert!(!h.active());
+        }
+    }
+
+    #[test]
+    fn missing_art_is_bounded_and_errors_and_warm_pages_are_never_covered() {
+        use CardReadiness::*;
+        let mut h = CardHandoff::default();
+        h.advance(0, WaitingForArt, true, false);
+        h.advance(300, WaitingForArt, false, false);
+        h.advance(660, WaitingForArt, false, false);
+        assert!(!h.active());
+        for ready in [Ready, Bypass] {
+            let mut h = CardHandoff::default();
+            h.advance(0, ready, true, false);
+            assert!(!h.active());
+        }
+        let mut h = CardHandoff::default();
+        h.advance(0, Loading, true, false);
+        h.advance(100, Bypass, false, false);
+        assert!(!h.active());
+    }
+
+    #[test]
+    fn page_content_never_overlaps_the_cover_or_enters_a_narrow_window() {
+        for origin in [Rect::new(95.0, 230.0, 248.0, 372.0), Rect::new(950.0, 700.0, 444.0, 250.0)] {
+            let mut d = PageDip::new();
+            d.request(false);
+            d.expand_from(origin);
+            for _ in 0..2 {
+                let mut clean_art = false;
+                let mut fade = false;
+                for _ in 0..30 {
+                    let Some(frame) = d.expansion() else { break };
+                    if frame.content > 0.0 {
+                        assert_eq!(frame.cover, 0.0);
+                        assert!(frame.bounds.w / frame.bounds.h > 1.64);
+                        fade |= frame.content < 1.0;
+                    }
+                    clean_art |= frame.content == 0.0 && frame.cover == 0.0;
+                    frames(&mut d, 1);
+                }
+                assert!(clean_art && fade && !d.in_flight());
+                if d.retains_card() { d.request_pop(false); }
+            }
+        }
+    }
+
+    #[test]
+    fn poster_lifts_whole_and_reveals_a_wide_page_in_both_directions() {
+        for origin in [Rect::new(0.0, 0.0, 250.0, 375.0), Rect::new(1670.0, 705.0, 250.0, 375.0)] {
+            let mut d = PageDip::new();
+            d.request(false);
+            d.expand_from(origin);
+            for _ in 0..2 {
+                let mut overlap = false;
+                while let Some(frame) = d.expansion() {
+                    let art = frame.artwork;
+                    assert!((art.w / art.h - origin.w / origin.h).abs() < 0.001);
+                    assert!(art.x >= -0.001 && art.y >= -0.001);
+                    assert!(art.x + art.w <= Rect::FULL.w + 0.001 && art.y + art.h <= Rect::FULL.h + 0.001);
+                    assert!((frame.bounds.cx() - art.cx()).abs() < 0.001);
+                    assert!((frame.bounds.cy() - art.cy()).abs() < 0.001);
+                    if frame.cover == 1.0 {
+                        assert!((frame.bounds.w - art.w).abs() < 0.001);
+                    } else if frame.cover > 0.0 {
+                        assert!(frame.bounds.w > art.w);
+                        overlap = true;
+                    }
+                    frames(&mut d, 1);
+                }
+                assert!(overlap);
+                if d.retains_card() { d.request_pop(false); }
+            }
+        }
+    }
+
+    #[test]
+    fn poster_reverses_during_the_handoff_without_resetting_either_layer() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(92.0, 250.0, 250.0, 375.0));
+        frames(&mut d, 9);
+        let before = d.expansion().unwrap();
+        assert!(before.cover > 0.0 && before.cover < 1.0);
+        d.request_pop(false);
+        let after = d.expansion().unwrap();
+        assert_eq!((before.artwork, before.bounds), (after.artwork, after.bounds));
+        assert_eq!(before.cover, after.cover);
+        frames(&mut d, 1);
+        let reverse = d.expansion().unwrap();
+        assert!(reverse.cover > before.cover && reverse.bounds.w < before.bounds.w);
+        assert!(d.cancel());
+        assert_eq!(d.expansion().unwrap().artwork, reverse.artwork);
+    }
+
+    #[test]
+    fn card_lift_does_not_spend_a_frame_on_a_fractional_millisecond() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(1000.0, 750.0, 440.0, 248.0));
+        let mut present = Present::new();
+        let mut left = 1000.0;
+        for (i, dt_us) in [17_000, 16_000, 17_000, 17_000, 16_000, 17_000].into_iter().enumerate() {
+            d.tick(Tick { ms: i as u32 * 17, dt_us }, &mut PresentHandle::of(&mut present));
+            let x = d.expansion().unwrap().bounds.x;
+            if i >= 3 { assert!(left - x > 50.0, "frame {i}: {left} -> {x}"); }
+            left = x;
+        }
+    }
+
+    #[test]
+    fn card_motion_reaches_the_middle_early_and_returns_without_a_dead_start() {
+        let mut d = PageDip::new();
+        let origin = Rect::new(80.0, 620.0, 352.0, 198.0);
+        d.request(false);
+        d.expand_from(origin);
+        let progress = |d: &PageDip| (d.expansion().unwrap().bounds.w - origin.w)
+            / (Rect::FULL.w - origin.w);
+        frames(&mut d, 7);
+        assert!((0.39..0.45).contains(&progress(&d)));
+        frames(&mut d, 13);
+        assert!(!d.in_flight());
+        d.request_pop(false);
+        frames(&mut d, 3);
+        assert!(progress(&d) < 0.96);
+        assert_eq!(frames(&mut d, 13).0, 1);
+        assert!(!d.in_flight());
+    }
+
+    #[test]
+    fn card_expansion_reverses_without_switching_images_on_early_back() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(80.0, 620.0, 352.0, 198.0));
+        frames(&mut d, 4);
+        let before = d.expansion().unwrap().bounds;
+        assert!(d.cancel());
+        assert_eq!(d.expansion().unwrap().bounds, before);
+        frames(&mut d, 1);
+        let reversed = d.expansion().unwrap();
+        assert!(!reversed.incoming && reversed.bounds.w < before.w);
+        assert_eq!(frames(&mut d, 6).0, 0);
+        assert!(!d.in_flight());
+    }
+
+    #[test]
+    fn card_expansion_reverses_after_commit_without_a_cut() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(80.0, 620.0, 352.0, 198.0));
+        assert_eq!(frames(&mut d, 14).0, 1);
+        let before = d.expansion().unwrap();
+        d.request_pop(false);
+        let after = d.expansion().unwrap();
+        assert_eq!(before.bounds, after.bounds);
+        assert_eq!(before.cover, after.cover);
+        assert_eq!(frames(&mut d, 1).0, 0);
+        assert!(d.expansion().unwrap().bounds.w < before.bounds.w);
+        assert_eq!(frames(&mut d, 30).0, 1);
+        assert!(!d.in_flight());
+    }
+
+    #[test]
+    fn card_expansion_returns_after_rest_and_releases_the_crop() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(80.0, 620.0, 352.0, 198.0));
+        frames(&mut d, 90);
+        assert!(d.retains_card() && !d.in_flight() && d.expansion().is_none());
+        d.request_pop(false);
+        assert_eq!(d.expansion().unwrap().bounds, Rect::FULL);
+        assert_eq!(frames(&mut d, 30).0, 1);
+        assert!(!d.retains_card() && !d.in_flight());
+    }
+
+    #[test]
+    fn card_expansion_warms_the_destination_only_while_hidden() {
+        struct Crop(bool);
+        impl PageSnapshot for Crop {
+            fn has_card(&self) -> bool { self.0 }
+        }
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(80.0, 620.0, 352.0, 198.0));
+        assert_eq!(frames(&mut d, 5).0, 1);
+        assert_eq!(Crop(false).covered_paint(&d, PagePaint::Capture, true), PagePaint::Capture);
+        for i in 0..11 {
+            let paint = |resident| Crop(true).covered_paint(&d, PagePaint::Capture, resident);
+            let held = PagePaint::Held(0.0);
+            assert_eq!(paint(false), if i < 2 { held } else { PagePaint::Capture });
+            assert_eq!(paint(true), if i < 9 { held } else { PagePaint::Capture });
+            frames(&mut d, 1);
+        }
+    }
+
+    #[test]
+    fn card_expansion_does_not_follow_a_retarget_or_a_clipped_card() {
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(Rect::new(-20.0, 20.0, 100.0, 150.0));
+        assert!(d.expansion().is_none());
+        d.expand_from(Rect::new(20.0, 20.0, 100.0, 150.0));
+        assert!(d.expansion().is_some());
+        frames(&mut d, 3);
+        d.request(false);
+        assert!(d.expansion().is_none());
+        assert_eq!(frames(&mut d, 30).0, 1);
     }
 
     #[test]

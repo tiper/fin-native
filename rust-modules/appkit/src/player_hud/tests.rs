@@ -1083,6 +1083,136 @@ fn every_app_refusal_reason_fits_the_reason_slot_in_every_language() {
     assert!(out.is_empty(), "app refusal reasons cut short:\n  {}", out.join("\n  "));
 }
 
+/// Every classified server-refusal start-failure reason (`2007`, `4010`-limit, `4010`-off) fits
+/// the two-line `StatusOverlay::REASON_W` reason slot, and the transcoding-off help note fits the
+/// two-line `CAPTION` note slot, in all 16 shipped languages with the TV's font advances.
+#[test]
+fn every_refusal_readout_fits_in_every_language() {
+    use plx_base::fontcov::advances::ShippedMeasure;
+    use plx_ui::fit::HEADROOM;
+    use plx_ui::text_view::TextView;
+    use plx_os::i18n::{language_on_this_thread_for_test, msg};
+    let mut out = Vec::new();
+    for language in plx_os::i18n::SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        for s in [
+            msg::widgets_reason_stream_limit(),
+            msg::widgets_reason_video_transcoding_limit(),
+            msg::widgets_reason_video_transcoding_off(),
+        ] {
+            let c = std::ffi::CString::new(s).unwrap();
+            if StatusOverlay::failed_reason_truncates(&c, &ShippedMeasure, HEADROOM) {
+                out.push(format!("{} reason: {s}", language.tag()));
+            }
+        }
+        let help = msg::widgets_reason_video_transcoding_off_help();
+        let fits = !TextView::new(help, theme::size::CAPTION, theme::TEXT_TERTIARY)
+            .h(plx_ui::label::HAlign::Center)
+            .max_lines(2)
+            .with_measure(&ShippedMeasure)
+            .truncates(StatusOverlay::REASON_W * HEADROOM);
+        if !fits {
+            out.push(format!("{} help: {help}", language.tag()));
+        }
+    }
+    assert!(out.is_empty(), "refusal read-outs cut short:\n  {}", out.join("\n  "));
+}
+
+/// Every live HUD refusal/withheld kicker sentence fits the narrowest compiled classic kicker cell
+/// (`title.kicker` / `title.main` across every compact slot and skip-pill variant) AND the
+/// kickerless fallback width, in all 16 shipped languages with `ShippedMeasure`.
+#[test]
+fn every_route_notice_fits_the_kicker_in_every_language() {
+    use crate::hud_format::compile::{DrawOp, SkipKind};
+    use crate::hud_format::Slot;
+    use plx_base::fontcov::advances::ShippedMeasure;
+    use plx_machine::machine::Measure;
+    use plx_media::route::{RefusalCause, RouteNoticeKind};
+    use plx_os::i18n::{language_on_this_thread_for_test, msg};
+    use plx_ui::fit::HEADROOM;
+
+    let classic_look = TitleLook::default();
+    let fallback_w = plx_ui::consts::SCR_W - 2.0 * classic_look.x;
+
+    // Verify route_notice_text maps each classified refusal cause distinctly.
+    assert_eq!(
+        super::route_notice_text(RouteNoticeKind::QualityRefused(RefusalCause::VideoTranscodingOff)),
+        msg::widgets_player_refused_video_transcoding_off()
+    );
+    assert_eq!(
+        super::route_notice_text(RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingLimit)),
+        msg::widgets_player_refused_video_transcoding_limit()
+    );
+    assert_eq!(
+        super::route_notice_text(RouteNoticeKind::AudioRefused(RefusalCause::StreamLimit)),
+        msg::widgets_player_refused_stream_limit()
+    );
+    assert_eq!(
+        super::route_notice_text(RouteNoticeKind::PreselectedSubtitleWithheld),
+        msg::widgets_tracks_sub_selected_note()
+    );
+
+    let kinds = [
+        RouteNoticeKind::SubtitleRefused(RefusalCause::StreamLimit),
+        RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingOff),
+        RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingLimit),
+        RouteNoticeKind::SubtitleRefused(RefusalCause::Unexplained),
+        RouteNoticeKind::AudioRefused(RefusalCause::Unexplained),
+        RouteNoticeKind::QualityRefused(RefusalCause::Unexplained),
+        RouteNoticeKind::EnhancementRefused(RefusalCause::Enhancement),
+        RouteNoticeKind::ChangeRefused(RefusalCause::Unexplained),
+        RouteNoticeKind::PreselectedSubtitleWithheld,
+    ];
+
+    let mut out = Vec::new();
+    for language in plx_os::i18n::SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        let compiled = super::loaded::load_classic("0.0.0-test", plx_os::i18n::current(), &ShippedMeasure).compiled;
+        let mut narrowest_classic = f32::MAX;
+        let mut kicker_size = classic_look.kicker_size;
+        let mut kicker_bold = true;
+        let inspect = |ops: &[DrawOp], narrowest: &mut f32, sz: &mut i32, bold: &mut bool| {
+            for op in ops {
+                if let DrawOp::Text { bind, rect, size, bold: b, .. } = op {
+                    if bind == "title.kicker" || bind == "title.main" {
+                        *narrowest = narrowest.min(rect.w);
+                        if bind == "title.kicker" {
+                            *sz = *size;
+                            *bold = b.at(|_| false);
+                        }
+                    }
+                }
+            }
+        };
+        for episode in [false, true] {
+            for slot in [Slot::Discs, Slot::UpNext] {
+                if let Some(st) = compiled.lookup(0, slot, true, episode, false) {
+                    inspect(&st.ops, &mut narrowest_classic, &mut kicker_size, &mut kicker_bold);
+                }
+            }
+            if let Some(st) = compiled.lookup(0, Slot::Skip, true, episode, false) {
+                for skip in [SkipKind::Intro, SkipKind::Credits] {
+                    inspect(&st.skip_variant(skip).ops, &mut narrowest_classic, &mut kicker_size, &mut kicker_bold);
+                }
+            }
+        }
+        assert!(narrowest_classic < f32::MAX, "classic kicker width must be measured");
+        let budget = narrowest_classic.min(fallback_w) * HEADROOM;
+        for kind in kinds {
+            let text = super::route_notice_text(kind);
+            let w_classic = ShippedMeasure.width_str(text, kicker_size, kicker_bold);
+            let w_fallback = ShippedMeasure.width_str(text, classic_look.kicker_size, true);
+            if w_classic > budget || w_fallback > fallback_w * HEADROOM {
+                out.push(format!(
+                    "{} {kind:?}: classic={w_classic:.1}px (budget {budget:.1}px), fallback={w_fallback:.1}px: {text:?}",
+                    language.tag()
+                ));
+            }
+        }
+    }
+    assert!(out.is_empty(), "HUD kicker notices overflow:\n  {}", out.join("\n  "));
+}
+
 /// **The read-out of an app refusal says whose refusal it was**: Direct Play Disabled reads as the
 /// policy's verdict (its sentence is the reason, no note repeats it, *Play automatically* leads), and
 /// no qualified backend reads as the build's (its own reason, no note, *Back*): neither is captioned

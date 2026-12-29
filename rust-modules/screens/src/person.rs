@@ -911,10 +911,17 @@ impl Page {
 
     // ---- draw ----
 
+    fn portrait_rect(&self, top: f32) -> Rect {
+        // The staged screen has no facts yet. Match its pending header
+        // until the first measure supplies the actual portrait diameter.
+        let d = if self.header.exp_d > 0.0 { self.header.exp_d } else { PORTRAIT_EXP };
+        Rect::new(MARGIN_X, top + self.header.portrait_y, d, d)
+    }
+
     fn draw_header(&self, p: Painter, person: &Person, focus_elem: Option<u32>, measure: &dyn plx_machine::machine::Measure) {
         let flow = self.header;
         let d = flow.exp_d;
-        let portrait = Rect::new(MARGIN_X, flow.portrait_y, d, d);
+        let portrait = self.portrait_rect(0.0);
         plx_ui::widgets::card(
             p,
             portrait,
@@ -1379,6 +1386,10 @@ impl<H: ContentLike + PersonLike> Machine<H> for PersonScreen {
 }
 
 impl<H: ContentLike + PersonLike> Screen<H> for PersonScreen {
+    fn transition_portrait(&self) -> Option<Rect> {
+        Some(self.page.portrait_rect(HEADER_TOP - self.stack.scroll()))
+    }
+
     fn focused_card<'a>(&self, cx: &Cx<'a, H>, focus: Option<plx_machine::machine::FocusKey<u32>>, at: Option<At>) -> Option<FocusedCard<'a>> {
         let item = self.focused_item(focus, cx)?;
         let placed = focus.zip(at).and_then(|(key, at)| Focusable::<H>::place(self, &key.elem, cx, at));
@@ -1627,6 +1638,18 @@ mod tests {
     /// Put the page's scroll at `scroll`, without gliding there.
     fn jump_to(s: &mut PersonScreen, scroll: f32) {
         s.stack.restore(&StackMemory { scroll, shelves: Vec::new() });
+    }
+
+    #[test]
+    fn portrait_target_follows_the_measured_header_and_scroll() {
+        let _serial = plx_base::testlock::serial();
+        let (_store, mut screen) = seed(2, 0);
+        let target = |s: &PersonScreen| Screen::<PersonHost>::transition_portrait(s).unwrap();
+        screen.page.header = HeaderFlow::default();
+        assert_eq!(target(&screen), Rect::new(MARGIN_X, HEADER_TOP, PORTRAIT_EXP, PORTRAIT_EXP));
+        screen.page.header = header_flow(false, "", false, false, false, &FixtureMeasure);
+        jump_to(&mut screen, 42.0);
+        assert_eq!(target(&screen), Rect::new(MARGIN_X, HEADER_TOP - 42.0, PORTRAIT_BARE, PORTRAIT_BARE));
     }
 
     /// The hold hint (`ui::hold_hint`) on a Person shelf card: it stands after the dwell on a

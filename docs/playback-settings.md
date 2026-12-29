@@ -83,13 +83,14 @@ setting. If it sounds slow or deep on a soundbar, see [the troubleshooting note]
 [Receiver audio passthrough](../README.md#receiver-passthrough-experimental) separately opts into
 DTS 5.1 core passthrough on webOS 5 and 6 (`liblxa`, for optical and legacy HDMI ARC; over eARC,
 webOS 6 marks PCM output as linear PCM), or high-bitrate eARC (DTS-HD MA / DTS:X and TrueHD /
-Atmos) on rooted webOS 6 sets with the external `earc_route` module. When HBR is active over eARC,
+Atmos) on rooted webOS 6 sets with the external `earc_route` module. Rooted webOS 26 sets with that
+module offer high-bitrate eARC for TrueHD / Atmos only; their DTS stays on the regular audio path. When HBR is active over eARC,
 plain DTS 5.1 stays on the regular audio path (native TV decode where restored, or server
-conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; optical output and ARC without
-`earc_route` still use DTS 5.1 core. Use Direct Play **Auto** and the **Standard** playback engine.
+conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; on webOS 6, optical output and ARC without
+`earc_route` still use DTS 5.1 core. webOS 26 never offers DTS 5.1 core, on any output. Use Direct Play **Auto** and the **Standard** playback engine.
 The TV and receiver must be configured for passthrough; the app cannot enable it for them. If the
 TV's sound output changes or is not suitable during playback, or if the eARC lease or seam cannot
-be opened, playback steps down to DTS 5.1 core on optical or stops and reopens on the regular
+be opened, playback steps down to DTS 5.1 core on optical (webOS 5 and 6) or stops and reopens on the regular
 audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagrams (including
 High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
 [playback routing decision trees](playback-routing.md).
@@ -109,13 +110,13 @@ one Standard would itself direct-play on this television. Standard's own verdict
 (`StandardDirectPlay`, carried on `OriginalRequest`): a video whose codec or size the set cannot show,
 a Dolby Vision file the set and the Dolby Vision setting refuse (a Profile 5 file on a set without Dolby
 Vision, with the setting on Auto), an audio track the set's own decoder cannot play (also one this
-app would decode itself) and a container Standard has the server remux (anything but .mkv, .mp4 and .m4v)
+app would decode itself; TrueHD qualifies only where the TV's codec table lists it, which `dts_restore_plus` adds) and a container Standard has the server remux (anything but .mkv, .mp4 and .m4v)
 stay in Standard, where the server converts what the TV cannot show or play. The TV's pipeline would play
 such a file with wrong colours or no sound and report no failure, so the handoff to Standard would never
 fire. Those are Standard's verdicts and no more: the server's own decision is not one of them, because the
 URI offer is made before the server is asked, so a file that clears these checks but that the server would
-still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any **selected** subtitle
-(embedded, external client-drawn, or burned; files with embedded subtitle streams still qualify when
+still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any **selected** embedded or
+burned subtitle, or an external picture one (Plyn draws an external text subtitle itself; files with embedded subtitle streams still qualify when
 Subtitles are **Off**), a trailer preview, a non-1x speed, audio enhancements, a relay link and Auto
 quality away from the LAN also still play in Standard. Multi-audio originals are qualified on both
 webOS 4 and webOS 5+ and verified against the TV service's `sourceInfo` (language, codec, channels),

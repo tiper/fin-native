@@ -137,7 +137,7 @@ ALL_TRIGGERS = [
     "plxnative-detail", "plxnative-detailplay", "plxnative-detailsec", "plxnative-detailcol",
     "plxnative-collection",
     # the Library's listing type (TYPE menu value), for scenes such as library-collections
-    "plxnative-libtype",
+    "plxnative-libtype", "plxnative-libshelf",
     "plxnative-autoseek", "plxnative-menupick", "plxnative-menu", "plxnative-submenuosc", "plxnative-more", "plxnative-moreosc", "plxnative-subtiming", "plxnative-noaudio",
     "plxnative-grid", "plxnative-autoplay", "plxnative-h265", "plxnative-playidx", "plxnative-url",
     "plxnative-play", "plxnative-server", "plxnative-ffprobe", "plxnative-token", "plxnative-servers",
@@ -4942,7 +4942,7 @@ def op_audio_enhancement_burn(lines):
       burn (`route::decision::reconcile_enhancement`), producing a SECOND `enhancement: applied`
       line.
 
-    Only an item the app's side reader cannot read takes either (`op_audio_enhancement_subtitle`).
+    Only an item the app cannot draw itself takes either (`op_audio_enhancement_subtitle`).
 
     Both are graded the same way, off the LAST `enhancement: applied boost=.. loudness=..` line and
     the stream state after it:
@@ -5007,8 +5007,26 @@ def op_audio_enhancement_burn(lines):
 
 
 RE_SUBSIDE_OPEN = re.compile(r"subside: open tracks=\d+ ordinal=(-?\d+)")
-RE_SERVER_SELECTED_SUB = re.compile(r"server-selected subtitle: sid=\d+ render_idx=(-?\d+)")
+# The remux carries the selected track, so the side reader stood down (`side_reader.rs`).
+SUBSIDE_CARRIED = "subside: not needed, the remux carries the track"
+RE_SERVER_SELECTED_SUB = re.compile(r"server-selected subtitle: sid=(\d+) render_idx=(-?\d+)")
 RE_SELECT_STREAMS_SUB = re.compile(r"select streams: part=\S+ audio=\S+ sub=([1-9]\d*) ")
+
+
+def _enhanced_remux_stream(lines, applied_i):
+    """`(index, path, None)` of the first stream after the `enhancement: applied` line at `applied_i`, or
+    `(None, None, why)` when that is not the enhanced remux an app-drawn subtitle plays over."""
+    applied = lines[applied_i].strip()
+    if RE_ENHANCEMENT_APPLIED.search(applied).group(2) != "1":
+        return None, None, f"applied line does not show loudness=1 :: {applied}"
+    at = next((i for i in range(applied_i + 1, len(lines)) if RE_STREAM_PATH.search(lines[i])), None)
+    if at is None:
+        return None, None, f"no `stream: .. path=` line after the enhancement :: {applied}"
+    path = RE_STREAM_PATH.search(lines[at]).group(1)
+    if "subtitles=burn" in path or "directStreamAudio=1" not in path:
+        return None, None, (f"the stream is not the enhanced remux an app-drawn subtitle rides "
+                            f"(want directStreamAudio=1 and no subtitles=burn) :: {redact(lines[at].strip())}")
+    return at, path, None
 
 
 def op_audio_enhancement_subtitle(lines, presenter, live):
@@ -5020,15 +5038,20 @@ def op_audio_enhancement_subtitle(lines, presenter, live):
       takes it only where the app cannot read the track itself -- a relay or remote link, a Part
       over `SIDE_MAX_PART_KBPS` (30000 kbps) or of unknown bitrate (`side_reader_inputs_admit`,
       `route/decision.rs`). Graded by `op_audio_enhancement_burn`.
-    * `"client"`: since #474 the app reads an embedded track beside the remux on a local link with
-      a moderate Part (`player::subside`) and draws it itself, so Style and Timing reach it: the
-      stream stays the ordinary enhanced remux and nothing is burned. Host-pinned by
-      `cold_start_keeps_intended_audio_and_draws_the_subtitle` (plan) and
-      `embedded_pick_on_a_live_remux_queues_no_retranscode` (decision). The v0.9.0 TV run failed
-      both burn cases on exactly this, correct, shape.
+    * `"client"`: on a local link with a moderate Part the app draws an embedded track itself, so
+      Style and Timing reach it: the stream stays the ordinary enhanced remux and nothing is burned.
+      The cues come from one of two places, and either passes:
+        - the remux carries the track (#1817): the stream asked for that very track
+          (`subtitleStreamID=<id>&subtitles=embedded`) and the side reader stood down
+          (`subside: not needed`);
+        - the side reader read it beside the stream (#474, `subside: open`): the fallback for a track
+          the server leaves out, or a selection PUT it did not confirm.
+      Host-pinned by `cold_start_keeps_intended_audio_and_draws_the_subtitle` (plan) and
+      `embedded_pick_on_a_live_remux_rebuilds_it_to_carry_the_track` (decision).
 
     `live` is a pick made mid-play (`{"op": "subtitle", "enhanced": ..}`) rather than a
-    server-selected track at cold start (`{"op": "audio_enhancement_subtitle"}`)."""
+    server-selected track at cold start (`{"op": "audio_enhancement_subtitle"}`). A `"client"` pick
+    rebuilds the enhanced remux exactly once, so that the server carries the track."""
     if presenter == "burn":
         return op_audio_enhancement_burn(lines)
     if presenter != "client":
@@ -5041,53 +5064,64 @@ def op_audio_enhancement_subtitle(lines, presenter, live):
             "never took effect)",
             refused_marker="enhancement: refused/ignored by server",
             refused_label="the server refused/ignored the enhancement")
-    applied_i = hits[-1]
-    if RE_ENHANCEMENT_APPLIED.search(lines[applied_i]).group(2) != "1":
-        return False, f"applied line does not show loudness=1 :: {lines[applied_i].strip()}"
-    after = lines[applied_i + 1:]
-    stream = next((ln for ln in after if RE_STREAM_PATH.search(ln)), None)
-    if stream is None:
-        return False, f"no `stream: .. path=` line after the enhancement :: {lines[applied_i].strip()}"
-    path = RE_STREAM_PATH.search(stream).group(1)
-    if "subtitles=burn" in path or "directStreamAudio=1" not in path:
-        return False, (f"the stream is not the enhanced remux an app-drawn subtitle rides "
-                       f"(want directStreamAudio=1 and no subtitles=burn) :: {redact(stream.strip())}")
+    applied_i = hits[0] if live else hits[-1]
+    stream_i, path, why = _enhanced_remux_stream(lines, applied_i)
+    if why:
+        return False, why
+    want_ordinal = None
     if live:
-        pick = next((i for i, ln in enumerate(after) if RE_SELECT_STREAMS_SUB.search(ln)), None)
+        pick = next((i for i in range(stream_i + 1, len(lines)) if RE_SELECT_STREAMS_SUB.search(lines[i])), None)
         if pick is None:
             return _enhancement_miss(
                 lines, "select streams: .. sub=<id>",
                 "the subtitle pick never committed (no `select streams: .. sub=<id>` after the "
                 "enhancement)")
-        rebuilt = next((ln for ln in after[pick:]
-                        if RE_ENHANCEMENT_APPLIED.search(ln) or RE_STREAM_PATH.search(ln)), None)
-        if rebuilt is not None:
-            return False, (f"the pick rebuilt the stream although the app draws the track "
-                           f"itself :: {redact(rebuilt.strip())}")
-        tail, want_ordinal = after[pick + 1:], None
+        want_sid = RE_SELECT_STREAMS_SUB.search(lines[pick]).group(1)
+        rebuilds = [i for i in hits if i > pick]
+        if not rebuilds:
+            return False, (f"the pick did not rebuild the remux, so the server was never asked to carry the "
+                           f"track :: {lines[pick].strip()}")
+        if len(rebuilds) > 1:
+            return False, f"the pick rebuilt the remux {len(rebuilds)} times, not once :: {lines[pick].strip()}"
+        applied_i = rebuilds[0]
+        stream_i, path, why = _enhanced_remux_stream(lines, applied_i)
+        if why:
+            return False, why
+        tail = lines[stream_i + 1:]
     else:
         sel = next((i for i, ln in enumerate(lines) if RE_SERVER_SELECTED_SUB.search(ln)), None)
         if sel is None:
             return False, "no `server-selected subtitle: .. render_idx=` line (nothing to draw)"
-        want_ordinal = int(RE_SERVER_SELECTED_SUB.search(lines[sel]).group(1))
-        tail = lines[sel + 1:]
-    opened = next((i for i, ln in enumerate(tail) if RE_SUBSIDE_OPEN.search(ln)), None)
-    if opened is None:
-        return False, "the app's side reader never opened the track (`subside: open` absent)"
-    ordinal = int(RE_SUBSIDE_OPEN.search(tail[opened]).group(1))
-    if want_ordinal is not None and ordinal != want_ordinal:
-        return False, (f"the side reader opened ordinal {ordinal}, not the server-selected "
-                       f"render_idx {want_ordinal} :: {tail[opened].strip()}")
-    broken = next((ln for ln in tail[opened:]
-                   if "subside: failed" in ln or "subside: could not start" in ln), None)
+        want_sid, ordinal = RE_SERVER_SELECTED_SUB.search(lines[sel]).groups()
+        want_ordinal = int(ordinal)
+        tail = lines[max(sel, stream_i) + 1:]
+    broken = next((ln for ln in tail if "subside: failed" in ln or "subside: could not start" in ln), None)
     if broken is not None:
         return False, f"the side reader failed :: {broken.strip()}"
-    cue = next((ln for ln in tail[opened:]
+    source = next((i for i, ln in enumerate(tail)
+                   if RE_SUBSIDE_OPEN.search(ln) or SUBSIDE_CARRIED in ln), None)
+    if source is None:
+        return False, ("the remux did not carry the track (`subside: not needed` absent) and the app's side "
+                       "reader never opened it (`subside: open` absent)")
+    opened = RE_SUBSIDE_OPEN.search(tail[source])
+    if opened is None:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        if query.get("subtitles") != ["embedded"] or query.get("subtitleStreamID") != [want_sid]:
+            return False, (f"the remux carries a track, but was not asked for the wanted one (want "
+                           f"subtitleStreamID={want_sid}&subtitles=embedded) :: {redact(lines[stream_i].strip())}")
+        # The demuxer pushes cues from its first keyframe, so one may come before the reader's line.
+        cues = tail
+    else:
+        if want_ordinal is not None and int(opened.group(1)) != want_ordinal:
+            return False, (f"the side reader opened ordinal {opened.group(1)}, not the server-selected "
+                           f"render_idx {want_ordinal} :: {tail[source].strip()}")
+        cues = tail[source:]
+    cue = next((ln for ln in cues
                 if RE_SUBCUE.search(ln) and int(RE_SUBCUE.search(ln).group(1)) > 0), None)
     if cue is None:
-        return False, f"the side reader opened but drew no cue :: {tail[opened].strip()}"
+        return False, f"the app had the track but drew no cue :: {tail[source].strip()}"
     return True, (f"enhanced remux kept, subtitle drawn by the app :: {lines[applied_i].strip()} / "
-                  f"{tail[opened].strip()} / {cue.strip()}")
+                  f"{tail[source].strip()} / {cue.strip()}")
 
 
 def subtitle_menupick_target(op):

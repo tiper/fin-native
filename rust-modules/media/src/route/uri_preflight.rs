@@ -295,12 +295,18 @@ impl UriDecline {
 }
 
 /// PURE: whether the TV's own pipeline carries a file's Dolby Vision to the picture when it demuxes
-/// the file itself, as on a URI Load: not a Profile 7 Feed converts, and a Matroska file only where
-/// the set's demuxer reads it (`Caps::dv_matroska`). `docs/uri-mode.md`, "Dolby Vision on the load",
+/// the file itself, as on a URI Load: a Matroska file only where the set's demuxer reads it
+/// (`Caps::dv_matroska`), and a Profile 7 Feed converts only in Matroska where that demuxer may be a
+/// patched one (`Caps::player_may_carry_dv_p7`), which [`OriginalRequest::dolby_vision_expected`] then
+/// holds to the service's own report. `docs/uri-mode.md`, "Dolby Vision on the load",
 /// has the image reads.
 pub(crate) fn pipeline_carries_dolby_vision(dovi: plx_data::metadata::Dovi, matroska: bool,
-    matroska_dolby_vision: bool) -> bool {
-    !dovi.converts_to_p81() && (!matroska || matroska_dolby_vision)
+    matroska_dolby_vision: bool, matroska_profile_7: bool) -> bool {
+    if dovi.converts_to_p81() {
+        matroska && matroska_profile_7
+    } else {
+        !matroska || matroska_dolby_vision
+    }
 }
 
 /// PURE: whether the TV's own player (`libpf` `GenericPipeline`) drops DTS from its container
@@ -359,6 +365,10 @@ pub struct OriginalRequest {
     /// Standard's frozen decision declares this original as Dolby Vision and the TV's own pipeline
     /// would show only its base layer ([`pipeline_carries_dolby_vision`]).
     pub dolby_vision_base_layer_only: bool,
+    /// Standard plays this file as Dolby Vision and the TV's own player only may (a Profile 7 MKV on a set
+    /// with a patched demuxer): the driver keeps the play only if the service reports Dolby Vision, and
+    /// otherwise fails it over to Standard before the first picture.
+    pub dolby_vision_expected: bool,
     /// Selected audio is DTS and the TV's own URI pipeline disables DTS for this EDID profile without
     /// a `dts_restore` patch ([`pipeline_drops_dts`]).
     pub pipeline_drops_dts: bool,
@@ -650,8 +660,8 @@ pub trait OriginalQualifier: Send + Sync + std::panic::RefUnwindSafe {
 
     /// Whether this provider's composition draws external (client-sidecar) text subtitles over a
     /// URI original while keeping the native pipeline's subtitles off. Defaults to `false`, so a
-    /// composition whose driver supports `subtitle_off` without app-rendered sidecars (such as
-    /// webOS opt-in) still refuses external sidecars with [`UriDecline::ClientSubtitle`].
+    /// composition whose driver supports `subtitle_off` without app-rendered sidecars
+    /// still refuses external sidecars with [`UriDecline::ClientSubtitle`].
     fn carries_client_subtitle(&self) -> bool {
         false
     }
@@ -909,6 +919,19 @@ impl KnownSource {
     }
 }
 
+/// The external (PMS sidecar) subtitle codecs (PMS's names) the app fetches and draws itself through
+/// `player::sidecar`, matching `plx_data::metadata::Stream::sidecar_renderable`.
+pub const SIDECAR_TEXT_CODECS: [&str; 8] = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "smi", "sami"];
+
+impl OriginalRequest {
+    /// The selected external subtitle as a source the app draws over the native player, or `None` when
+    /// it is one the app cannot draw (an image format, or no renderable source).
+    pub fn drawable_sidecar(&self) -> Option<SourceSubtitle> {
+        self.subtitle_source.clone().filter(|sub|
+            !sub.embedded && SIDECAR_TEXT_CODECS.contains(&sub.codec.as_str()))
+    }
+}
+
 /// How long a verdict that qualifies a URL source stays good: it must outlive the plan landing and
 /// the staged driver source (the driver's own TTL is 30 s).
 pub const SOURCE_VERDICT_TTL: Duration = Duration::from_secs(30);
@@ -926,9 +949,10 @@ impl KnownSource {
         let tracks = selected_audio.zip(request.audio_ordinal).map(|(id, index)| NativeTrackIndex {
             selection: TrackSelection { kind: TrackKind::Audio, id }, index,
         });
+        let source = UriSource::new(url, tracks.into_iter().collect());
         KnownSource {
             selection: request.selection,
-            source: UriSource::new(url, tracks.into_iter().collect()),
+            source: if request.dolby_vision_expected { source.expecting_dolby_vision() } else { source },
             requirements: Requirements { source: SourceKind::ProgressiveUri,
                 video: Fidelity::Exact, audio: Fidelity::Exact,
                 audio_track: selected_audio.map_or(TrackChoice::Unspecified, TrackChoice::Selected),
@@ -1322,7 +1346,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
             video_codec: "h264".to_owned(), video_bit_depth: None, dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
+            dolby_vision_base_layer_only: false, dolby_vision_expected: false, pipeline_drops_dts: false, uri_opt_in,
             standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None, subtitle_streams: SubtitleStreams::default(), subtitle_choice: TrackChoice::Unspecified,
             source_kbps: Some(4000), raster: Some((1280, 720)),
@@ -1502,7 +1526,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
             video_codec: "hevc".to_owned(), video_bit_depth: None, dolby_vision: dovi,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,
+            dolby_vision_base_layer_only: false, dolby_vision_expected: false, pipeline_drops_dts: false, uri_opt_in: false,
             standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None,
             subtitle_streams: SubtitleStreams::default(),
@@ -1798,19 +1822,22 @@ mod tests {
     }
 
     /// The TV's own pipeline carries Dolby Vision in MP4, and in Matroska only where the set's demuxer
-    /// reads it; a Profile 7 Feed converts never qualifies, whatever the container.
+    /// reads it; a Profile 7 Feed converts qualifies only in Matroska where the demuxer may be patched.
     #[test]
     fn the_pipeline_carries_dolby_vision_in_mp4_and_in_matroska_only_where_its_demuxer_reads_it() {
         use plx_data::metadata::Dovi;
         let p8 = Dovi { present: true, profile: 8, bl_compat: 1, ..Dovi::NONE };
         let p7 = Dovi { present: true, profile: 7, bl_compat: 6, el_present: true, ..Dovi::NONE };
         assert!(p7.converts_to_p81(), "the premise: Feed converts this Profile 7");
-        assert!(pipeline_carries_dolby_vision(p8, false, false), "MP4");
-        assert!(!pipeline_carries_dolby_vision(p8, true, false), "MKV before webOS 10.3");
-        assert!(pipeline_carries_dolby_vision(p8, true, true), "MKV from webOS 10.3");
+        assert!(pipeline_carries_dolby_vision(p8, false, false, false), "MP4");
+        assert!(!pipeline_carries_dolby_vision(p8, true, false, false), "MKV before webOS 10.3");
+        assert!(pipeline_carries_dolby_vision(p8, true, true, false), "MKV from webOS 10.3");
         for (matroska, reads) in [(false, false), (true, false), (true, true)] {
-            assert!(!pipeline_carries_dolby_vision(p7, matroska, reads), "Profile 7, mkv={matroska} reads={reads}");
+            assert!(!pipeline_carries_dolby_vision(p7, matroska, reads, false),
+                "Profile 7, mkv={matroska} reads={reads}");
         }
+        assert!(!pipeline_carries_dolby_vision(p7, false, true, true), "Profile 7 MP4");
+        assert!(pipeline_carries_dolby_vision(p7, true, true, true), "Profile 7 MKV, demuxer maybe patched");
     }
 
     #[test]
@@ -1896,7 +1923,7 @@ mod tests {
             ("refused", Some(UriDecline::ClientSubtitle)),
         );
 
-        // Even with `subtitle_off` callable + certified (e.g. webOS opt-in), a qualifier that does
+        // Even with `subtitle_off` callable + certified, a qualifier that does
         // not carry client sidecars still refuses external sidecars before qualification.
         let non_carrying_port = ResolvePort::new(
             off_evidence,
@@ -1905,7 +1932,7 @@ mod tests {
         assert_eq!(
             answer(&non_carrying_port.qualify(&off, sidecar_request(Some(srt.clone())))),
             ("refused", Some(UriDecline::ClientSubtitle)),
-            "webOS opt-in keeps refusing external sidecars when carries_client_subtitle is false"
+            "a qualifier keeps refusing external sidecars when carries_client_subtitle is false"
         );
 
         // Tizen (`subtitle_off` callable + certified + `carries_client_subtitle`): accepted when

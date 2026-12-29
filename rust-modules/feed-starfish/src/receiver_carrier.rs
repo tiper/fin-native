@@ -233,6 +233,14 @@ impl CarrierMachine {
                         mut queued,
                         mut stats,
                     } if armed_epoch == epoch => {
+                        // Demuxed audio only moves forward, so an older time means a backward seek:
+                        // chunks still queued from before it would block the head for good.
+                        if queued.back().is_some_and(|last: &CarrierChunk| {
+                            ts_ns.saturating_add(CARRIER_FRAME_NS) < last.ts_ns
+                        }) {
+                            stats.stale_dropped += queued.len() as u64;
+                            queued.clear();
+                        }
                         if queued.len() >= MAX_CARRIER_CHUNKS {
                             stats.queue_full += 1;
                         } else {
@@ -866,6 +874,24 @@ mod tests {
             0
         });
         assert_eq!(carrier.queued_len(), 1);
+    }
+
+    #[test]
+    fn a_backward_seek_drops_the_chunks_queued_before_it() {
+        let carrier = SessionCarrier::new();
+        carrier.arm_with_lease(4, None);
+        carrier.stage(4, 10_000_000_000, chunk_bytes(0x01)).unwrap();
+        carrier.stage(4, 10_032_000_000, chunk_bytes(0x02)).unwrap();
+        carrier.stage(4, 5_000_000_000, chunk_bytes(0x03)).unwrap();
+        assert_eq!(carrier.queued_len(), 1);
+        assert_eq!(carrier.stats().stale_dropped, 2);
+
+        let mut feed = es_feed(5_000_000_000);
+        carrier.intercept_feed(0xaaaa, &mut feed, |p| {
+            assert_eq!(p.buffer_size, CARRIER_BYTES as u32);
+            0
+        });
+        assert_eq!(carrier.stats().substituted, 1);
     }
 
     #[test]

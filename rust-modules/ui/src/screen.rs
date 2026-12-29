@@ -151,6 +151,26 @@ pub enum TextEntry {
 
 /// The screen (§6.1). `step` is the only entrance that mutates logical state after construction.
 pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
+    /// Logical readiness for activation. A destination that can wait on artwork
+    /// uses the bounded art window even when a particular renderer has it cached.
+    fn card_readiness(&self, _cx: &Cx<'_, H>) -> crate::containers::transition::CardReadiness {
+        Default::default()
+    }
+
+    /// The current frame's clean backdrop for a card reveal. A texture is
+    /// borrowed only for this composite, never retained across cache eviction.
+    /// At the deadline the destination can commit its visible fallback.
+    /// Keep the opener as the base layer if it was exposed before metadata arrived.
+    fn transition_art(&self, _cx: &Cx<'_, H>, _expired: bool, _keep_opener: bool) -> (crate::tex::ArtTex, crate::containers::transition::CardReadiness) {
+        Default::default()
+    }
+
+    /// Destination of a round headshot shared with the opening card.
+    fn transition_portrait(&self) -> Option<Rect> { None }
+
+    /// Can the live shelf replace its saved image after a nested Back?
+    fn return_ready(&self, _cx: &Cx<'_, H>) -> bool { true }
+
     /// The heartbeat word — byte-identical to today's route word (§15.3).
     fn name(&self) -> &'static str;
     /// **The accessibility namespace** (`a11y::A11yPath`, the `<ns>` of an id `<ns>.<path>`): the

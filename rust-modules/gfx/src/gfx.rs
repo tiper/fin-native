@@ -5417,31 +5417,23 @@ impl FrameCache {
     }
 
     pub fn draw_alpha(&self, alpha: f32) -> bool {
+        self.draw_cover(Rect::FULL, 0.0, alpha)
+    }
+
+    /// Composite an opaque page or a crop of one into a moving window.
+    /// Both render targets are bottom-up. Crop before flipping the UVs.
+    pub fn draw_cover(&self, bounds: Rect, radius: f32, alpha: f32) -> bool {
         if !self.valid || self.tex == 0 {
             return false;
         }
         let was = set_page_frozen(false);
-        let uv = frame_cache_uv();
+        let uv = uv_compose(frame_cache_uv(),
+            bounds.cover_uv(self.w as f32, self.h as f32, geom::Crop::Centre));
         let tint = tokens::with_a(CAP_TINT, alpha);
         draw_tex_core(
-            Class::Image,
-            self.tex,
-            0.0,
-            0.0,
-            SCR_W,
-            SCR_H,
-            uv,
-            0.0,
-            tint.as_ptr(),
-            0.0,
-            NO_RIM.as_ptr(),
-            SCR_W * 0.5,
-            SCR_H * 0.5,
-            0.0,
-            NO_RIM.as_ptr(),
-            0.0,
-            0.0,
-            None,
+            Class::Image, self.tex, bounds.x, bounds.y, bounds.w, bounds.h,
+            uv, radius, tint.as_ptr(), 0.0, NO_RIM.as_ptr(),
+            bounds.w * 0.5, bounds.h * 0.5, 0.0, NO_RIM.as_ptr(), 0.0, 0.0, None,
         );
         set_page_frozen(was);
         true

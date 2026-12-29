@@ -266,6 +266,9 @@ pub struct UriBackend {
     tracks: Vec<NativeTrackIndex>,
     checks: Vec<(TrackSelection, NativeTrackCheck)>,
     native_audio_tracks: Option<Vec<SourceAudioTrack>>,
+    /// The play stands only while the service reports the picture as Dolby Vision
+    /// ([`UriSource::expecting_dolby_vision`]).
+    dolby_vision_expected: bool,
     /// The audio track the service last reported selected (`audioInfo.track`, or a
     /// `trackSelected`): a selection of exactly that track changes nothing, so the service never
     /// confirms it and none is sent.
@@ -318,7 +321,7 @@ impl UriBackend {
         assert!(!config.capabilities.audio_off,
             "URI transport has no confirmed audio-disable operation");
         Self { config, lifecycle: Lifecycle::new(), staged: None, active: None,
-            last_started: None, url: None, tracks: Vec::new(), checks: Vec::new(),
+            last_started: None, url: None, tracks: Vec::new(), checks: Vec::new(), dolby_vision_expected: false,
             native_audio_tracks: None, audio_current: None,
             window: false, window_id: None, window_coded: None,
             start_deadline_ms: None, loaded: false, ready_held: false,
@@ -448,6 +451,7 @@ impl UriBackend {
         self.last_started = Some(attempt);
         self.active = Some(attempt);
         let checks = staged.source.checks().to_vec();
+        self.dolby_vision_expected = staged.source.dolby_vision_expected();
         let (url, tracks) = staged.source.into_parts();
         self.url = Some(url);
         self.tracks = tracks;
@@ -844,7 +848,18 @@ impl UriBackend {
                 }
                 Ev::TrackSelected => None,
                 Ev::VideoInfo => {
-                    self.replace_window(message.dims, mt);
+                    // The service names what its demuxer carries. A Profile 7 it reads as its base layer
+                    // alone is Standard's to play; before the first Play nothing has been shown yet.
+                    let other = message.hdr_type.as_deref()
+                        .filter(|hdr| self.dolby_vision_expected && !self.played_once && *hdr != "DolbyVision");
+                    if let Some(hdr) = other {
+                        plx_base::eventlog::log(&format!(
+                            "uri: the TV's own player reports hdrType={hdr} for a file expected as Dolby Vision; Standard plays it"));
+                        self.observe(Observation::Failed(Failure::Backend));
+                        ended = true;
+                    } else {
+                        self.replace_window(message.dims, mt);
+                    }
                     None
                 }
                 _ => None,
@@ -1100,9 +1115,6 @@ fn canonical_audio_codec(raw: &str) -> String {
         || matches!(lower.as_str(), "mp4a-latm" | "he-aac" | "heaac" | "aac-lc")
     {
         return "aac".to_owned();
-    }
-    if matches!(lower.as_str(), "dca" | "dts-hd" | "dtshd" | "dts-ma" | "dts:x") {
-        return "dts".to_owned();
     }
     if matches!(lower.as_str(), "true-hd" | "mlp") {
         return "truehd".to_owned();
@@ -3226,6 +3238,25 @@ mod tests {
         });
     }
 
+    /// A source good only as Dolby Vision (a Profile 7 whose demuxer may be patched) fails before the
+    /// first Play when the service reads it as anything else, so the route plays it on Standard; the
+    /// same report leaves an ordinary source alone.
+    #[test]
+    fn a_source_expected_as_dolby_vision_fails_when_the_service_reports_another_range() {
+        let failed = |expected: bool, hdr: &str| {
+            let (mut rig, _) = Rig::exported();
+            rig.opened();
+            rig.driver.dolby_vision_expected = expected;
+            rig.bus.say("subscribe", &CAPTURED_VIDEO_INFO.replace(r#""hdrType":"none""#, &format!(r#""hdrType":"{hdr}""#)));
+            rig.driver.poll(&rig.mt).contains(&DriverEvent::Observation { attempt: A,
+                observation: Observation::Failed(Failure::Backend) })
+        };
+        assert!(failed(true, "HDR10"));
+        assert!(failed(true, "none"));
+        assert!(!failed(true, "DolbyVision"));
+        assert!(!failed(false, "HDR10"));
+    }
+
     #[test]
     fn a_video_info_with_no_size_places_nothing() {
         let (mut rig, sink) = Rig::exported();
@@ -3637,10 +3668,15 @@ mod tests {
     #[test]
     fn resolve_audio_handles_codec_aliases_channels_disambiguation_and_sole_tolerance() {
         assert_eq!(canonical_audio_codec("dca"), "dts");
+        assert_eq!(canonical_audio_codec("dca-ma"), "dts");
+        assert_eq!(canonical_audio_codec("dca_ma"), "dts");
         assert_eq!(canonical_audio_codec("dts-hd"), "dts");
+        assert_eq!(canonical_audio_codec("dts_hd"), "dts");
         assert_eq!(canonical_audio_codec("dtshd"), "dts");
         assert_eq!(canonical_audio_codec("dts-ma"), "dts");
+        assert_eq!(canonical_audio_codec("dts_ma"), "dts");
         assert_eq!(canonical_audio_codec("dts:x"), "dts");
+        assert_eq!(canonical_audio_codec("dtsx"), "dts");
         assert_eq!(canonical_audio_codec("ec-3"), "eac3");
         assert_eq!(canonical_audio_codec("e-ac3"), "eac3");
         assert_eq!(canonical_audio_codec("e-ac-3"), "eac3");

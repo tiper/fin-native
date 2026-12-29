@@ -134,3 +134,10 @@ impl FrameCache {
         true
     }
 }
+
+
+impl FrameCache {
+    pub(super) fn draw_cover(&self, _bounds: crate::Rect, _radius: f32, alpha: f32) -> bool {
+        self.draw_alpha(alpha)
+    }
+}

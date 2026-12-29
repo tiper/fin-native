@@ -230,6 +230,10 @@ struct MoreCore {
     /// command's predicate holds for the item playing, which does not change under an open menu.
     folded: Vec<FoldedRow>,
     room: Option<String>,
+    /// Whether the playing item's server reported `transcoderVideoRemuxOnly` (*Disable video stream
+    /// transcoding*) at request time: keeps `Auto` and `Original` enabled while disabling fixed
+    /// quality rungs and explaining why underneath.
+    video_remux_only: bool,
 }
 
 /// **The tallest page this menu shows with app-owned rows** — the Quality page, its title band,
@@ -483,24 +487,64 @@ fn quality_conversion_note(ps: &plx_media::route::PlaybackSession, current: plx_
     )
 }
 
-/// The Quality PAGE: one checked-rung row per rung of `rows`, the current one checked.
+/// Fixed resolution/bitrate rungs always ask PMS to re-encode video when the source exceeds their
+/// ceiling; `Auto` and `Original` can play without re-encoding video.
+fn is_fixed_quality_rung(q: plx_media::route::Quality) -> bool {
+    use plx_media::route::Quality;
+    match q {
+        Quality::Auto | Quality::Original => false,
+        Quality::P1080High | Quality::P1080 | Quality::P720 | Quality::P720Low | Quality::P480 => true,
+    }
+}
+
+/// Which quality rung should receive initial focus when opening the Quality page. When video
+/// transcoding is disabled on the server and the saved rung is a disabled fixed rung (e.g. `720p`),
+/// land focus on an actionable enabled choice (`Original`, else `Auto`) while keeping the checkmark
+/// on the saved rung so the viewer sees what was selected.
+fn quality_initial_rung(
+    rows: &[Action],
+    current: plx_media::route::Quality,
+    video_remux_only: bool,
+) -> plx_media::route::Quality {
+    use plx_media::route::Quality;
+    if !video_remux_only || !is_fixed_quality_rung(current) {
+        return current;
+    }
+    if rows.contains(&Action::SetQuality(Quality::Original)) {
+        Quality::Original
+    } else if rows.contains(&Action::SetQuality(Quality::Auto)) {
+        Quality::Auto
+    } else {
+        current
+    }
+}
+
+/// The Quality PAGE: one checked-rung row per rung of `rows`, the current one checked. When
+/// `video_remux_only` is set, fixed rungs are marked disabled and a section note explains why only
+/// `Original` and `Auto` can play.
 fn quality_form(
     ps: &plx_media::route::PlaybackSession,
     rows: &[Action],
     current: plx_media::route::Quality,
+    video_remux_only: bool,
 ) -> MoreForm {
-    let sec = rows.iter().copied().filter(|a| matches!(a, Action::SetQuality(_))).fold(
+    let mut sec = rows.iter().copied().filter(|a| matches!(a, Action::SetQuality(_))).fold(
         FormSection::new(""),
         |sec, a| {
             let mut row = row_for(ps, a);
             if a == Action::SetQuality(current) && quality_conversion_note(ps, current) {
                 row = row.detail(plx_os::i18n::msg::widgets_menu_quality_converted_note());
             }
+            let disabled = video_remux_only && matches!(a, Action::SetQuality(q) if is_fixed_quality_rung(q));
             sec.choice(MoreRow::Act(a), a, row, |id| {
                 *id == MoreRow::Act(Action::SetQuality(current))
             })
+            .disabled(disabled)
         },
     );
+    if video_remux_only {
+        sec = sec.note(plx_os::i18n::msg::widgets_menu_quality_transcoding_off_note());
+    }
     Form::new().section(sec)
 }
 
@@ -513,8 +557,9 @@ impl MoreCore {
         match page {
             None => Some(Page::root(root_form(ps, &self.rows, self.forced, self.current, self.speed, &self.speeds, &self.folded, self.room.as_deref()))),
             Some(MorePage::Quality) => quality_offered(&self.rows, self.forced).then(|| {
-                Page::new(quality_form(ps, &self.rows, self.current), MorePage::Quality.title())
-                    .initial(Some(MoreRow::Act(Action::SetQuality(self.current))))
+                let initial = quality_initial_rung(&self.rows, self.current, self.video_remux_only);
+                Page::new(quality_form(ps, &self.rows, self.current, self.video_remux_only), MorePage::Quality.title())
+                    .initial(Some(MoreRow::Act(Action::SetQuality(initial))))
             }),
             Some(MorePage::Speed) => (self.speeds.len() > 1).then(|| {
                 Page::new(speed_form(ps, self.speed, &self.speeds), MorePage::Speed.title())
@@ -550,12 +595,13 @@ impl MoreMenuState {
         anchor: Rect,
     ) -> Self {
         let forced = quality_withheld(ps);
+        let video_remux_only = plx_media::route::cur_video_remux_only(ps);
         let rows = rows_for(forced);
         let speed = plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL);
         let speeds = plx_media::player::speed_offer(ps);
         // a short action list: BODY labels, like the profile menu
         let mut menu = Menu::new(host(anchor, folded.len()), Class::Action, plx_ui::table_screen::BAND_BASE);
-        let core = MoreCore { rows, forced, current, speed, speeds, folded, room: None };
+        let core = MoreCore { rows, forced, current, speed, speeds, folded, room: None, video_remux_only };
         menu.step(Event::ReplaceRoot { slide: None }, &mut |p| core.build(ps, p));
         let mut st = MoreMenuState { core, menu };
         // A page entry opens straight on that page, no slide. Quality (the failure screen's OK)
@@ -640,6 +686,7 @@ impl MoreMenuState {
             current,
             plx_media::player::selected_rate(ps).unwrap_or(plx_media::player::RATE_NORMAL),
             plx_media::player::speed_offer(ps),
+            plx_media::route::cur_video_remux_only(ps),
         )
     }
 
@@ -653,12 +700,20 @@ impl MoreMenuState {
         current: plx_media::route::Quality,
         speed: i32,
         speeds: Vec<i32>,
+        video_remux_only: bool,
     ) -> bool {
         let core = &mut self.core;
-        if forced == core.forced && rows == core.rows && current == core.current && speed == core.speed && speeds == core.speeds {
+        if forced == core.forced
+            && rows == core.rows
+            && current == core.current
+            && speed == core.speed
+            && speeds == core.speeds
+            && video_remux_only == core.video_remux_only
+        {
             return false;
         }
-        (core.speeds, core.rows, core.forced, core.current, core.speed) = (speeds, rows, forced, current, speed);
+        (core.speeds, core.rows, core.forced, core.current, core.speed, core.video_remux_only) =
+            (speeds, rows, forced, current, speed, video_remux_only);
         self.step(ps, Event::Refresh { keep: None });
         true
     }
@@ -1041,7 +1096,7 @@ mod tests {
     fn menu(forced: bool, current: plx_media::route::Quality) -> MoreMenuState {
         let ps = plx_media::route::PlaybackSession::default();
         let rows = rows_for(forced);
-        let core = MoreCore { room: None, rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), folded: Vec::new() };
+        let core = MoreCore { room: None, rows, forced, current, speed: plx_media::player::RATE_NORMAL, speeds: plx_media::player::PLAY_RATES.to_vec(), folded: Vec::new(), video_remux_only: false };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         menu.form_mut().set_or_open(root_form(&ps, &core.rows, forced, current, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &[], None), None);
         MoreMenuState { core, menu }
@@ -1295,7 +1350,7 @@ mod tests {
         st.push_page(&ps, MorePage::Speed);
         assert_eq!(st.page(), Some(MorePage::Speed));
         let (forced, rows, q) = (st.core.forced, st.core.rows.clone(), st.core.current);
-        assert!(st.refresh_to(&ps, forced, rows, q, 1000, Vec::new()));
+        assert!(st.refresh_to(&ps, forced, rows, q, 1000, Vec::new(), false));
         assert_eq!(st.page(), None, "the page went with its offer");
         assert!(st.menu.form().index_of(&MoreRow::OpenSpeed).is_none());
     }
@@ -1339,9 +1394,10 @@ mod tests {
             speed: plx_media::player::RATE_NORMAL,
             speeds: plx_media::player::PLAY_RATES.to_vec(),
             folded: Vec::new(),
+            video_remux_only: false,
         };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
-        menu.form_mut().set(quality_form(&ps, &rows, Quality::Auto), None);
+        menu.form_mut().set(quality_form(&ps, &rows, Quality::Auto, false), None);
         let st = MoreMenuState { core, menu };
         for a in rows_for(false).into_iter().filter(|a| matches!(a, Action::SetQuality(_))) {
             let i = st.menu.form().index_of_key(a.key()).expect("every row keeps its key");
@@ -1442,8 +1498,8 @@ mod tests {
         let before = st.menu.form().table.sel;
         // the current rung moves: the check follows, focus stays on the row the viewer was on
         let rows = st.core.rows.clone();
-        assert!(st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
-        assert!(!st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()), "and only once");
+        assert!(st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), false));
+        assert!(!st.refresh_to(&ps, false, rows.clone(), Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), false), "and only once");
         assert_eq!(st.page(), Some(MorePage::Quality), "still on the page");
         assert_eq!(st.menu.form().table.title(), Some("Quality"), "the title band stays");
         assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::Act(Action::SetQuality(Quality::P720))));
@@ -1452,7 +1508,7 @@ mod tests {
         assert!(!checked(&mut st, MoreRow::Act(Action::SetQuality(Quality::P1080))));
         // the focused rung leaves the ladder: focus falls back to the checked rung, page stays
         let without: Vec<Action> = rows.iter().copied().filter(|a| *a != Action::SetQuality(Quality::P720)).collect();
-        assert!(st.refresh_to(&ps, false, without, Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
+        assert!(st.refresh_to(&ps, false, without, Quality::P480, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), false));
         assert!(st.menu.form().index_of(&MoreRow::Act(Action::SetQuality(Quality::P720))).is_none());
         assert_eq!(st.page(), Some(MorePage::Quality));
         assert_eq!(st.menu.form().selected_id(), Some(&MoreRow::Act(Action::SetQuality(Quality::P480))));
@@ -1466,7 +1522,7 @@ mod tests {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
         let ps = plx_media::route::PlaybackSession::default();
         let mut st = quality_page(Quality::P1080);
-        assert!(st.refresh_to(&ps, true, rows_for(true), Quality::P1080, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec()));
+        assert!(st.refresh_to(&ps, true, rows_for(true), Quality::P1080, plx_media::player::RATE_NORMAL, plx_media::player::PLAY_RATES.to_vec(), false));
         assert_eq!(st.page(), None);
         assert_eq!(st.menu.form().table.title(), None);
         assert!(!st.menu.pointer_held(), "a page that vanished does not slide away");
@@ -1572,6 +1628,76 @@ mod tests {
     /// at rest, a live change to the set (Force Direct Play dropping the Quality row, Auto's
     /// gate opening) rebuilds it and the top edge springs to the new layout while the bottom and
     /// right stay anchored, then it asks for no more frames.
+    /// **When video transcoding is disabled on the server, Quality stays openable with Auto and
+    /// Original enabled, fixed rungs disabled, a section note underneath, and focus landing cleanly
+    /// on Original when the saved choice is a disabled fixed rung (e.g. from the failure screen).**
+    #[test]
+    fn quality_page_disables_fixed_rungs_and_shows_note_when_video_transcoding_off() {
+        plx_media::speed_audio::force_speed_decoder_for_test(true);
+        use plx_media::route::Quality;
+        let mut ps = plx_media::route::PlaybackSession::default();
+        plx_media::route::set_cur_video_remux_only_for_test(&mut ps, true);
+
+        // Root still shows Quality and opens onto the Quality page.
+        let mut root = MoreMenuState::new_folded_with_quality(
+            &ps,
+            None,
+            Vec::new(),
+            Quality::P720,
+            crate::player_hud::classic::ctrl_row_hit_rect(),
+        );
+        assert!(root.menu.form().index_of(&MoreRow::OpenQuality).is_some(), "Quality row stays visible");
+        assert!(root.focus_key(MoreRow::OpenQuality.key().0));
+        assert_eq!(root.on_ok(&ps), Out::Moved);
+        assert_eq!(root.page(), Some(MorePage::Quality));
+
+        // Direct open from the failure screen with saved choice = P720:
+        let mut direct = MoreMenuState::new_folded_with_quality(
+            &ps,
+            Some(MorePage::Quality),
+            Vec::new(),
+            Quality::P720,
+            crate::player_hud::classic::ctrl_row_hit_rect(),
+        );
+        assert_eq!(direct.page(), Some(MorePage::Quality));
+        assert_eq!(
+            direct.sel_id(),
+            Some(MoreRow::Act(Action::SetQuality(Quality::Original))),
+            "focus lands on Original when the saved choice is a disabled fixed rung"
+        );
+        // Checkmark stays on P720 so the viewer sees what was selected.
+        assert!(checked(&mut direct, MoreRow::Act(Action::SetQuality(Quality::P720))));
+        assert!(!checked(&mut direct, MoreRow::Act(Action::SetQuality(Quality::Original))));
+
+        // Section note explains why fixed rungs are disabled.
+        let notes: Vec<String> = direct
+            .menu
+            .form()
+            .table
+            .sections
+            .iter()
+            .flat_map(|s| s.rows.iter())
+            .filter(|r| r.is_note())
+            .map(|r| r.label.clone())
+            .collect();
+        assert_eq!(notes, vec![plx_os::i18n::msg::widgets_menu_quality_transcoding_off_note()]);
+
+        // Auto and Original are enabled & pickable; all fixed rungs are disabled & inert to OK.
+        for q in plx_media::route::available_quality_ladder() {
+            let id = MoreRow::Act(Action::SetQuality(*q));
+            let i = direct.menu.form().index_of(&id).expect("every ladder rung is shown");
+            let disabled = direct.menu.form_mut().table.row_mut(i as i32).expect("row").disabled;
+            assert!(direct.focus_key(id.key().0), "{q:?} stays focusable");
+            if is_fixed_quality_rung(*q) {
+                assert!(disabled, "{q:?} must be marked disabled");
+                assert_eq!(direct.on_ok(&ps), Out::Stay, "{q:?} must not activate when disabled");
+            } else {
+                assert!(!disabled, "{q:?} must stay enabled");
+                assert_eq!(direct.on_ok(&ps), Out::Picked(Action::SetQuality(*q)), "{q:?} must remain selectable");
+            }
+        }
+    }
+
     #[test]
     fn a_changed_row_set_resizes_the_card_with_a_spring_and_then_rests() {
         plx_media::speed_audio::force_speed_decoder_for_test(true); // a host test loads no FFmpeg
@@ -1710,6 +1836,7 @@ mod focus_tests {
             speed: plx_media::player::RATE_NORMAL,
             speeds: plx_media::player::PLAY_RATES.to_vec(),
             folded: Vec::new(),
+            video_remux_only: false,
         };
         let mut menu = Menu::new(host(crate::player_hud::classic::ctrl_row_hit_rect(), 0), Class::Action, plx_ui::table_screen::BAND_BASE);
         *menu.form_mut() = form;
@@ -1795,7 +1922,7 @@ mod focus_tests {
         assert_eq!(root[0].1, Role::Row, "a drill-in");
         assert_eq!(root[2].1, Role::Button, "a folded command");
 
-        let quality = projected(quality_form(&ps, &rows, Quality::Auto));
+        let quality = projected(quality_form(&ps, &rows, Quality::Auto, false));
         let ids: Vec<&str> = quality.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(ids, ["rung.auto", "rung.p720"]);
         assert!(quality.iter().all(|(_, role)| *role == Role::Row), "a choice");
@@ -1922,6 +2049,29 @@ mod focus_tests {
                 page.push_page(&ps, MorePage::Quality);
                 check(language.tag(), page.menu.form());
             }
+            // the Quality page when video transcoding is disabled on the server (disabled fixed rungs + note)
+            let mut ps_remux = plx_media::route::PlaybackSession::default();
+            plx_media::route::set_cur_video_remux_only_for_test(&mut ps_remux, true);
+            let mut remux_page = MoreMenuState::new_folded_with_quality(
+                &ps_remux,
+                Some(MorePage::Quality),
+                Vec::new(),
+                plx_media::route::Quality::P720,
+                crate::player_hud::classic::ctrl_row_hit_rect(),
+            );
+            remux_page.core.rows = rows.clone();
+            remux_page.menu.form_mut().set(
+                quality_form(&ps_remux, &rows, plx_media::route::Quality::P720, true),
+                Some(&MoreRow::Act(Action::SetQuality(plx_media::route::Quality::Original))),
+            );
+            check(language.tag(), remux_page.menu.form());
+            let remux_h = remux_page.menu.form().table.measured_height();
+            let classic_room = 764.0 - plx_ui::consts::SAFE.y;
+            assert!(
+                remux_h <= classic_room,
+                "{}: Quality page with transcoding-off note is {remux_h} px, taller than classic room {classic_room}",
+                language.tag()
+            );
             // the forced root (Options only)
             let forced = MoreMenuState::new(&ps);
             check(language.tag(), forced.menu.form());

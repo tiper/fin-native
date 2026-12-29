@@ -108,9 +108,17 @@ impl WatchlistInput {
     }
 }
 
+/// Which of these guids does one server hold? The one question the guid match ([`match_on`]) asks of
+/// the outside world, apart from [`WatchlistIo`] so a job that only matches (the Search screen's
+/// catalog lane, `search/catalog.rs`) needs no Watchlist transport. Worker thread only: the live
+/// answer is a `GET /library/all?guid=` of that server (`impl GuidLookup for KeyedClients`).
+pub trait GuidLookup {
+    fn find(&self, server: ServerId, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError>;
+}
+
 /// Worker transport plus captured facts. The job wrapper supplies `Reach`, generations and
 /// today from its request; the narrow live port or a script supplies transport responses.
-pub trait WatchlistIo: Reach + Send + Sync {
+pub trait WatchlistIo: Reach + GuidLookup + Send + Sync {
     /// One page of the list. `if_none_match` is the `ETag` of the last COMPLETE read, handed over
     /// for page 0 only; an answer of `Err(WatchlistError::NotModified)` is the service saying the
     /// list is unchanged.
@@ -118,7 +126,6 @@ pub trait WatchlistIo: Reach + Send + Sync {
         -> Result<WatchPage, WatchlistError>;
     fn released(&self, auth: &WatchlistAuth) -> Result<Vec<WatchItem>, WatchlistError>;
     fn write(&self, auth: &WatchlistAuth, hex: &str, intent: Intent) -> Result<(), WatchlistError>;
-    fn find(&self, server: ServerId, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError>;
     /// `plex::servers::roster_gen()`.
     fn roster_gen(&self) -> u32;
     /// `plex::servers::facts_gen()`: moves when reachability or the roster's facts do.
@@ -289,8 +296,9 @@ pub fn match_rows(io: &dyn WatchlistIo, rows: &[(String, Kind)]) -> Vec<Answer> 
     out
 }
 
-/// [`match_rows`] against ONE server (it is not asked whether the server is reachable).
-pub fn match_on(io: &dyn WatchlistIo, sid: ServerId, rows: &[(String, Kind)]) -> Vec<Answer> {
+/// [`match_rows`] against ONE server (it is not asked whether the server is reachable). It needs
+/// only the guid lookup, so the Watchlist's transport and the Search catalog lane's both answer it.
+pub fn match_on<F: GuidLookup + ?Sized>(io: &F, sid: ServerId, rows: &[(String, Kind)]) -> Vec<Answer> {
     let mut out = Vec::new();
     for kind in [Kind::Movie, Kind::Show] {
         let mut seen = HashSet::new();

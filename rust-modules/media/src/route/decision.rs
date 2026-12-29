@@ -436,6 +436,11 @@ pub struct PlaybackSession {
     /// first play and on a plan that never resolved, which resolves to no client at all rather than
     /// to slot 0.
     cur_sid: ServerId,
+    /// Whether the server the currently-playing item came from reported `transcoderVideoRemuxOnly`
+    /// (*Disable video stream transcoding*) at `request_play`. Follows [`Self::cur_sid`]'s write
+    /// rule: captured once in `ResolveEnv::snapshot` → `Plan` → installed only by `apply_plan`
+    /// (never cleared by `clear_track_selection` or `AppliedSubtitle`). Visibility/wording only.
+    cur_video_remux_only: Option<bool>,
     /// current audio track carried by any TRANSCODE of the current item, and — on the Original
     /// family — the direct-played/remuxed track's own facts (codec, channels, loudness capability,
     /// immersive), when known. `None` means "server default, facts unknown" and every reader fails
@@ -1449,6 +1454,14 @@ mod backend_offer_session_tests {
             CandidatePurpose::NewCandidate));
         assert!(!session.backend_planned_feed_allowed(),
             "a new URL or later refusal cannot replenish the spent audio conversion");
+
+        // A VOD FixedHls fallback (e.g. StartAutoHls after an admitted FEED_REFUSAL_AUDIO reload
+        // fails) must still classify as FEED_PMS_HLS rather than the already-spent refusal recipe.
+        session.cur_contract.delivery = plx_plex::plex::TranscodeDelivery::FixedHls { seconds_per_segment: 2 };
+        assert_eq!(session.installed_feed_recipe(), OfferId::FEED_PMS_HLS);
+        assert!(session.qualify_installed_feed_offer(CandidatePurpose::NewCandidate));
+        assert!(session.backend_planned_feed_allowed(),
+            "VOD Auto HLS fallback after FEED_REFUSAL_AUDIO must pass the Feed start door");
     }
 
     #[test]
@@ -1893,6 +1906,10 @@ impl PlaybackSession {
             } else {
                 super::backend_policy::OfferId::FEED_ORIGINAL
             }
+        } else if is_live(self)
+            && self.planned_feed_offer == Some(super::backend_policy::OfferId::FEED_REFUSAL_VIDEO)
+        {
+            super::backend_policy::OfferId::FEED_REFUSAL_VIDEO
         } else if matches!(self.cur_contract.delivery,
             plx_plex::plex::TranscodeDelivery::FixedHls { .. }) {
             super::backend_policy::OfferId::FEED_PMS_HLS
@@ -2177,6 +2194,7 @@ impl PlaybackSession {
         cur_rk: String::new(),
         cur_media_index: 0,
         cur_sid: ServerId::UNSET,
+        cur_video_remux_only: None,
         cur_audio: None,
         source_selection: None,
         server_selection: None,
@@ -2309,6 +2327,7 @@ impl PlaybackSession {
             cur_rk,
             cur_media_index,
             cur_sid,
+            cur_video_remux_only,
             cur_audio,
             source_selection,
             server_selection,
@@ -2422,6 +2441,7 @@ impl PlaybackSession {
             cur_rk: cur_rk.clone(),
             cur_media_index: *cur_media_index,
             cur_sid: *cur_sid,
+            cur_video_remux_only: *cur_video_remux_only,
             cur_audio: cur_audio.clone(),
             source_selection: *source_selection,
             server_selection: *server_selection,
@@ -4037,11 +4057,13 @@ fn finish_route_action_inner(
     let restore = control.applied_projection.clone();
     let quality_mismatch = control.desired_quality != control.applied_quality;
     drop(control);
+    let video_remux_only = ps.cur_video_remux_only;
     let user_notice = if result == RouteApplyResult::Rejected {
         match action.intent {
             RouteIntent::User(intent) => {
                 let refusal = refusal.unwrap_or(RetranscodeRefusal::Other);
-                Some(classify_user_refusal_notice(ps, restore.as_ref(), intent, quality_mismatch, refusal))
+                let cause = refusal.cause(video_remux_only);
+                Some(classify_user_refusal_notice(ps, restore.as_ref(), intent, quality_mismatch, cause))
             }
             RouteIntent::Automatic(_) => None,
         }
@@ -4056,6 +4078,13 @@ fn finish_route_action_inner(
         }
     }
     if let Some(kind) = user_notice {
+        if let Some(cause) = kind.refusal_cause() {
+            crate::player::log(&format!(
+                "route: refusal cause={} videoRemuxOnly={}",
+                cause.log_name(),
+                video_remux_only_log(video_remux_only),
+            ));
+        }
         ps.push_route_notice(kind);
     }
     // Refused or cancelled: the picks this claim carried are not the viewer's choice any more than
@@ -4073,20 +4102,20 @@ fn classify_user_refusal_notice(
     applied: Option<&AppliedRouteProjection>,
     intent: UserRouteIntent,
     quality_mismatch: bool,
-    refusal: RetranscodeRefusal,
+    cause: RefusalCause,
 ) -> RouteNoticeKind {
-    if refusal == RetranscodeRefusal::Enhancement {
-        return RouteNoticeKind::EnhancementRefused(refusal);
+    if cause == RefusalCause::Enhancement {
+        return RouteNoticeKind::EnhancementRefused(cause);
     }
     let sub_changed = applied.is_some_and(|a| ps.cur_sub_sid != a.subtitle.sid);
     let audio_changed = applied.is_some_and(|a| {
         ps.cur_audio.as_ref().map(|t| t.sid) != a.audio.as_ref().map(|t| t.sid)
     });
     if sub_changed && (!ps.cur_sub_derived || !audio_changed) {
-        return RouteNoticeKind::SubtitleRefused(refusal);
+        return RouteNoticeKind::SubtitleRefused(cause);
     }
     if audio_changed {
-        return RouteNoticeKind::AudioRefused(refusal);
+        return RouteNoticeKind::AudioRefused(cause);
     }
     let quality_changed = matches!(
         intent,
@@ -4094,14 +4123,14 @@ fn classify_user_refusal_notice(
     ) || quality_mismatch
         || applied.is_some_and(|a| ps.cur_contract.ceiling != a.contract.ceiling);
     if quality_changed {
-        return RouteNoticeKind::QualityRefused(refusal);
+        return RouteNoticeKind::QualityRefused(cause);
     }
     let enh_changed = matches!(intent, UserRouteIntent::RecoverOriginal(RecoveryCause::EnhancementReleased))
         || applied.is_some_and(|a| ps.cur_contract.audio != a.contract.audio);
     if enh_changed {
-        return RouteNoticeKind::EnhancementRefused(refusal);
+        return RouteNoticeKind::EnhancementRefused(cause);
     }
-    RouteNoticeKind::ChangeRefused(refusal)
+    RouteNoticeKind::ChangeRefused(cause)
 }
 
 /// Return the pending route-start transaction while the reducer is between preparation and a
@@ -6484,16 +6513,48 @@ pub(super) const LIVE_CONVERSION_RECIPE: super::backend_policy::OfferId =
 /// named `URI_PMS_HLS`, which no Feed start admits, so the converted channel was refused at the door
 /// ("no qualified feed offer for this resolved route", the maintainer's webOS 4.5 run). A request
 /// that has already spent that recipe (it opened on a live transcode) has nothing new to convert to
-/// and reads out without asking PMS for a decision it could not start.
+/// — unless a numbered pipeline refusal (`lower_video`, e.g. `num=601` on a 4K H.264 live transcode
+/// on a set whose H.264 decoder refuses 4K@60) hit a raster above [`VIDEO_REFUSAL_FLOOR`], in which
+/// case one 1080p fallback flight runs under [`OfferId::FEED_REFUSAL_VIDEO`].
 pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDispatch {
+    dispatch_live_refusal_conversion_with(ps, false)
+}
+
+/// [`dispatch_live_refusal_conversion`] carrying whether the failure was a numbered pipeline
+/// refusal (`lower_video`, e.g. `type=18 num=601`), so a 4K live stream (direct play or planned
+/// conversion) can drop to the 1080p ceiling.
+pub fn dispatch_live_refusal_conversion_with(
+    ps: &mut PlaybackSession,
+    lower_video: bool,
+) -> RecoveryDispatch {
     if !is_live(ps) || !ps.backends.feed {
         return RecoveryDispatch::Refused;
     }
-    if ps.backend_policy.as_ref().is_some_and(|policy|
-        !policy.may_qualify(plx_playback_contract::BackendKind::Feed, LIVE_CONVERSION_RECIPE)) {
+    let (floor_w, floor_h) = plx_os::devcaps::VIDEO_REFUSAL_FLOOR;
+    let (cur_w, cur_h) = sink_max_raster(ps);
+    // Match `sink_envelope`'s `!fits_fhd` rule: unknown raster (0 on an axis) also declared 4K60.
+    let exceeds_fhd =
+        cur_w == 0 || cur_h == 0 || u32::from(cur_w) > floor_w || u32::from(cur_h) > floor_h;
+    let may_qualify = |offer| {
+        ps.backend_policy
+            .as_ref()
+            .is_none_or(|policy| policy.may_qualify(plx_playback_contract::BackendKind::Feed, offer))
+    };
+    let (offer, ceiling) = if may_qualify(LIVE_CONVERSION_RECIPE) {
+        let ceiling = (lower_video && exceeds_fhd).then(|| crate::abr::Rung::P1080High.ceiling());
+        (LIVE_CONVERSION_RECIPE, ceiling)
+    } else if lower_video
+        && exceeds_fhd
+        && may_qualify(super::backend_policy::OfferId::FEED_REFUSAL_VIDEO)
+    {
+        (
+            super::backend_policy::OfferId::FEED_REFUSAL_VIDEO,
+            Some(crate::abr::Rung::P1080High.ceiling()),
+        )
+    } else {
         crate::player::log("open recovery: the live conversion's recipe is already spent");
         return RecoveryDispatch::Refused;
-    }
+    };
     let expected = worker_ticket();
     if !is_worker_ticket_current(&expected) {
         return RecoveryDispatch::Refused;
@@ -6501,6 +6562,7 @@ pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDis
     let contract = plx_plex::plex::EncodeContract {
         delivery: AUTO_HLS_DELIVERY,
         no_video_copy: true,
+        ceiling,
         ..Default::default()
     };
     let Some(inputs) = prepare_retranscode_inputs(ps, &expected, 0) else {
@@ -6515,7 +6577,7 @@ pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDis
         0,
         0,
         Some(inputs),
-        ClaimWork::EncodeRecovery(contract, LIVE_CONVERSION_RECIPE),
+        ClaimWork::EncodeRecovery(contract, offer),
         RetranscodeFallback::RejectWith(LIVE_CONVERSION_REJECTED),
     ) {
         RecoveryDispatch::Flying { serial: ticket.serial }
@@ -8174,17 +8236,30 @@ pub enum SubtitleWithheld {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteNoticeKind {
     /// A live subtitle switch (e.g. burn-in retranscode) was refused.
-    SubtitleRefused(RetranscodeRefusal),
+    SubtitleRefused(RefusalCause),
     /// A live audio track switch was refused.
-    AudioRefused(RetranscodeRefusal),
+    AudioRefused(RefusalCause),
     /// A live quality change or manual Original pick was refused.
-    QualityRefused(RetranscodeRefusal),
+    QualityRefused(RefusalCause),
     /// A live audio-enhancement toggle was refused.
-    EnhancementRefused(RetranscodeRefusal),
+    EnhancementRefused(RefusalCause),
     /// Any other live user route change was refused.
-    ChangeRefused(RetranscodeRefusal),
+    ChangeRefused(RefusalCause),
     /// The subtitle explicitly picked on Detail before playback was dropped on a copy remux.
     PreselectedSubtitleWithheld,
+}
+
+impl RouteNoticeKind {
+    pub(super) fn refusal_cause(self) -> Option<RefusalCause> {
+        match self {
+            Self::SubtitleRefused(c)
+            | Self::AudioRefused(c)
+            | Self::QualityRefused(c)
+            | Self::EnhancementRefused(c)
+            | Self::ChangeRefused(c) => Some(c),
+            Self::PreselectedSubtitleWithheld => None,
+        }
+    }
 }
 
 /// One-shot route notice published on [`PlaybackSession`] for the player HUD to display.
@@ -8240,6 +8315,42 @@ fn cur_media_index(ps: &PlaybackSession) -> usize {
 /// "whatever is playing now", which is the very race capturing the id was meant to end.
 pub fn cur_sid(ps: &PlaybackSession) -> ServerId {
     ps.cur_sid
+}
+/// Whether the server the currently-playing item came from reported `transcoderVideoRemuxOnly`
+/// at `request_play`. Visibility/wording only, never routing.
+pub fn cur_video_remux_only(ps: &PlaybackSession) -> bool {
+    ps.cur_video_remux_only == Some(true)
+}
+
+/// Tristate snapshot of `transcoderVideoRemuxOnly` for refusal classification (`None` when the
+/// server's root fetch had not landed at resolve time, `Some(bool)` once known).
+pub(crate) fn cur_video_remux_only_state(ps: &PlaybackSession) -> Option<bool> {
+    ps.cur_video_remux_only
+}
+
+fn video_remux_only_log(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
+/// Test-only: install the playing session's `cur_video_remux_only` snapshot directly as a known
+/// boolean (`Some(video_remux_only)`).
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_cur_video_remux_only_for_test(ps: &mut PlaybackSession, video_remux_only: bool) {
+    ps.cur_video_remux_only = Some(video_remux_only);
+}
+
+/// Test-only: install the playing session's tristate `cur_video_remux_only` snapshot directly
+/// (including `None` for an unfetched/failed `GET /`).
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_cur_video_remux_only_state_for_test(
+    ps: &mut PlaybackSession,
+    video_remux_only: Option<bool>,
+) {
+    ps.cur_video_remux_only = video_remux_only;
 }
 /// The server the current playback request is aimed at, if any. MAIN THREAD.
 ///
@@ -9331,10 +9442,7 @@ pub fn withdraw_receiver_with_fallback(
                         .map_or_else(plx_os::devcaps::assumed_shared, |r| r.attempt());
                     let core_only_caps = (*base_caps)
                         .clone()
-                        .with_receiver_admission(plx_os::devcaps::ReceiverAdmission {
-                            dts_core: true,
-                            hbr: false,
-                        });
+                        .with_receiver_admission(offer.admission(false));
                     let playable_without_hbr = audio_direct_plays_track_with(
                         &core_only_caps,
                         ps.direct_play_mode,
@@ -9884,8 +9992,9 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 ///   branch mid-play both use `Ceiling::admits` over these same `cur_src` numbers, Forced Direct
 ///   Play maps to Original (ceiling `None`), and the Original handoff installs
 ///   `EncodeContract::original`;
-/// * a fixed quality's HLS: the same cap;
-/// * Auto: the bounding box of every FEASIBLE actuator (`HlsActuatorCatalog::widest_feasible_raster`),
+/// * a fixed quality's HLS (and any Live TV `FixedHls` conversion, which has no ABR rung climbing):
+///   the same cap;
+/// * Auto (VOD): the bounding box of every FEASIBLE actuator (`HlsActuatorCatalog::widest_feasible_raster`),
 ///   because a rung commit never re-issues `Load` and the controller may climb to the 4K point
 ///   inside the one declaration — a ceiling sized to the bootstrap rung (`plan.ceiling`, which is
 ///   the STARTING rung and not the maximum) would be exceeded on the first climb.
@@ -9913,7 +10022,7 @@ pub fn sink_max_raster(ps: &PlaybackSession) -> (u16, u16) {
     match s.cur_contract.delivery {
         plx_plex::plex::TranscodeDelivery::ProgressiveMkv => capped(),
         plx_plex::plex::TranscodeDelivery::FixedHls { .. } => {
-            if applied_quality() == Quality::Auto {
+            if applied_quality() == Quality::Auto && !is_live(ps) {
                 auto_catalog(ps).widest_feasible_raster()
             } else {
                 capped()
@@ -12465,6 +12574,7 @@ impl ResolveEnv {
             preview: false,
             audio_enhancements: crate::player::audio_enhancements(),
             pass: plx_plex::plex::serverinfo::subscription_of(sid),
+            video_remux_only: plx_plex::plex::serverinfo::video_remux_only_known_of(sid),
             memory: recalled_track_memory(sid),
             // Set in exactly one place, `request_env`: nothing else may default it on.
             fresh_play: false,
@@ -14765,6 +14875,14 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
                 plx_os::tv::sound::stop_watch(old_token);
             }
         }
+        if let Some(PlayVerdict::Server(_, codes)) = &plan.verdict {
+            let cause = codes.cause(plan.video_remux_only);
+            crate::player::log(&format!(
+                "route: refusal cause={} videoRemuxOnly={}",
+                cause.log_name(),
+                video_remux_only_log(plan.video_remux_only),
+            ));
+        }
         *s = PlaybackSession {
             attempt_view: crate::player::attempt_view::AttemptView::EMPTY,
             // A new plan is not a new item or a torn-down engine: the readout's members live
@@ -14834,6 +14952,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_rk: rk.to_string(),
             cur_media_index: plan.media_index,
             cur_sid: plan.sid,
+            cur_video_remux_only: plan.video_remux_only,
             // The carried track, as `build_stream` froze it from the fetched stream. `None` = the
             // plan names the server default, or its track list was never fetched.
             cur_audio: plan.audio,
@@ -15450,6 +15569,10 @@ pub(super) struct RetranscodeClaimInputs {
     /// ([`dispatch_live_refusal_conversion`]): the source is the session the tune is recording, there
     /// is no Part to select, and the session is the server's to stop — never this encode's.
     live: Option<plx_plex::plex::livetv::LiveSession>,
+    /// Whether the replaced Live TV route already opened a physical universal transcoder
+    /// (`!ps.tsession.is_empty()`), so `request_retranscode` stops it physically before re-asking
+    /// `/decision` on the same session id without issuing a spurious stop on live direct play.
+    live_transcoding: bool,
 }
 
 /// What one accepted `/decision` attempt produced: the session the worker started and committed
@@ -15471,6 +15594,9 @@ pub(super) struct AppliedRetranscode {
     /// The lane verdicts PMS's `/decision` stated for this build (`plan::decision_lanes`): what the
     /// failed-open ladder's proof rule reads when this is a facet flight's landing.
     pub(super) lanes: crate::player::recovery::Lanes,
+    /// Output `(width, height)` reported by a Live TV conversion `/decision` (when positive), so
+    /// `sink_max_raster` declares the channel's actual raster on reload even after an undescribed open.
+    live_raster: Option<(i64, i64)>,
     /// Returned by `replace_active_encoder_for`/`replace_active_hls_for` at the moment this
     /// worker actually committed the route. `take_ready_flight` re-checks it against
     /// the CURRENT route before applying: the worker's own ticket check ran before this commit,
@@ -15494,8 +15620,11 @@ pub enum RetranscodeRefusal {
     StreamLimit,
     /// PMS explicitly refused `/decision` with numeric decision codes (e.g. `2000`/`4007`/`2003`).
     Server(DecisionCodes),
-    /// PMS ignored or refused an audio-enhancement toggle (e.g. audio stayed `copy`).
-    Enhancement,
+    /// PMS ignored or refused an audio-enhancement toggle (e.g. audio stayed `copy`), optionally
+    /// carrying the numeric `/decision` codes when PMS sent an explicit refusal (`2000`/`4010`
+    /// etc.) so display wording can still name a video-transcoding cap or setting without altering
+    /// enhancement fallback/retry behavior.
+    Enhancement(Option<DecisionCodes>),
     /// Transport failure, stale route ticket, or local refusal without a server `/decision` code.
     Other,
 }
@@ -15506,6 +15635,22 @@ impl RetranscodeRefusal {
             Self::StreamLimit
         } else {
             Self::Server(codes)
+        }
+    }
+
+    pub(super) fn cause(self, video_remux_only: Option<bool>) -> RefusalCause {
+        match self {
+            Self::StreamLimit => RefusalCause::StreamLimit,
+            Self::Server(codes) => codes.cause(video_remux_only),
+            Self::Enhancement(codes) => match codes.map(|c| c.cause(video_remux_only)) {
+                Some(
+                    c @ (RefusalCause::StreamLimit
+                    | RefusalCause::VideoTranscodingOff
+                    | RefusalCause::VideoTranscodingLimit),
+                ) => c,
+                _ => RefusalCause::Enhancement,
+            },
+            Self::Other => RefusalCause::Unexplained,
         }
     }
 }
@@ -15615,6 +15760,7 @@ pub(super) struct PreparedEncode {
     contract: plx_plex::plex::EncodeContract,
     enhancement: EnhancementOutcome,
     lanes: crate::player::recovery::Lanes,
+    live_raster: Option<(i64, i64)>,
 }
 
 /// One `/decision` attempt, gated on `inputs.expected` throughout — the network body of a
@@ -15667,6 +15813,13 @@ pub(super) fn request_retranscode(
     );
     if let Some(live) = &inputs.live {
         sp.source = plx_plex::plex::TranscodeSource::Live(&live.key);
+        if inputs.live_transcoding {
+            // A planned live conversion already opened a physical transcoder under `qsess` (e.g. a
+            // 4K H.264 live transcode refused with `num=601`). Stop that physical encoder before
+            // re-asking `/decision` on the same session id so PMS starts a fresh encoder under the
+            // lowered ceiling while preserving the DVR recording and Streaming Resource.
+            let _ = inputs.client.transcode_stop_physical(&qsess);
+        }
     }
     // The encoder session this attempt may have registered, as its owner's to retire — a channel's
     // session is not.
@@ -15682,24 +15835,31 @@ pub(super) fn request_retranscode(
     // A live toggle the server refuses (or silently ignores — audio `copy` despite the params)
     // is a rejected action: the current stream is retained and the menu shows what plays.
     if enhancement_fallback(Some(&decision), audio) == Fallback::Retry {
-        if let Some(reason) = refusal(&decision) {
+        let codes = refusal(&decision).map(|reason| {
             log_decision_refusal("retranscode decision refused", &decision, &reason);
-        }
+            DecisionCodes::of(&decision)
+        });
         note_enhancement_refused("; current stream retained", audio);
         retire_own_session(&qsess);
-        return Err(RetranscodeRefusal::Enhancement);
+        return Err(RetranscodeRefusal::Enhancement(codes));
     }
     if let Some(reason) = refusal(&decision) {
         log_decision_refusal("retranscode decision refused", &decision, &reason);
         retire_own_session(&qsess);
         return Err(RetranscodeRefusal::of_decision(DecisionCodes::of(&decision)));
     }
-    let output_codecs = if inputs.live.is_some() {
-        decision_live_codecs(&decision)
-            .map(|(v, a)| (v, a.as_deref().map(audio_declaration).unwrap_or_default()))
-            .unwrap_or((fallback_vcodec, fallback_acodec))
+    let (output_codecs, live_raster) = if inputs.live.is_some() {
+        (
+            decision_live_codecs(&decision)
+                .map(|(v, a)| (v, a.as_deref().map(audio_declaration).unwrap_or_default()))
+                .unwrap_or((fallback_vcodec, fallback_acodec)),
+            decision_output_raster(&decision),
+        )
     } else {
-        decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec))
+        (
+            decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec)),
+            None,
+        )
     };
     let (dovi, dv_decision) = copied_video_dv(
         Some(&decision),
@@ -15717,6 +15877,7 @@ pub(super) fn request_retranscode(
         contract,
         enhancement: classify_outcome(&inputs.caps, Some(&decision), inputs.carried_audio.as_ref(), audio),
         lanes: decision_lanes(&decision),
+        live_raster,
         qsess,
     })
 }
@@ -15731,10 +15892,11 @@ pub(super) fn commit_retranscode(
     prepared: PreparedEncode,
 ) -> Result<AppliedRetranscode, PreparedEncode> {
     let replacement_ticket = match (
+        inputs.live.is_none(),
         prepared.contract.delivery,
         prepared.contract.ceiling.and_then(crate::abr::Rung::from_ceiling),
     ) {
-        (plx_plex::plex::TranscodeDelivery::FixedHls { .. }, Some(rung)) => {
+        (true, plx_plex::plex::TranscodeDelivery::FixedHls { .. }, Some(rung)) => {
             replace_active_hls_for(&inputs.expected, &prepared.qsess, &prepared.url, rung, None)
         }
         _ => replace_active_encoder_for(&inputs.expected, &prepared.qsess),
@@ -15759,7 +15921,7 @@ pub(super) fn commit_retranscode(
         "retranscode rk={} audio={} sub={} offset={} -> transcode start",
         inputs.rk, inputs.audio_sid, inputs.subtitle_sid, inputs.offset_secs,
     ));
-    let PreparedEncode { qsess, url, asked_carried_ordinal, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes } = prepared;
+    let PreparedEncode { qsess, url, asked_carried_ordinal, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes, live_raster } = prepared;
     Ok(AppliedRetranscode {
         recovery_offer: None,
         qsess,
@@ -15772,6 +15934,7 @@ pub(super) fn commit_retranscode(
         contract,
         enhancement,
         lanes,
+        live_raster,
         ticket,
         client: inputs.client,
         superseded,
@@ -15793,7 +15956,9 @@ pub(super) fn try_retranscode(
     match commit_retranscode(inputs, prepared) {
         Ok(applied) => RetranscodeWorkerOutcome::Applied(applied),
         Err(refused) => {
-            let _ = inputs.client.transcode_stop(&refused.qsess);
+            if inputs.live.is_none() {
+                let _ = inputs.client.transcode_stop(&refused.qsess);
+            }
             RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::Other)
         }
     }
@@ -15843,6 +16008,7 @@ fn prepare_retranscode_inputs(
         rk,
         media_index: cur_media_index(ps),
         live,
+        live_transcoding: !ps.tsession.is_empty(),
     })
 }
 
@@ -15872,6 +16038,10 @@ pub(super) fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &Ap
     let mut projection = route_projection(ps);
     apply_retranscode_outcome_to_projection(&mut projection, applied);
     install_route_projection(ps, &projection);
+    if let Some((w, h)) = applied.live_raster {
+        ps.cur_src.1 = w;
+        ps.cur_src.2 = h;
+    }
     let s = &*ps;
     // Logged HERE, where the outcome actually becomes the session's, and not in the worker: a
     // landing that goes stale before the drain must not print "enhancement: applied" for a route
@@ -17085,6 +17255,8 @@ pub struct EnhTestFixture {
     pub declined: Option<OriginalDeclined>,
     /// The ladder rung an Auto stream is converting to (`cur_contract.ceiling`).
     pub rung: Option<crate::abr::Rung>,
+    /// Server reported `transcoderVideoRemuxOnly` (*Disable video stream transcoding*).
+    pub video_remux_only: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -17109,6 +17281,7 @@ impl Default for EnhTestFixture {
             quality: Quality::Original,
             declined: None,
             rung: None,
+            video_remux_only: false,
         }
     }
 }
@@ -17142,12 +17315,13 @@ fn test_original_candidate(subtitle_ordinal: Option<i32>) -> AutoOriginalCandida
 #[cfg(any(test, feature = "test-support"))]
 pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, ServerId) {
     let sid = plx_plex::plex::register_for_test("enh-menu-test", "127.0.0.1", 1, "token", "enh-menu-client");
-    plx_plex::plex::serverinfo::store_for_test(sid, route.pass, "1.43.4");
+    plx_plex::plex::serverinfo::store_facts_for_test(sid, route.pass, "1.43.4", false, route.video_remux_only);
 
     let mut ps = PlaybackSession::IDLE;
     restore_quality(route.quality);
     ps.original_declined = route.declined;
     ps.cur_sid = sid;
+    ps.cur_video_remux_only = Some(route.video_remux_only);
     ps.cur_sub_sid = if route.subtitle_effect == SubtitleEffect::None { 0 } else { 999 };
     ps.cur_sub_sidecar = route.subtitle_effect == SubtitleEffect::Sidecar;
     ps.cur_sub_client_drawable = ps.cur_sub_sidecar;
@@ -18455,7 +18629,7 @@ mod companion_coderabbit_tests {
         let base_caps = Caps::assumed();
         let admitted_caps = base_caps
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false });
         assert!(audio_direct_plays_with(
             &admitted_caps,
             DirectPlayMode::Auto,
@@ -18919,7 +19093,7 @@ mod companion_coderabbit_tests {
         assert!(!stream_pcm_is_lossy(&ps));
         assert_eq!(
             ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: false, hbr: true },
+            ReceiverAdmission { dts_core: false, hbr: true, hbr_dts: true },
             "active HBR on eARC leaves dts_core off (#1784)"
         );
         assert!(
@@ -18945,7 +19119,7 @@ mod companion_coderabbit_tests {
         );
         assert_eq!(
             ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert_eq!(stream_pcm(&ps), Some(Ok(PcmFormat::STEREO_48K)));
         assert_eq!(spy.counts(), (1, 0), "downgrade keeps watch active for optical");

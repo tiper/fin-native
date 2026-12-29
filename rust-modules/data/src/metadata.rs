@@ -1068,7 +1068,10 @@ impl Stream {
     /// EXSS syncword `0x64 0x58 0x20 0x25` on the packet bytes. See `docs/pms-api.md`.
     pub fn has_dts_extension(&self) -> bool {
         let codec = self.codec.to_ascii_lowercase();
-        if matches!(codec.as_str(), "dtshd" | "dtsma") {
+        if matches!(
+            codec.as_str(),
+            "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dca-ma" | "dca_ma" | "dts:x" | "dtsx"
+        ) {
             return true;
         }
         if !matches!(codec.as_str(), "dts" | "dca") {
@@ -7351,7 +7354,15 @@ mod alt_runtime_tests {
             ("dts", "dts-hd ma + dts:x imax"),
             ("dca", "dtsx"),
             ("dtshd", ""),
+            ("dts-hd", ""),
+            ("dts_hd", ""),
             ("dtsma", ""),
+            ("dts-ma", ""),
+            ("dts_ma", ""),
+            ("dca-ma", ""),
+            ("dca_ma", ""),
+            ("dts:x", ""),
+            ("dtsx", ""),
         ] {
             assert!(
                 stream(codec, profile).has_dts_extension(),

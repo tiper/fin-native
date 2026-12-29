@@ -317,14 +317,14 @@ mod tests {
             categories.insert(format!("{:?}", plx_os::i18n::current().plural(1_000_000)));
             let language = plx_os::i18n::current().language();
             let declared = Language::PLURALS.iter().find(|(l, _)| *l == language).expect("declared plurals").1;
-            assert_counts_meet_every_declared_category(&format!("{preference:?}"), &categories, declared);
+            assert_counts_meet_every_declared_category(language.tag(), &categories, declared);
         }
     }
 
     /// The counts reach only plural categories the language declares in `languages.json`, and every
-    /// declared category but `other` at least once. `other` is exempt because some languages reach it
-    /// with fractions alone (Belarusian, Russian and Polish whole numbers are one, few or many), and a
-    /// catalogue entry always carries it anyway. One rule for every plural system (one/other,
+    /// declared category except the one reserved for fractions. Czech uses `many` only for fractions
+    /// and `other` for whole numbers such as 5. Belarusian, Russian and Polish instead reserve `other`
+    /// for fractions. One rule for every plural system (one/other,
     /// one/many/other where `many` is the millions, one/few/many/other, one/few/other, one/two/few/other,
     /// and `other` alone for a language with no cardinal distinction, Chinese and Korean), never a guess that
     /// one category implies another (#1463).
@@ -342,7 +342,8 @@ mod tests {
         }
         let undeclared: Vec<_> = reached.difference(&declared).collect();
         assert!(undeclared.is_empty(), "{language}: the counts reach undeclared categories {undeclared:?}");
-        let unreached: Vec<_> = declared.iter().filter(|c| *c != "other" && !reached.contains(*c)).collect();
+        let exempt = if language == "cs" { "many" } else { "other" };
+        let unreached: Vec<_> = declared.iter().filter(|c| *c != exempt && !reached.contains(*c)).collect();
         assert!(unreached.is_empty(), "{language}: the counts never reach the declared categories {unreached:?}");
     }
 
@@ -350,6 +351,7 @@ mod tests {
     #[test]
     fn a_language_with_few_but_no_many_meets_the_rule() {
         let set = |cs: &[&str]| cs.iter().map(|c| c.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_counts_meet_every_declared_category("cs", &set(&["One", "Few", "Other"]), &["one", "few", "many", "other"]);
         assert_counts_meet_every_declared_category("hr", &set(&["One", "Few", "Other"]), &["one", "few", "other"]);
         assert_counts_meet_every_declared_category("sl", &set(&["One", "Two", "Few", "Other"]), &["one", "two", "few", "other"]);
         assert_counts_meet_every_declared_category("ru", &set(&["One", "Few", "Many"]), &["one", "few", "many", "other"]);

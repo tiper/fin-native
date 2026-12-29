@@ -1045,6 +1045,24 @@ pub(super) fn decision_live_codecs(
     Some((video.codec.to_lowercase(), audio))
 }
 
+/// Output `(width, height)` of the selected `Media` (falling back to its video `Part.Stream` when
+/// `Media` omits dimensions) in a `/decision` response when both axes are positive. Used for Live
+/// TV sessions (whose tune has no library metadata item) so `sink_max_raster` declares the
+/// channel's actual raster instead of falling back to 4K60.
+pub(super) fn decision_output_raster(mc: &plx_plex::plex::MediaContainer) -> Option<(i64, i64)> {
+    let media = mc.metadata.first()?.decided_media()?;
+    if media.width > 0 && media.height > 0 {
+        return Some((media.width, media.height));
+    }
+    media
+        .part
+        .first()?
+        .stream
+        .iter()
+        .find(|s| s.stream_type == 1 && s.width > 0 && s.height > 0)
+        .map(|s| (s.width, s.height))
+}
+
 fn decision_pms_output(mc: &plx_plex::plex::MediaContainer, source_has_audio: bool)
     -> Option<(String, super::uri_preflight::PmsAudioOutput, Option<plx_data::metadata::Dovi>)> {
     use super::uri_preflight::PmsAudioOutput;
@@ -1262,16 +1280,44 @@ pub(super) fn copied_video_dv(
 /// rather than another fallback (`refusal` treats it as terminal), except in Force Direct Play
 /// when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005` (`mde_verdict` admits
 /// direct play because conversion failed only for lack of a transcode target).
-pub(super) const DECISION_UNPLAYABLE: i64 = 2000;
+pub(crate) const DECISION_UNPLAYABLE: i64 = 2000;
 /// `generalDecisionCode` 2007 — simultaneous stream limit reached for the user/account.
 /// Treated as an unconditional server refusal (never falls back into conversion/enhancement retry).
-pub(super) const DECISION_STREAM_LIMIT: i64 = 2007;
+pub(crate) const DECISION_STREAM_LIMIT: i64 = 2007;
 /// `directPlayDecisionCode` 1000 — "Direct play OK."
 pub(super) const DECISION_DIRECT_PLAY_OK: i64 = 1000;
 /// `transcodeDecisionCode` 4005 — no conversion profile/encoders found in the client profile
 /// (expected when `forced_direct_profile_for` deliberately omits `add-transcode-target`).
 pub(super) const DECISION_NO_CONVERSION_PROFILE: i64 = 4005;
+/// `transcodeDecisionCode` 4010 — PMS refused video re-encoding because either simultaneous video
+/// transcodes reached the configured cap, or *Disable video stream transcoding*
+/// (`transcoderVideoRemuxOnly` on `GET /`) is enabled on the server.
+pub(crate) const DECISION_VIDEO_TRANSCODE_LIMIT: i64 = 4010;
 
+
+/// Classified cause of a PMS `/decision` refusal for user-facing wording and one-shot logging.
+///
+/// Visibility/wording only — never gates routing, retries, or fallback behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalCause {
+    StreamLimit,
+    VideoTranscodingOff,
+    VideoTranscodingLimit,
+    Enhancement,
+    Unexplained,
+}
+
+impl RefusalCause {
+    pub(super) fn log_name(self) -> &'static str {
+        match self {
+            Self::StreamLimit => "stream_limit",
+            Self::VideoTranscodingOff => "video_transcoding_off",
+            Self::VideoTranscodingLimit => "video_transcoding_limit",
+            Self::Enhancement => "enhancement",
+            Self::Unexplained => "unexplained",
+        }
+    }
+}
 
 /// The two verdict NUMBERS of a `/decision` body — `generalDecisionCode` and `transcodeDecisionCode`
 /// — kept as the integers PMS sent (`None` = the body carried none; never a defaulted 0).
@@ -1293,6 +1339,20 @@ impl DecisionCodes {
         Self {
             general: mc.general_decision_code,
             transcode: mc.transcode_decision_code,
+        }
+    }
+
+    pub fn cause(self, video_remux_only: Option<bool>) -> RefusalCause {
+        if self.general == Some(DECISION_STREAM_LIMIT) {
+            RefusalCause::StreamLimit
+        } else if self.transcode == Some(DECISION_VIDEO_TRANSCODE_LIMIT) {
+            match video_remux_only {
+                Some(true) => RefusalCause::VideoTranscodingOff,
+                Some(false) => RefusalCause::VideoTranscodingLimit,
+                None => RefusalCause::Unexplained,
+            }
+        } else {
+            RefusalCause::Unexplained
         }
     }
 }
@@ -1623,6 +1683,10 @@ pub struct ResolveEnv {
     /// `serverinfo::subscription_of(sid)` at the request — for the OFFERING of the enhancement only
     /// (I1/I8), never a flavour or profile input.
     pub pass: plx_plex::plex::serverinfo::Subscription,
+    /// `serverinfo::video_remux_only_known_of(sid)` at the request (`None` while `GET /` is
+    /// pending or failed, `Some(bool)` once known) — visibility/UI wording only, never a routing,
+    /// flavour, or profile input.
+    pub video_remux_only: Option<bool>,
     /// **What this profile remembered on this server** (`track_memory`, the whole list for the
     /// profile and server: a play raised off a shelf does not know its show until the item is
     /// fetched, so the worker picks the entry by `playing.show_rk`). Captured on the main thread
@@ -1781,6 +1845,10 @@ pub struct Plan {
     /// whatever became current while the worker ran. `UNSET` only on the default `Plan` a panicking
     /// resolve lands, which carries no URL either and so never starts an engine.
     pub sid: ServerId,
+    /// Snapshot of `ResolveEnv::video_remux_only` carried alongside `sid` into `PlaybackSession`
+    /// by `apply_plan` (`None` when the root fetch had not landed) — visibility/UI wording only,
+    /// never routing.
+    pub video_remux_only: Option<bool>,
     pub url: String,
     /// Source intent is shared by URI and Feed; effective Feed streams may differ.
     pub source_selection: Option<SourceSelection>,
@@ -2046,6 +2114,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         // for a picked version, including the Part used for track selection requests.
         let base_plan = || Plan {
             sid: env.sid,
+            video_remux_only: env.video_remux_only,
             direct_play_mode: env.direct_play_mode,
             part_id: part_id_of(part),
             part: part.to_owned(),
@@ -2387,7 +2456,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     dolby_vision_mode: env.dolby_vision_mode,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()
                         && !super::uri_preflight::pipeline_carries_dolby_vision(dovi,
-                            part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska),
+                            part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska,
+                            env.caps.player_may_carry_dv_p7()),
+                    dolby_vision_expected: dv_decision.presentation.declared().is_some()
+                        && dovi.converts_to_p81(),
                     pipeline_drops_dts: super::uri_preflight::pipeline_drops_dts(
                         &audio_codec,
                         env.edid_dts,
@@ -3891,6 +3963,7 @@ fn live_plan(
     plan.source_decodable = !unknown && video && audio && hls_accepts_codecs(&play.vcodec, hls_audio);
     plan.src_vcodec = play.vcodec.clone();
     plan.src_acodec = play.acodec.clone();
+    plan.src_measure = (0, play.width, play.height);
     plan.vcodec = play.vcodec;
     plan.acodec = audio_declaration(&play.acodec);
     let mode = env.direct_play_mode;
@@ -3957,6 +4030,9 @@ fn live_plan(
     }
     let Some(decision) = decision else { return };
     let Some((video, audio)) = decision_live_codecs(&decision) else { return };
+    if let Some((w, h)) = decision_output_raster(&decision) {
+        plan.src_measure = (0, w, h);
+    }
     plan.vcodec = video;
     plan.acodec = audio.as_deref().map(audio_declaration).unwrap_or_default();
     plan.url = client.transcode_start_url(&spec).to_url();
@@ -3983,9 +4059,11 @@ fn forced_live_failure(plan: &Plan, video_supported: bool, audio_supported: bool
 /// of a DTS title carries `src_acodec` = `dca`) would fail that table and refuse the whole
 /// play at Load. Case is normalised to the table's lowercase on the way through.
 pub(super) fn audio_declaration(codec: &str) -> String {
-    match codec.to_ascii_lowercase().as_str() {
-        "dts" | "dca" | "dca-ma" | "dca_ma" | "dts_ma" | "dtshd" => "dts".to_string(),
-        other => other.to_string(),
+    let lower = codec.to_ascii_lowercase();
+    if plx_os::devcaps::audio_codec_id(&lower) == "dts" {
+        "dts".to_string()
+    } else {
+        lower
     }
 }
 
@@ -4390,13 +4468,16 @@ pub(super) fn audio_natively_plays_with(
 /// set's decoder alone (the app's lossy decode is Standard's), and the stream WHOLE. Nothing strips a
 /// DTS-HD extension on that path, so Auto bounds a DTS track by its own layout
 /// ([`plx_os::devcaps::Caps::audio_layout_supports`]), not by the core the app's demuxer feeds
-/// (#1537); Force Direct Play applies no table ceiling on either path.
+/// (#1537); Force Direct Play applies no table ceiling on either path. TrueHD plays only here, on a set
+/// whose own player was given a decoder ([`plx_os::devcaps::Caps::player_decodes_truehd`]): the app
+/// cannot feed it.
 pub(super) fn uri_original_audio_plays(
     caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
     sample_rate: i64,
 ) -> bool {
-    audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
-        && (mode == DirectPlayMode::Forced || caps.audio_layout_supports(codec, channels))
+    (audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
+        && (mode == DirectPlayMode::Forced || caps.audio_layout_supports(codec, channels)))
+        || caps.player_decodes_truehd(codec, channels)
 }
 
 #[cfg(test)]

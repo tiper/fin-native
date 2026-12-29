@@ -30,7 +30,7 @@
 //! aim) at the 99th percentile of -4.0 to -9.8 ms (`docs/hud-plugins.md`, "The ceilings (PR19)", has them). What makes the
 //! compositor late is not determined; it is not specific to a HUD state. Every constant says which state and language it came from, and
 //! `the_ceilings_are_the_maximum_over_every_state_of_classic_and_the_reference_in_every_language` recomputes
-//! all twelve from `classic.plxhud` and `reference.plxhud` over all sixteen languages, every state and
+//! all twelve from `classic.plxhud` and `reference.plxhud` over all shipped languages, every state and
 //! slot (480 rows), and asserts each is attained by the pair the constant names, so a layout change that moves
 //! one fails until someone re-measures.
 //!
@@ -478,7 +478,7 @@ mod tests {
         strip: usize,
     }
 
-    /// **Every state and slot of `classic` and the reference in each of the sixteen shipped languages** (768 rows),
+    /// **Every state and slot of `classic` and the reference in each of the shipped languages** (48 rows per language),
     /// costed as `--hud-lint` prints them ([`state_cost`], the television's advances).
     fn every_row() -> Vec<Row> {
         let mut rows = Vec::new();
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn the_ceilings_are_the_maximum_over_every_state_of_classic_and_the_reference_in_every_language() {
         let rows = every_row();
-        assert_eq!(rows.len(), 768, "classic 36 states x 16 languages, the reference 12 x 16");
+        assert_eq!(rows.len(), (36 + 12) * plx_os::i18n::SHIPPED.len(), "36 classic and 12 reference states per language");
         for (class, sources) in SOURCES {
             let of_class: Vec<&Row> = rows.iter().filter(|r| r.class == class).collect();
             assert!(!of_class.is_empty(), "{}: no state", class.name());

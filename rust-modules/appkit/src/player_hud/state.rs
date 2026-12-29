@@ -856,15 +856,29 @@ pub const ROUTE_NOTICE_MS: u32 = 5_000;
 
 /// Localized HUD kicker sentence for a user-visible route notice.
 pub fn route_notice_text(kind: plx_media::route::RouteNoticeKind) -> &'static str {
-    use plx_media::route::{RetranscodeRefusal, RouteNoticeKind};
+    use plx_media::route::{RefusalCause, RouteNoticeKind};
     use plx_os::i18n::msg;
     match kind {
-        RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::StreamLimit)
-        | RouteNoticeKind::AudioRefused(RetranscodeRefusal::StreamLimit)
-        | RouteNoticeKind::QualityRefused(RetranscodeRefusal::StreamLimit)
-        | RouteNoticeKind::EnhancementRefused(RetranscodeRefusal::StreamLimit)
-        | RouteNoticeKind::ChangeRefused(RetranscodeRefusal::StreamLimit) => {
+        RouteNoticeKind::SubtitleRefused(RefusalCause::StreamLimit)
+        | RouteNoticeKind::AudioRefused(RefusalCause::StreamLimit)
+        | RouteNoticeKind::QualityRefused(RefusalCause::StreamLimit)
+        | RouteNoticeKind::EnhancementRefused(RefusalCause::StreamLimit)
+        | RouteNoticeKind::ChangeRefused(RefusalCause::StreamLimit) => {
             msg::widgets_player_refused_stream_limit()
+        }
+        RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingOff)
+        | RouteNoticeKind::AudioRefused(RefusalCause::VideoTranscodingOff)
+        | RouteNoticeKind::QualityRefused(RefusalCause::VideoTranscodingOff)
+        | RouteNoticeKind::EnhancementRefused(RefusalCause::VideoTranscodingOff)
+        | RouteNoticeKind::ChangeRefused(RefusalCause::VideoTranscodingOff) => {
+            msg::widgets_player_refused_video_transcoding_off()
+        }
+        RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingLimit)
+        | RouteNoticeKind::AudioRefused(RefusalCause::VideoTranscodingLimit)
+        | RouteNoticeKind::QualityRefused(RefusalCause::VideoTranscodingLimit)
+        | RouteNoticeKind::EnhancementRefused(RefusalCause::VideoTranscodingLimit)
+        | RouteNoticeKind::ChangeRefused(RefusalCause::VideoTranscodingLimit) => {
+            msg::widgets_player_refused_video_transcoding_limit()
         }
         RouteNoticeKind::SubtitleRefused(_) => msg::widgets_player_refused_subtitles(),
         RouteNoticeKind::AudioRefused(_) => msg::widgets_player_refused_audio(),

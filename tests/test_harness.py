@@ -463,8 +463,8 @@ class ReplayFixtures(unittest.TestCase):
         """Actual CLI and actual guard, without executing any outbound operation."""
         source = os.path.join(self.FIXTURES, 'v13-owned-input-content')
         expected = {
-            'manifest.json': '0da8c0fe38f6df5b29ea7d0f2c2dd922dd7ea39a6b74b6c88c4f035d49dcefc2',
-            'rec-0000.jsonl': '2cc1408d932e129d57dac35f0828cbcf9a4b0e117039a95d07d97d3652a7de39',
+            'manifest.json': 'ccd8909a48255699ef07bbdbf92c57f816c7018502f26e3db60b78e593e2f797',
+            'rec-0000.jsonl': '0cf0b0e02618e97ae178b26a260a60b84769ceddf93ce95d95e47e670b6cff8a',
         }
         for name, digest in expected.items():
             with open(os.path.join(source, name), 'rb') as f:
@@ -4398,9 +4398,10 @@ class AbrTraceMetrics(unittest.TestCase):
         ok, why = run.op_audio_enhancement_burn(lines)
         self.assertTrue(ok, why)
 
-    # The side-reader shape (#474): on a local link with a moderate Part bitrate the app reads an
-    # embedded subtitle beside the enhanced remux and draws it itself, so nothing is burned. Lines
-    # are the v0.9.0 TV run's, reduced; ids and the host are placeholders.
+    # The app-drawn shapes: on a local link with a moderate Part bitrate nothing is burned. Either the
+    # enhanced remux carries the track (#1817) or the side reader reads it beside the stream (#474).
+    # `_cold_client` is the v0.9.0 TV run's log, reduced; the carried ones are written from the app's
+    # log calls. Ids and the host are placeholders.
     _CLIENT_REMUX = ("stream: <addr> path=/video/:/transcode/universal/start.mkv?directPlay=0&"
                      "directStream=1&directStreamAudio=1&audioStreamID=11&normalizeLoudness=1&"
                      "subtitleStreamID=0&subtitles=none")
@@ -4414,20 +4415,68 @@ class AbrTraceMetrics(unittest.TestCase):
                 "subside: anchor match=exact part_kf_ms=0 remux_kf_ms=44",
                 "sub cue [4296..7049ms] len=50"]
 
+    _CARRIED = "subside: not needed, the remux carries the track"
+
+    def _asked(self, sid):
+        """The enhanced remux asked to carry track `sid` inside the stream."""
+        return self._CLIENT_REMUX.replace("subtitleStreamID=0&subtitles=none",
+                                          f"subtitleStreamID={sid}&subtitles=embedded")
+
+    def _cold_carried(self):
+        return ["enhancement: applied boost=0 loudness=1",
+                "server-selected subtitle: sid=21 render_idx=0", self._asked(21),
+                self._CARRIED, "sub cue [4296..7049ms] len=50"]
+
     def _live_client(self):
-        remux = self._CLIENT_REMUX.replace("&subtitleStreamID=0&subtitles=none", "")
-        return ["enhancement: applied boost=0 loudness=1", remux,
+        """A mid-play pick: the remux is rebuilt once and carries the track."""
+        return ["enhancement: applied boost=0 loudness=1", self._CLIENT_REMUX,
                 "loop=60 route=player overlay=menu pos=5s play=1000pm",
                 "select streams: part=31 audio=11 sub=24 -> HTTP 200",
-                "subside: open tracks=6 ordinal=3 kbps=26000",
-                "sub cue [4296..7049ms] len=50"]
+                "enhancement: applied boost=0 loudness=1", self._asked(24),
+                self._CARRIED, "sub cue [4296..7049ms] len=50"]
+
+    def _live_fallback(self):
+        """The rebuilt remux came without the track (a format the server leaves out): the reader reads it."""
+        return self._live_client()[:6] + ["subside: open tracks=6 ordinal=3 kbps=26000",
+                                          "sub cue [4296..7049ms] len=50"]
 
     def test_enhancement_subtitle_client_presenter_passes_the_v090_shapes(self):
         """The two v0.9.0 TV failures were this product behaviour graded as a missing burn."""
         ok, why = run.op_audio_enhancement_subtitle(self._cold_client(), "client", live=False)
         self.assertTrue(ok, why)
-        ok, why = run.op_audio_enhancement_subtitle(self._live_client(), "client", live=True)
-        self.assertTrue(ok, why)
+
+    def test_enhancement_subtitle_client_presenter_passes_a_carried_track(self):
+        """The remux carries the track, so the reader never opens the Part. The demuxer pushes cues from
+        the first keyframe, which the reader's own line can come after."""
+        cold, live = self._cold_carried(), self._live_client()
+        for lines, is_live in ((cold, False), (cold[:3] + [cold[4], cold[3]], False),
+                               (live, True), (live[:6] + [live[7], live[6]], True),
+                               (self._live_fallback(), True)):
+            with self.subTest(lines=lines):
+                ok, why = run.op_audio_enhancement_subtitle(lines, "client", live=is_live)
+                self.assertTrue(ok, why)
+
+    def test_the_carried_track_line_is_the_one_the_app_logs(self):
+        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "rust-modules", "play-feed", "src",
+                           "side_reader.rs")
+        with open(src, encoding="utf-8") as f:
+            self.assertIn(f'log("{run.SUBSIDE_CARRIED}")', f.read())
+        self.assertEqual(self._CARRIED, run.SUBSIDE_CARRIED)
+
+    def test_enhancement_subtitle_client_presenter_rejects_a_carried_track_that_is_not_the_wanted_one(self):
+        cold, live = self._cold_carried(), self._live_client()
+        for name, lines, is_live, needle in (
+                ("cold: another track", [ln.replace("StreamID=21", "StreamID=22") for ln in cold], False, "21"),
+                ("cold: none asked for", [self._CLIENT_REMUX if ln == cold[2] else ln for ln in cold], False, "21"),
+                ("live: another track", [ln.replace("StreamID=24", "StreamID=21") for ln in live], True, "24"),
+                ("cold: no cue", cold[:-1], False, "no cue"),
+                ("live: no cue", live[:-1], True, "no cue"),
+                ("live: a cue of the stream before the pick", live[:2] + [live[-1]] + live[2:-1], True, "no cue"),
+                ("live: neither carried nor read", live[:6] + [live[-1]], True, "subside: open")):
+            with self.subTest(name):
+                ok, why = run.op_audio_enhancement_subtitle(lines, "client", live=is_live)
+                self.assertFalse(ok, why)
+                self.assertIn(needle, why)
 
     def test_enhancement_subtitle_client_presenter_rejects_a_burn_or_a_lost_subtitle(self):
         burned = [ln.replace("directStreamAudio=1&", "").replace("subtitles=none", "subtitles=burn")
@@ -4448,16 +4497,22 @@ class AbrTraceMetrics(unittest.TestCase):
         ok, why = run.op_audio_enhancement_subtitle(failed, "client", live=False)
         self.assertFalse(ok, why)
 
-    def test_enhancement_subtitle_live_pick_must_not_rebuild_the_stream(self):
-        """`embedded_pick_on_a_live_remux_queues_no_retranscode`'s device half: the pick starts
-        the reader and leaves the enhanced remux alone."""
+    def test_enhancement_subtitle_live_pick_rebuilds_the_stream_once(self):
+        """`embedded_pick_on_a_live_remux_rebuilds_it_to_carry_the_track`'s device half."""
         lines = self._live_client()
-        rebuilt = lines[:4] + ["enhancement: applied boost=0 loudness=1", lines[1]] + lines[4:]
-        ok, why = run.op_audio_enhancement_subtitle(rebuilt, "client", live=True)
-        self.assertFalse(ok, why)
+        not_rebuilt = lines[:4] + ["subside: open tracks=6 ordinal=3 kbps=26000", lines[-1]]
+        twice = lines[:6] + lines[4:]
+        burned = [ln.replace("directStreamAudio=1&", "").replace("subtitles=embedded", "subtitles=burn")
+                  for ln in lines]
+        dsp_lost = lines[:4] + ["enhancement: applied boost=0 loudness=0"] + lines[5:]
         no_pick = [ln for ln in lines if not ln.startswith("select streams:")]
-        ok, why = run.op_audio_enhancement_subtitle(no_pick, "client", live=True)
-        self.assertFalse(ok, why)
+        for name, bad, needle in (("not rebuilt", not_rebuilt, "did not rebuild"), ("twice", twice, "2 times"),
+                                  ("burned", burned, "subtitles=burn"), ("dsp lost", dsp_lost, "loudness=1"),
+                                  ("no pick", no_pick, "never committed")):
+            with self.subTest(name):
+                ok, why = run.op_audio_enhancement_subtitle(bad, "client", live=True)
+                self.assertFalse(ok, why)
+                self.assertIn(needle, why)
 
     def test_enhancement_subtitle_burn_presenter_is_the_burn_grader(self):
         applied = "enhancement: applied boost=0 loudness=1"
@@ -10110,6 +10165,21 @@ impl PersonOwnerGateFixture {
         self.assertIn(base + "alias.rs:1", out)
 
     @_grades("globals")
+    def test_globals_ledger_sees_the_video_remux_only_reader(self):
+        """`serverinfo::video_remux_only_of` reads process-global server facts: a machine takes it as a snapshot value."""
+        r = self._plant_many({
+            "_check_deps_remux_only_direct.rs": "fn read() { plx_plex::plex::serverinfo::video_remux_only_of(sid); }\n",
+            "_check_deps_remux_only_bare.rs": "use plx_plex::plex::serverinfo::video_remux_only_of;\nfn read() { video_remux_only_of(sid); }\n",
+            "_check_deps_remux_only_alias.rs": "use plx_plex::plex::serverinfo::video_remux_only_of as hidden;\nfn read() { hidden(sid); }\n",
+        }, "screens")
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        base = "rust-modules/screens/src/_check_deps_remux_only_"
+        self.assertIn(base + "direct.rs::read::", out)
+        self.assertIn(base + "bare.rs::read::video_remux_only_of", out)
+        self.assertIn(base + "alias.rs:1", out)
+
+    @_grades("globals")
     def test_globals_ledger_sees_the_registry_readers_the_old_closed_list_missed(self):
         """RED: the server registry's roster readers (`server_ids`, `server_roster_gen`, `server_facts_gen`,
         `server_probe_result`), the session cache's two readers (`session::peek_settled`, `session::current_gen`)
@@ -11683,8 +11753,8 @@ class FpsMock(unittest.TestCase):
                                  "home-recent-paging-held-remote-wan", "home-hint", "home-cw-row-walk",
                                  *self.PAGING_SURFACES,
                                  "library-shelves-deep", "library-burst", "library-hold",
-                                 "library-recommended",
-                                 "hero-pong", "grid-pong", "home-idle", "item-menu", "library-scroll",
+                                 "library-recommended", "library-recommended-idle",
+                                 "hero-pong", "grid-pong", "home-idle", "home-deck-fade-idle", "item-menu", "library-scroll",
                                  "library-idle", "collection-page", "person-page", "search-type",
                                  "show-detail", "home-hold", "collection-hold", "home-tap",
                                  "collection-tap", "watchlist-idle", "catalog-idle",

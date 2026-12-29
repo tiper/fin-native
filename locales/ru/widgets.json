@@ -282,5 +282,14 @@
   "widgets.player.refused_subtitles": "Сервер Plex не смог переключить субтитры.",
   "widgets.player.refused_audio": "Сервер Plex не смог переключить аудио.",
   "widgets.player.refused_quality": "Сервер Plex не смог изменить качество видео.",
-  "widgets.player.refused_change": "Сервер Plex не смог применить это изменение."
+  "widgets.player.refused_change": "Сервер Plex не смог применить это изменение.",
+  "widgets.player.refused_video_transcoding_off": "Транскодирование видео отключено на сервере Plex.",
+  "widgets.player.refused_video_transcoding_limit": "На сервере Plex достигнут лимит транскодирования видео.",
+  "widgets.menu.quality_transcoding_off_note": "Транскодирование видео отключено на сервере Plex, поэтому доступны только Исходное и Авто.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Транскодирование видео отключено на сервере Plex, поэтому выбранные субтитры нельзя показать.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Транскодирование видео отключено на сервере Plex, поэтому выбранные для этого сериала субтитры нельзя показать.",
+  "widgets.reason.stream_limit": "Сервер Plex уже воспроизводит максимум разрешённых потоков",
+  "widgets.reason.video_transcoding_limit": "Сервер Plex уже транскодирует максимум разрешённых видео",
+  "widgets.reason.video_transcoding_off": "Этому видео нужно транскодирование, но оно отключено на сервере Plex",
+  "widgets.reason.video_transcoding_off_help": "Владелец сервера может включить его в Настройки Plex → Транскодер, либо попробуйте Исходное или другую версию."
 }

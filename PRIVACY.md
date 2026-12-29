@@ -27,6 +27,13 @@ switch when an earlier attempt saved nothing, and when the card is shown again a
 could not be reached (at most once every 45 seconds while it cannot be reached); and again after the saved artwork was removed to make room, by signing out, or
 by changing the app’s language. Płyń’s developer does not receive these requests.
 
+Search. While a profile with a Plex account is in use, Płyń also asks Plex’s catalog
+(discover.provider.plex.tv) for movies and shows matching what you type in Search, so it can show
+titles that are not on your servers. The request is made once you stop typing and carries the search
+text, the app’s client identifier and the profile’s Plex account token, so it tells Plex what the
+profile searched for. Nothing is sent for a profile without a Plex account. Płyń’s developer does not
+receive these requests.
+
 ## Plex Media Servers
 
 To browse and play media, update watch progress and use server features, Płyń communicates

@@ -369,7 +369,10 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
     fn prepare(&mut self) {
         self.app.window_activity.begin_present(self.fr.player);
         let App { runtime, bridge, pages, .. } = &mut *self.app;
-                pages.prepare(&mut runtime.bridge(bridge));
+        if !self.fr.underlay_moving && !self.fr.player {
+            super::bridge::warm_detail(pages, &runtime.bridge(bridge));
+        }
+        pages.prepare(&mut runtime.bridge(bridge));
         prepare_resources(self.app);
     }
     fn draw_and_swap(&mut self) -> bool {
@@ -4278,6 +4281,7 @@ pub(crate) fn drain_show_season_hero(
             hud_ms,
             now_ms,
         )
+        .from_view(pages)
     };
     // The resumed wait carries the version the parked one did, checked the same way.
     let await_wait = if version_from_link {
@@ -4543,9 +4547,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         }
         // D7: the continuation half of `activate_card`'s show/season Play — see
         // `App::menu_play_await`/`input::menu_play_tick`'s own doc. Right beside the pump above
-        // for the same route-unconditional reason: the press that armed the wait may have come
-        // from Home while a different page is up by the time the landing (or its settled
-        // failure, or the ceiling) says the wait is over. A title the launch asked for
+        // for the same route-unconditional reason: a launch's wait lands whatever page is up,
+        // and a card press's ends there once the user has moved to another page. A title the launch asked for
         // (`deeplink`) arms the same wait once Home is up.
         let policy = companion_policy(app);
         if app

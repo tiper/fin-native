@@ -1352,6 +1352,7 @@ pub(super) mod tests {
     use super::*;
     use crate::viewstate::Scope;
     use crate::watchlist::model::Reach;
+    use crate::watchlist::GuidLookup;
     use crate::watchlist::order::{Show, SortKey};
     use plx_plex::plex::watchlist::{WatchItem, WatchKind, WatchPage, WatchlistError};
     use plx_plex::plex::{GuidKind, GuidLookupError, GuidMatch};
@@ -1507,6 +1508,18 @@ pub(super) mod tests {
             self.writes.lock().unwrap().push((hex.to_owned(), intent));
             if self.fail_writes.load(Ordering::SeqCst) { Err(WatchlistError::Transport) } else { Ok(()) }
         }
+        fn roster_gen(&self) -> u32 {
+            self.roster_gen.load(Ordering::SeqCst)
+        }
+        fn facts_gen(&self) -> u32 {
+            self.facts_gen.load(Ordering::SeqCst)
+        }
+        fn today(&self) -> Option<String> {
+            Some("2026-10-15".into())
+        }
+
+    }
+    impl GuidLookup for Mock {
         fn find(&self, server: ServerId, _: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
             self.finds.fetch_add(1, Ordering::SeqCst);
             self.found.lock().unwrap().push(guids.to_vec());
@@ -1520,16 +1533,6 @@ pub(super) mod tests {
                 })
                 .collect())
         }
-        fn roster_gen(&self) -> u32 {
-            self.roster_gen.load(Ordering::SeqCst)
-        }
-        fn facts_gen(&self) -> u32 {
-            self.facts_gen.load(Ordering::SeqCst)
-        }
-        fn today(&self) -> Option<String> {
-            Some("2026-10-15".into())
-        }
-
     }
 
     fn inline(_: &str, f: Box<dyn FnOnce() + Send + 'static>) -> bool {

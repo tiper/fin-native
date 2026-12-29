@@ -74,9 +74,11 @@ pub enum NativeTrackCheck {
 
 /// The authorized URL stays opaque; callers provide the exact native track map with it, and may state for a track
 /// the [`NativeTrackCheck`] a driver that does not trust the map uses.
-pub struct UriSource { url: String, tracks: Vec<NativeTrackIndex>, checks: Vec<(TrackSelection, NativeTrackCheck)> }
+pub struct UriSource { url: String, tracks: Vec<NativeTrackIndex>, checks: Vec<(TrackSelection, NativeTrackCheck)>,
+    dolby_vision_expected: bool }
 impl UriSource {
-    pub fn new(url: String, tracks: Vec<NativeTrackIndex>) -> Self { Self { url, tracks, checks: Vec::new() } }
+    pub fn new(url: String, tracks: Vec<NativeTrackIndex>) -> Self { Self { url, tracks, checks: Vec::new(),
+        dolby_vision_expected: false } }
 
     /// This source with `check` stated for `selection`, replacing any check stated for it before.
     pub fn with_check(mut self, selection: TrackSelection, check: NativeTrackCheck) -> Self {
@@ -84,6 +86,15 @@ impl UriSource {
         self.checks.push((selection, check));
         self
     }
+
+    /// This source, good only while the native player reports the picture as Dolby Vision: whether it
+    /// carries this file's layering could not be known before the load.
+    pub fn expecting_dolby_vision(mut self) -> Self {
+        self.dolby_vision_expected = true;
+        self
+    }
+
+    pub fn dolby_vision_expected(&self) -> bool { self.dolby_vision_expected }
 
     /// The identity check stated for `selection`, if any.
     pub fn check_of(&self, selection: TrackSelection) -> Option<&NativeTrackCheck> {

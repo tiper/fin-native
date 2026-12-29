@@ -178,15 +178,17 @@ pub fn for_deck<'a>(m: &'a PmsMovie, keys: &'a DeckKeys) -> TileFacts<'a> {
 /// deck uses** (Home's row, its fading ghosts, the Library's Recommended Continue Watching row).
 /// The cue is what OK does, from the one deck-press rule: a play glyph while the Playback setting
 /// says OK plays, an info glyph while it opens the page; it opens with the card's own pop.
+/// `footer_alpha` fades the below-art footer line in place (0 hidden, 1 shown).
 pub fn deck_overlay(
     p: plx_ui::Painter,
     facts: &TileFacts<'_>,
     tile: &plx_ui::cards::Tile,
     measure: &dyn plx_machine::machine::Measure,
     press: plx_plex::plex::session::DeckPress,
+    footer_alpha: f32,
 ) {
     let cue = if press.press_plays() { plx_ui::still_footer::Cue::Play } else { plx_ui::still_footer::Cue::Info };
-    plx_ui::widgets::still_overlay(p, facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Continue { cue, pop: tile.pop }, measure);
+    plx_ui::widgets::still_overlay(p, facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Continue { cue, pop: tile.pop, alpha: footer_alpha }, measure);
 }
 
 /// Whether `thumb` is the server's generated composite of a collection
@@ -565,7 +567,7 @@ mod tests {
         let measure = plx_ui::fixture::FixtureMeasure;
         for (mode, shown, absent) in [(DeckPress::Play, Icon::Play, Icon::Info), (DeckPress::Details, Icon::Info, Icon::Play)] {
             restore_deck_press(mode);
-            let icons: Vec<Icon> = plx_ui::draw_census::capture_icons(|| deck_overlay(plx_ui::Painter::recording(), &facts, &tile, &measure, mode))
+            let icons: Vec<Icon> = plx_ui::draw_census::capture_icons(|| deck_overlay(plx_ui::Painter::recording(), &facts, &tile, &measure, mode, 1.0))
                 .into_iter()
                 .map(|(icon, _)| icon)
                 .collect();

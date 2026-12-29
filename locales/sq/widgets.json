@@ -274,5 +274,14 @@
   "widgets.player.refused_subtitles": "Serveri yt Plex nuk mundi t’i ndërronte titrat.",
   "widgets.player.refused_audio": "Serveri yt Plex nuk mundi ta ndërronte audion.",
   "widgets.player.refused_quality": "Serveri yt Plex nuk mundi ta ndryshonte cilësinë e videos.",
-  "widgets.player.refused_change": "Serveri yt Plex nuk mundi ta zbatonte këtë ndryshim."
+  "widgets.player.refused_change": "Serveri yt Plex nuk mundi ta zbatonte këtë ndryshim.",
+  "widgets.player.refused_video_transcoding_off": "Transkodimi i videos është çaktivizuar në serverin tënd Plex.",
+  "widgets.player.refused_video_transcoding_limit": "U arrit kufiri i transkodimit të videos në serverin tënd Plex.",
+  "widgets.menu.quality_transcoding_off_note": "Transkodimi i videos është çaktivizuar në serverin tënd Plex, ndaj mund të luhen vetëm Origjinale dhe Automatik.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Transkodimi i videos është çaktivizuar në serverin tënd Plex, ndaj titrat që zgjodhe nuk mund të shfaqen.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Transkodimi i videos është çaktivizuar në serverin tënd Plex, ndaj titrat për këtë serial nuk mund të shfaqen.",
+  "widgets.reason.stream_limit": "Serveri yt Plex po luan tashmë numrin maksimal të transmetimeve të lejuara",
+  "widgets.reason.video_transcoding_limit": "Serveri yt Plex po transkodon tashmë numrin maksimal të videove të lejuara",
+  "widgets.reason.video_transcoding_off": "Kjo video kërkon transkodim, por transkodimi i videos është çaktivizuar në serverin Plex",
+  "widgets.reason.video_transcoding_off_help": "Pronari mund ta aktivizojë te Cilësimet e Plex → Transkoderi, ose provo cilësinë Origjinale apo një version tjetër."
 }

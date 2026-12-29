@@ -147,15 +147,17 @@ const HBR_DTS_RATES: &str = "48000|96000|192000";
 fn receiver_rows(d: &Device<'_>) -> Vec<(&'static str, Vec<Value>)> {
     let channels = cond("LessThanEqual", "AudioChannels", plx_os::devcaps::DTS_HD_CHANNELS);
     let mut rows = Vec::new();
-    if d.receiver.hbr {
+    if d.receiver.hbr_dts {
         rows.push(("dts", vec![
             channels.clone(),
             cond("EqualsAny", "AudioSampleRate", HBR_DTS_RATES),
             cond("EqualsAny", "AudioProfile", HBR_DTS_PROFILES),
         ]));
-        rows.push(("truehd", vec![channels]));
     } else if d.receiver.dts_core {
-        rows.push(("dts", vec![channels, cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING)]));
+        rows.push(("dts", vec![channels.clone(), cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING)]));
+    }
+    if d.receiver.hbr {
+        rows.push(("truehd", vec![channels]));
     }
     rows.retain(|(codec, _)| !lists(d.audio, codec) && !lists(d.converted_audio, codec));
     rows
@@ -363,8 +365,8 @@ mod tests {
         }
     }
 
-    const DTS_CORE: ReceiverAdmission = ReceiverAdmission { dts_core: true, hbr: false };
-    const HBR: ReceiverAdmission = ReceiverAdmission { dts_core: false, hbr: true };
+    const DTS_CORE: ReceiverAdmission = ReceiverAdmission { dts_core: true, ..ReceiverAdmission::NONE };
+    const HBR: ReceiverAdmission = ReceiverAdmission { hbr: true, hbr_dts: true, ..ReceiverAdmission::NONE };
 
     /// The `CodecProfiles` row for `codec`'s audio, if any.
     fn audio_row(p: &Value, codec: &str) -> Option<Value> {
@@ -409,6 +411,10 @@ mod tests {
         assert_eq!(truehd["Conditions"].as_array().unwrap().len(), 1);
         assert_eq!(truehd["Conditions"][0]["Property"], "AudioChannels");
         assert_eq!(truehd["Conditions"][0]["Value"], "8");
+        // webOS 26 carries TrueHD alone.
+        let p = device_profile(&Device { receiver: ReceiverAdmission { hbr_dts: false, ..HBR }, ..device() });
+        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,truehd");
+        assert!(audio_row(&p, "dts").is_none());
         // The app converting TrueHD already offers it at any width.
         let p = device_profile(&Device { receiver: HBR, converted_audio: converted_audio(), ..device() });
         let listed = p["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();

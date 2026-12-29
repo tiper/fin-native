@@ -1,0 +1,6 @@
+{
+  "player.hud.play_pause": "Přehrát / Pozastavit",
+  "player.hud.skip_back": "Přeskočit zpět",
+  "player.hud.skip_forward": "Přeskočit vpřed",
+  "player.up_next.seconds_left": "Další díl · {seconds} s"
+}

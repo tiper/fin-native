@@ -10,7 +10,7 @@
 //! and hands each to [`StoreRunner::start`], which owns everything the data layer must not: the
 //! tape's admission record, the worker thread and the process-global client the request reads. A
 //! kind that is not on the tape (the catalog read, a plex.tv call that names no client; subtitle
-//! search; the Search screen's fetches and its recents writes; view reconcile; the Library's
+//! search; the Search screen's fetches, its catalog read and its recents writes; view reconcile; the Library's
 //! section-hubs, directory and page reads; the view-state writes; the Metadata season switch,
 //! episode-page window, Related window and alt-sources read) is started with no admission record, as its inline
 //! spawn was. The detail pump keeps a counted backstop for a sender that did neither
@@ -79,6 +79,7 @@ use plx_data::stores::notify_job::{finish_notify_stream_job, NotifyStreamReq, No
 use plx_data::search::recents::{finish_save_recents_job, SaveRecentsPort, SaveRecentsReq};
 use plx_data::browse::preferences_job::{finish_browse_preferences_job, BrowsePreferencesReq, BrowsePreferencesPort};
 use plx_data::search::{finish_search_job, SearchPort, SearchReq};
+use plx_data::search::catalog::{finish_search_catalog_job, SearchCatalogPort, SearchCatalogReq};
 use plx_data::subsearch::{finish_subsearch_job, SubSearchPort, SubSearchReq};
 use plx_data::viewstate::{finish_view_write_job, ViewWritePort, ViewWriteReq};
 use plx_machine::job::{Job, Port};
@@ -403,6 +404,7 @@ impl StoreRunner {
             StoreJob::BrowsePage(job, port) => self.start_browse_page(job, port),
             StoreJob::BrowseDiscovery(job, port) => self.start_browse_discovery(job, port),
             StoreJob::Search(job, port) => self.start_search(job, port),
+            StoreJob::SearchCatalog(job, port) => self.start_search_catalog(job, port),
             StoreJob::BrowsePreferences(job, port) => self.start_browse_preferences(job, port),
             StoreJob::SaveRecents(job, port) => self.start_save_recents(job, port),
             StoreJob::ViewWrite(job, port) => self.start_view_write(job, port),
@@ -461,6 +463,7 @@ impl StoreRunner {
                 | StoreJob::BrowseDirectory(..)
                 | StoreJob::BrowsePage(..)
                 | StoreJob::Search(..)
+                | StoreJob::SearchCatalog(..)
                 | StoreJob::BrowsePreferences(..)
                 | StoreJob::SaveRecents(..)
                 | StoreJob::ViewWrite(..)
@@ -565,6 +568,7 @@ impl StoreRunner {
                     | StoreJob::BrowsePage(..)
                     | StoreJob::BrowseDiscovery(..)
                     | StoreJob::Search(..)
+                    | StoreJob::SearchCatalog(..)
                     | StoreJob::BrowsePreferences(..)
                 | StoreJob::SaveRecents(..)
                     | StoreJob::ViewWrite(..)
@@ -824,6 +828,35 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
             #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Search(job, port));
+                true
+            }
+        }
+    }
+
+    /// The Search screen's catalog read (discussion #1659) is not on the tape either, and names no
+    /// client to launch through: the worker reaches plex.tv as the identity the step captured, after
+    /// the Watchlist's lease check ([`watchlist_auth_current`]), and each server only through the
+    /// client the step's keys still name, through the registry read injected here. A launch that
+    /// did not happen (the thread ceiling) is refused, and the lane asks again after its backoff.
+    fn start_search_catalog(&mut self, job: Job<SearchCatalogReq>, port: SearchCatalogPort) {
+        let addr = job.addr;
+        let refusal = port.clone();
+        if !self.launch_search_catalog(job, port) {
+            refusal.refused(addr);
+        }
+    }
+
+    fn launch_search_catalog(&mut self, job: Job<SearchCatalogReq>, port: SearchCatalogPort) -> bool {
+        match self {
+            Self::Live => {
+                let Job { addr, req } = job;
+                plx_base::task::spawn_small("search-catalog", move || {
+                    finish_search_catalog_job(&port, addr, plx_plex::plex::client_for, watchlist_auth_current, req);
+                })
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Held { parked: held, .. } => {
+                held.push(StoreJob::SearchCatalog(job, port));
                 true
             }
         }
@@ -1461,6 +1494,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                         None => port.refused(job.addr),
                     }
                 }
+                StoreJob::SearchCatalog(job, port) => finish_search_catalog_job(
+                    &port, job.addr, plx_plex::plex::client_for, watchlist_auth_current, job.req),
                 StoreJob::BrowsePreferences(job, port) => finish_browse_preferences_job(&port, job.addr, job.req),
                 StoreJob::SaveRecents(job, port) => finish_save_recents_job(&port, job.addr, job.req),
                 StoreJob::ViewWrite(job, port) => {

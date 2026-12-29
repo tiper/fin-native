@@ -1,0 +1,8 @@
+{
+  "captions.new_episodes": {
+    "one": "{count} nový díl",
+    "few": "{count} nové díly",
+    "many": "{count} nového dílu",
+    "other": "{count} nových dílů"
+  }
+}

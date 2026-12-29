@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "Сервер Jellyfin не смог переключить субтитры.",
   "widgets.player.refused_audio": "Сервер Jellyfin не смог переключить аудио.",
   "widgets.player.refused_quality": "Сервер Jellyfin не смог изменить качество видео.",
-  "widgets.player.refused_change": "Сервер Jellyfin не смог применить это изменение."
+  "widgets.player.refused_change": "Сервер Jellyfin не смог применить это изменение.",
+  "widgets.player.refused_video_transcoding_off": "Транскодирование видео отключено на сервере Jellyfin.",
+  "widgets.player.refused_video_transcoding_limit": "На сервере Jellyfin достигнут лимит транскодирования видео.",
+  "widgets.menu.quality_transcoding_off_note": "Транскодирование видео отключено на сервере Jellyfin, поэтому доступны только Исходное и Авто.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Транскодирование видео отключено на сервере Jellyfin, поэтому выбранные субтитры нельзя показать.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Транскодирование видео отключено на сервере Jellyfin, поэтому выбранные для этого сериала субтитры нельзя показать.",
+  "widgets.reason.stream_limit": "Сервер Jellyfin уже воспроизводит максимум разрешённых потоков",
+  "widgets.reason.video_transcoding_limit": "Сервер Jellyfin уже транскодирует максимум разрешённых видео",
+  "widgets.reason.video_transcoding_off": "Этому видео нужно транскодирование, но оно отключено на сервере Jellyfin",
+  "widgets.reason.video_transcoding_off_help": "Владелец сервера может разрешить его вашему пользователю в Панели Jellyfin, либо попробуйте Исходное или другую версию."
 }

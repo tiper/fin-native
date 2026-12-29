@@ -2050,6 +2050,21 @@ fn a_page_dip_commits_at_its_floor_and_a_back_inside_the_window_withdraws_it() {
     assert_eq!(d.nav.tabs.stack.page_alpha(), 1.0);
 }
 
+#[test]
+fn card_back_before_commit_never_reaches_home_or_launches_detail() {
+    let (mut d, mut rig, _) = booted();
+    d.nav.tabs.stack.transition = Box::new(PageDip::new());
+    d.push_from_card(FixtureArg::Page(20), d.return_state(), crate::Rect::new(80.0, 620.0, 352.0, 198.0));
+    for i in 0..30 {
+        let t = tick(1000 + i * 16);
+        let keys = if i == 3 { vec![key(Key::Back, t)] } else { vec![] };
+        let report = d.frame(&mut rig, t, keys, vec![], &mut NoTap);
+        assert!(!report.back_at_root && report.mounted.is_empty(), "Back escaped at frame {i}");
+    }
+    assert_eq!(d.nav.tabs.stack.depth(), 1);
+    assert!(!d.nav.tabs.stack.transition.in_flight());
+}
+
 /// A pending destination is laid out through the text recorder while the old page is still the
 /// visible top. The host has no GL context, so `text`'s test backend records residency at the same
 /// cache boundary the device backend rasterises and uploads through.
@@ -3471,4 +3486,72 @@ fn request_with_return_lands_a_ret_where_it_was_captured_not_where_the_owner_is_
         d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
     }
     assert_eq!(d.nav.entry(surface).unwrap().ret.focus, Some(spot), "neither landed on the surface");
+}
+
+#[test]
+fn covered_detail_rejects_ok_but_allows_back() {
+    for snapshot in [false, true] {
+        check_covered_activation(snapshot);
+    }
+}
+
+fn check_covered_activation(snapshot: bool) {
+    let (mut d, mut rig, _) = booted();
+    d.nav.tabs.stack.transition = Box::new(PageDip::new());
+    d.push_from_card(FixtureArg::Page(901), d.return_state(), crate::Rect::new(80.0, 620.0, 352.0, 198.0));
+    for i in 0..30 {
+        d.frame(&mut rig, tick(1000 + i * 16), vec![], vec![], &mut NoTap);
+    }
+    assert_eq!(d.nav.tabs.stack.depth(), 2);
+    assert!(!d.nav.tabs.stack.transition.in_flight());
+    assert!(d.nav.tabs.stack.transition.guards_activation());
+    rig.store.view.items.push(7);
+    d.frame(&mut rig, tick(1500), vec![], vec![], &mut NoTap);
+    if snapshot {
+        d.page_snapshot.handoff().unwrap().advance(1500,
+            crate::containers::transition::CardReadiness::WaitingForArt, true, false);
+    }
+    let t = tick(1516);
+    let report = d.frame(&mut rig, t, vec![key(Key::Ok, t)], vec![], &mut NoTap);
+    assert!(report.mounted.is_empty());
+    for i in 1..25 {
+        d.frame(&mut rig, tick(1516 + i * 16), vec![], vec![], &mut NoTap);
+    }
+    assert_eq!(d.nav.tabs.stack.depth(), 2);
+    assert!(!d.nav.tabs.stack.transition.guards_activation());
+    let t = tick(1920);
+    d.frame(&mut rig, t, vec![key(Key::Back, t)], vec![], &mut NoTap);
+    for i in 1..30 {
+        d.frame(&mut rig, tick(1920 + i * 16), vec![], vec![], &mut NoTap);
+    }
+    assert_eq!(d.nav.tabs.stack.depth(), 1);
+}
+
+#[test]
+fn card_return_only_ok_can_reverse_the_pending_pop() {
+    for reopen in [false, true] {
+        let (mut d, mut rig, _) = booted();
+        d.nav.tabs.stack.transition = Box::new(PageDip::new());
+        d.push_from_card(FixtureArg::Page(20), d.return_state(), crate::Rect::new(80.0, 620.0, 352.0, 198.0));
+        for i in 0..30 {
+            d.frame(&mut rig, tick(1000 + i * 16), vec![], vec![], &mut NoTap);
+        }
+        let child = d.nav.top_page().unwrap().id;
+        let t = tick(1500);
+        d.frame(&mut rig, t, vec![key(Key::Back, t)], vec![], &mut NoTap);
+        assert!(d.nav.tabs.stack.transition.rewinding_card());
+        // content_back attempts a generic cancel before requesting another Pop.
+        assert!(!d.nav.tabs.stack.cancel(child));
+        let ret = d.return_state();
+        assert!(!d.nav.tabs.stack.request_taken(NavOp::Pop, ret));
+        let t = tick(1516);
+        let key = key(if reopen { Key::Ok } else { Key::Back }, t);
+        d.frame(&mut rig, t, vec![key], vec![], &mut NoTap);
+        assert_eq!(d.nav.tabs.stack.transition.rewinding_card(), !reopen);
+        for i in 1..30 {
+            let r = d.frame(&mut rig, tick(1516 + i * 16), vec![], vec![], &mut NoTap);
+            assert!(!r.back_at_root);
+        }
+        assert_eq!(d.nav.tabs.stack.depth(), if reopen { 2 } else { 1 });
+    }
 }

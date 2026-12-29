@@ -133,6 +133,20 @@ fn nal_end_rejects_what_the_old_32bit_guard_accepted() {
 // -- packet_to_annexb ------------------------------------------------------------------
 
 #[test]
+fn length_prefixed_h264_skips_only_the_leading_dependent_pictures() {
+    let mut wait = VideoFraming::of_codec_id(AV_CODEC_ID_H264).unwrap().initial_keyframe_wait();
+    let mut held = Vec::new();
+    for nal in [0x21, 0x41, 0x65, 0x41] {
+        let (key, _) = to_annexb(&avcc(&[&[nal, 0x01]]), false, &[]);
+        held.push(hold_before_keyframe(&mut wait, key));
+    }
+    assert_eq!(held, [true, true, false, false]);
+    for codec in [AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1, AV_CODEC_ID_VP9] {
+        assert_eq!(VideoFraming::of_codec_id(codec).unwrap().initial_keyframe_wait(), None);
+    }
+}
+
+#[test]
 fn h264_idr_is_a_keyframe_and_gets_the_parameter_set_prepended() {
     // nal_unit_type is the low 5 bits of byte 0; type 5 == IDR.
     let buf = avcc(&[&[0x65, 0xAA, 0xBB]]);

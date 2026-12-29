@@ -46,7 +46,7 @@ fn a_refused_native_codec_the_app_converts_is_converted_on_the_narrowed_value() 
     let no_dts = base.without(&facet("dts", 6));
     assert!(converted_with(&no_dts, true, "dts", 6, 48_000, false));
     // While the receiver takes 48 kHz DTS as it is, the app leaves it alone; 44.1 kHz it converts.
-    let receiver = no_dts.clone().with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+    let receiver = no_dts.clone().with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false });
     assert!(!converted_with(&receiver, true, "dts", 6, 48_000, false), "the receiver decodes it");
     assert!(converted_with(&receiver, true, "dts", 6, 44_100, false), "the receiver takes 48 kHz only");
     // A codec the app does not convert stays with the server after its refusal.

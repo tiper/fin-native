@@ -1122,10 +1122,7 @@ fn retranscode_refusal_logs_numeric_decision_codes_without_leaking_prose() {
         assert!(finish_rejected_route_action(&mut lane.ps, &action_for_log, err));
         assert_eq!(
             route_notice(&lane.ps).map(|n| n.kind),
-            Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(DecisionCodes {
-                general: Some(2000),
-                transcode: Some(4007),
-            })))
+            Some(RouteNoticeKind::SubtitleRefused(RefusalCause::Unexplained))
         );
 
         // Now verify the full async worker flight propagates `RetranscodeRefusal::Server(codes)`
@@ -1144,10 +1141,7 @@ fn retranscode_refusal_logs_numeric_decision_codes_without_leaking_prose() {
         assert_eq!(cur_sub_sid(&lane.ps), HELD_SUB, "previous subtitle is restored");
         assert_eq!(
             route_notice(&lane.ps).map(|n| n.kind),
-            Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(DecisionCodes {
-                general: Some(2000),
-                transcode: Some(4007),
-            })))
+            Some(RouteNoticeKind::SubtitleRefused(RefusalCause::Unexplained))
         );
         lane.finish();
     });
@@ -1168,7 +1162,7 @@ fn retranscode_stream_limit_refusal_propagates_and_publishes_stream_limit_notice
     assert!(!lane.settle(&action, tail));
     assert_eq!(
         route_notice(&lane.ps).map(|n| n.kind),
-        Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::StreamLimit))
+        Some(RouteNoticeKind::SubtitleRefused(RefusalCause::StreamLimit))
     );
     lane.finish();
 }
@@ -1194,10 +1188,10 @@ fn preselected_subtitle_note_survives_refused_live_pick() {
         Some(SubtitleWithheld::Preselected),
         "pre-selected note is put back with the restored route"
     );
-    assert!(matches!(
+    assert_eq!(
         route_notice(&lane.ps).map(|n| n.kind),
-        Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(_)))
-    ));
+        Some(RouteNoticeKind::SubtitleRefused(RefusalCause::Unexplained))
+    );
     lane.finish();
 }
 
@@ -1223,7 +1217,7 @@ fn automatic_refusal_publishes_no_user_route_notice() {
 #[test]
 fn stopped_playback_clears_route_notice_and_keeps_serial_monotonic() {
     let mut ps = PlaybackSession::IDLE;
-    ps.push_route_notice(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Other));
+    ps.push_route_notice(RouteNoticeKind::SubtitleRefused(RefusalCause::Unexplained));
     let first = route_notice(&ps).expect("first notice");
     retire_stopped_playback(&mut ps, StopKind::Visit);
     assert_eq!(route_notice(&ps), None, "stop must clear the outgoing playback's notice");
@@ -1269,11 +1263,9 @@ fn refused_audio_rebuild_with_forced_only_derived_subtitle_blames_audio() {
     assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), Some(japanese_eac3())));
     assert_eq!(cur_sub_sid(&lane.ps), 96_050, "setup: audio pick derived the Japanese forced subtitle");
     assert!(!lane.fly(), "server refused the audio rebuild");
-    assert!(
-        matches!(
-            route_notice(&lane.ps).map(|n| n.kind),
-            Some(RouteNoticeKind::AudioRefused(RetranscodeRefusal::Server(_)))
-        ),
+    assert_eq!(
+        route_notice(&lane.ps).map(|n| n.kind),
+        Some(RouteNoticeKind::AudioRefused(RefusalCause::Unexplained)),
         "expected AudioRefused when ForcedOnly derived the subtitle change, got {:?}",
         route_notice(&lane.ps)
     );
@@ -1306,7 +1298,14 @@ fn enhanced_retranscode_refusal_logs_numeric_codes_without_logging_ignored_copy(
         )
         .err()
         .expect("enhanced 2000 must refuse");
-        assert_eq!(err, RetranscodeRefusal::Enhancement);
+        assert_eq!(
+            err,
+            RetranscodeRefusal::Enhancement(Some(DecisionCodes {
+                general: Some(2000),
+                transcode: Some(4020),
+            }))
+        );
+        assert_eq!(err.cause(Some(true)), RefusalCause::Enhancement);
         let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
         assert!(
             log.contains("retranscode decision refused")
@@ -1330,13 +1329,135 @@ fn enhanced_retranscode_refusal_logs_numeric_codes_without_logging_ignored_copy(
         )
         .err()
         .expect("ignored audio=copy must refuse enhancement");
-        assert_eq!(err, RetranscodeRefusal::Enhancement);
+        assert_eq!(err, RetranscodeRefusal::Enhancement(None));
+        assert_eq!(err.cause(Some(true)), RefusalCause::Enhancement);
         let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
         assert!(
             !log.contains("retranscode decision refused"),
             "ignored audio=copy must stay separate from explicit decision refusals:\n{log}"
         );
     });
-    assert!(finish_rejected_route_action(&mut lane.ps, &action, RetranscodeRefusal::Enhancement));
+    // Case 3: enhanced 2000/4010 keeps RetranscodeRefusal::Enhancement(Some(codes)) for retry
+    // routing, while surfacing VideoTranscodingOff / VideoTranscodingLimit to the viewer.
+    plx_base::eventlog::with_private_log(|| {
+        lane.rig.answer_decisions_with(
+            br#"{"MediaContainer":{"generalDecisionCode":2000,"mdeDecisionCode":2000,"transcodeDecisionCode":4010,"transcodeDecisionText":"Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.","Metadata":[]}}"#,
+        );
+        let err = request_retranscode(
+            &plx_base::task::OffFrame::for_test(),
+            &inputs,
+            &PutTrail::default(),
+            contract,
+        )
+        .err()
+        .expect("enhanced 2000/4010 must refuse");
+        let codes = DecisionCodes { general: Some(2000), transcode: Some(4010) };
+        assert_eq!(err, RetranscodeRefusal::Enhancement(Some(codes)));
+        assert_eq!(err.cause(Some(true)), RefusalCause::VideoTranscodingOff);
+        assert_eq!(err.cause(Some(false)), RefusalCause::VideoTranscodingLimit);
+        assert_eq!(err.cause(None), RefusalCause::Enhancement);
+        set_cur_video_remux_only_for_test(&mut lane.ps, true);
+        assert!(finish_rejected_route_action(&mut lane.ps, &action, err));
+        assert_eq!(
+            route_notice(&lane.ps).map(|n| n.kind),
+            Some(RouteNoticeKind::SubtitleRefused(RefusalCause::VideoTranscodingOff))
+        );
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(
+            log.contains("route: refusal cause=video_transcoding_off videoRemuxOnly=true"),
+            "expected video_transcoding_off refusal log, got:\n{log}"
+        );
+    });
     lane.finish();
+}
+
+/// Live 4010 refusal splits into `VideoTranscodingOff` vs `VideoTranscodingLimit` using the
+/// session's snapshotted `cur_video_remux_only`, keeps `RetranscodeRefusal::Server(codes)`
+/// unchanged for flight routing, and logs one-shot `route: refusal cause=... videoRemuxOnly=...`.
+#[test]
+fn live_4010_refusal_classifies_by_video_remux_only_and_logs_once() {
+    let body = br#"{"MediaContainer":{"generalDecisionCode":2000,"transcodeDecisionCode":4010,"transcodeDecisionText":"Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.","Metadata":[]}}"#;
+    let expected_codes = DecisionCodes { general: Some(2000), transcode: Some(4010) };
+
+    for (remux_only, expected_cause, expected_log_cause, expected_log_flag) in [
+        (Some(true), RefusalCause::VideoTranscodingOff, "video_transcoding_off", "true"),
+        (Some(false), RefusalCause::VideoTranscodingLimit, "video_transcoding_limit", "false"),
+        (None, RefusalCause::Unexplained, "unexplained", "unknown"),
+    ] {
+        plx_base::eventlog::with_private_log(|| {
+            let mut lane = Lane::start(FlightRig::start);
+            set_cur_video_remux_only_state_for_test(&mut lane.ps, remux_only);
+            lane.rig.answer_decisions_with(body);
+            lane.burn_pick();
+            lane.launch();
+            let (action, tail) = lane.await_landing();
+            // Zero routing change: flight still receives RetranscodeRefusal::Server(codes).
+            assert_eq!(tail, ClaimTail::Rejected(RETRANSCODE_REJECTED, RetranscodeRefusal::Server(expected_codes)));
+            assert!(!lane.settle(&action, tail));
+            assert_eq!(
+                route_notice(&lane.ps).map(|n| n.kind),
+                Some(RouteNoticeKind::SubtitleRefused(expected_cause)),
+                "remux_only={remux_only:?}"
+            );
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+            let needle = format!("route: refusal cause={expected_log_cause} videoRemuxOnly={expected_log_flag}");
+            assert!(log.contains(&needle), "expected {needle:?} in log:\n{log}");
+            lane.finish();
+        });
+    }
+}
+
+/// `video_remux_only` snapshots once from `serverinfo::video_remux_only_of(sid)` into
+/// `ResolveEnv` -> `Plan` -> `PlaybackSession.cur_video_remux_only` via `apply_plan`, survives
+/// `clear_track_selection` and `publication`, and logs one-shot `route: refusal` on `Server`
+/// verdict install.
+#[test]
+fn video_remux_only_snapshots_from_serverinfo_into_plan_and_session() {
+    plx_base::eventlog::with_private_log(|| {
+        let _g = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("remux-snap", "127.0.0.1", 1, "tok", "cid");
+        plx_plex::plex::serverinfo::store_facts_for_test(
+            sid,
+            plx_plex::plex::serverinfo::Subscription::Yes,
+            "1.43.6",
+            false,
+            true,
+        );
+
+        let mut ps = PlaybackSession::IDLE;
+        let meta = plx_data::stores::metadata::MetadataStore::default();
+        let env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-1");
+        assert_eq!(
+            env.video_remux_only,
+            Some(true),
+            "ResolveEnv::snapshot must capture video_remux_only_known_of(sid)"
+        );
+
+        let mut plan = Plan {
+            sid,
+            video_remux_only: env.video_remux_only,
+            verdict: Some(PlayVerdict::Server(
+                "limit".into(),
+                DecisionCodes { general: Some(2000), transcode: Some(4010) },
+            )),
+            ..Default::default()
+        };
+        plan.part_id = 1;
+        super::test_support::apply_plan(&mut ps, plan, "rk-1");
+        assert!(cur_video_remux_only(&ps), "apply_plan must install cur_video_remux_only");
+        assert!(cur_video_remux_only(&ps.publication()), "publication must preserve cur_video_remux_only");
+
+        clear_track_selection(&mut ps);
+        assert!(cur_video_remux_only(&ps), "clear_track_selection must never clear cur_video_remux_only");
+
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(
+            log.contains("route: refusal cause=video_transcoding_off videoRemuxOnly=true"),
+            "apply_plan must log one-shot refusal cause on Server verdict install:\n{log}"
+        );
+
+        reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    });
 }
