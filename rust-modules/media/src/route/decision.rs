@@ -13758,6 +13758,7 @@ fn request_play_with_queue(
         });
     }
     ps.metric_request = Some(metric_request);
+    let rung_stays_dropped = keeps_dropped_rung(ps, origin, viewer_reconfigure.is_some());
     if let Some((change, paused)) = viewer_reconfigure {
         ps.set_reconfigure_pause_goal(paused);
         match change {
@@ -13862,7 +13863,6 @@ fn request_play_with_queue(
     let contract_revision = accepted_revision;
     // captured HERE, on the main thread, and moved into the worker — see ResolveEnv
     let mut env = request_env(ps, meta.view(), &request, retry);
-    let rung_stays_dropped = keeps_dropped_rung(ps, origin);
     let candidate_purpose = retry.map_or(CandidatePurpose::NewCandidate,
         |context| context.candidate_purpose);
     if let Some(policy) = ps.backend_policy.as_ref() {

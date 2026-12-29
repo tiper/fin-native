@@ -177,11 +177,12 @@ pub(super) fn play_quality(ps: &PlaybackSession, picked: Quality) -> Quality {
     if ps.rung_dropped { Quality::Original } else { picked }
 }
 
-/// Does a resolve asked for by `origin` go on with the play that dropped its rung, rather than start
-/// one (a fresh play, *Try again*, a quality pick) that settles its own?
-pub(super) fn keeps_dropped_rung(ps: &PlaybackSession, origin: crate::player::report::AttemptOrigin) -> bool {
-    use crate::player::report::AttemptOrigin::{Recovery, Resume, ViewerReconfigure};
-    ps.rung_dropped && matches!(origin, Recovery | Resume | ViewerReconfigure)
+/// Does a resolve go on with the play that dropped its rung: an edit of the running one
+/// (`reconfigures`), a return to it or an automatic recovery? One that starts a play (a fresh one, any
+/// pick on the failure screen) or restarts a resolve in flight settles its own.
+pub(super) fn keeps_dropped_rung(ps: &PlaybackSession, origin: crate::player::report::AttemptOrigin, reconfigures: bool) -> bool {
+    use crate::player::report::AttemptOrigin::{Recovery, Resume};
+    ps.rung_dropped && (reconfigures || matches!(origin, Recovery | Resume))
 }
 
 // ---- Why the side reader is not reading -------------------------------------------------------

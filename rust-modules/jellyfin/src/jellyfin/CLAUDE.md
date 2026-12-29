@@ -84,7 +84,8 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   Upstream calls it wording only; here it also steers. A play with a quality rung saved (not a channel, nor under Force
   Direct Play) brings the policy up to date first (`route/plan/finnative.rs` `settle_quality`): an answer that allows
   everything is reused for a few minutes (`RECENT_CONFIG`), any other is asked for again. Where no rung can be made it runs
-  as Original, and the session keeps that (`play_quality`) whatever the policy becomes meanwhile. The Audio tab and the
+  as Original, and the session keeps that (`play_quality`) whatever the policy becomes meanwhile, over a resolve that goes
+  on with the play too (`keeps_dropped_rung`); an edit that restarts a resolve in flight settles again. The Audio tab and the
   remux and subtitle rules read `play_quality`; the More menu's Quality row and `original_is_converted` read the picker, so
   the row names the saved rung while Original plays. The refusal the policy causes is the one that offers *Try again*
   (`PlaybackFailure::refusal_may_lift`), and it withholds *Change quality* although a backend could carry a rung. Once the

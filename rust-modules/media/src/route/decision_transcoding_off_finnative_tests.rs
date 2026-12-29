@@ -95,8 +95,10 @@ fn a_dropped_rung_stays_dropped_for_the_play() {
     assert!(enhancement_quality(&ps) && enhancement_quality(&ps.publication()));
     assert_eq!(facts(&ps).quality, Quality::Original);
     use crate::player::report::AttemptOrigin;
-    assert!(keeps_dropped_rung(&ps, AttemptOrigin::ViewerReconfigure) && keeps_dropped_rung(&ps, AttemptOrigin::Resume));
-    assert!(!keeps_dropped_rung(&ps, AttemptOrigin::UserRetry) && !keeps_dropped_rung(&ps, AttemptOrigin::Fresh));
+    let keeps = |origin, reconfigures| keeps_dropped_rung(&ps, origin, reconfigures);
+    assert!(keeps(AttemptOrigin::ViewerReconfigure, true) && keeps(AttemptOrigin::Resume, false));
+    assert!(!keeps(AttemptOrigin::ViewerReconfigure, false), "a track or version picked on the failure screen");
+    assert!(!keeps(AttemptOrigin::UserRetry, false) && !keeps(AttemptOrigin::Fresh, false));
     ps.rung_dropped = false;
     assert_eq!(play_quality(&ps, quality()), Quality::P720);
     restore_quality(Quality::Original);
