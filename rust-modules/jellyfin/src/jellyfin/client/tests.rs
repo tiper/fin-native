@@ -1326,26 +1326,23 @@ fn a_forgotten_user_is_read_again() {
     assert_eq!(fake.log.lock().unwrap().len(), 2);
 }
 
-/// The player words a refusal by the last policy the server answered with, which a failed read or
-/// a change elsewhere in the user leaves standing: it never asks for it.
+/// The last policy the server answered with outlives a failed read and a change elsewhere in the user.
 #[test]
-fn video_transcoding_is_off_only_where_the_user_read_last_says_so() {
-    for (policy, off) in [
-        (r#"{"EnableVideoPlaybackTranscoding":false}"#, true),
-        (r#"{"EnableVideoPlaybackTranscoding":true}"#, false),
-        ("{}", false),
+fn the_known_policy_is_the_last_one_answered() {
+    for (user, may) in [
+        (r#"{"Id":"u1","Name":"t","Policy":{"EnableVideoPlaybackTranscoding":false}}"#, Encoders { video: false, audio: true }),
+        (r#"{"Id":"u1","Name":"t","Policy":{"EnableVideoPlaybackTranscoding":true}}"#, Encoders::ALL),
+        (r#"{"Id":"u1","Name":"t"}"#, Encoders::ALL),
     ] {
-        let user: &'static str = format!(r#"{{"Id":"u1","Name":"t","Policy":{policy}}}"#).leak();
         let (c, fake) = signed_in(vec![("/Users/u1", 200, user)]);
-        assert!(!c.video_transcoding_off(), "not read yet");
+        assert_eq!(c.known_encoders(), None, "not read yet");
         assert!(fake.log.lock().unwrap().is_empty(), "asked nothing");
-        c.user_value(FRESH).unwrap();
-        assert_eq!(c.video_transcoding_off(), off, "{policy}");
+        assert_eq!(c.encoders(FRESH), may, "{user}");
         c.forget_user();
-        assert_eq!(c.video_transcoding_off(), off, "kept until the next answer");
+        assert_eq!(c.known_encoders(), Some(may), "kept until the next answer");
         fake.down.store(true, Ordering::Relaxed);
         assert!(c.user_value(FRESH).is_err());
-        assert_eq!((c.video_transcoding_off(), c.encoders(FRESH).video), (off, !off), "a failed read keeps it");
+        assert_eq!(c.encoders(FRESH), may, "a failed read keeps it");
     }
 }
 

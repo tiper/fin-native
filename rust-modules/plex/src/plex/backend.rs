@@ -213,11 +213,10 @@ pub trait Backend: Send + Sync {
     fn runs_watch_party(&self) -> bool {
         false
     }
-    /// Whether the server will not encode video for the signed-in user
-    /// (`serverinfo::video_remux_only_known_of`). `Some(false)` words a refused video encode as the
-    /// server's limit of simultaneous ones, so a server without one answers `None` for "it will" too. Answered from what the app holds, never by a request.
-    fn video_transcoding_off(&self) -> Option<bool> {
-        None
+    /// Whether the server is known not to encode video for the signed-in user
+    /// (`serverinfo::video_remux_only_known_of`). Answered from what the app holds, never by a request.
+    fn video_transcoding_off(&self) -> bool {
+        false
     }
     /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,
     /// as a stream of its own (`TranscodeSpec::embed_subtitle_id`).

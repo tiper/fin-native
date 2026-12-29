@@ -14,7 +14,7 @@ use super::auth::ClientIdentity;
 use super::dto::{
     AuthenticationResult, BaseItemDto, MediaSegmentDto, PublicSystemInfo, QueryResult, QuickConnectResult, RecommendationDto, RemoteSubtitleInfo,
     UserDto,
-    UserHomeConfig, UserLanguageConfig, UserLanguageUpdate,
+    UserHomeConfig, UserLanguageConfig, UserLanguageUpdate, UserPolicy,
 };
 use super::ids::{normalize, SectionIds};
 use super::image_tags;
@@ -582,30 +582,27 @@ impl JfClient {
     /// with none yet the server's default, everything.
     pub fn encoders(&self, fresh_for: Duration) -> Encoders {
         let _ = self.user_value(fresh_for);
-        self.held_encoders().unwrap_or(Encoders::ALL)
+        self.known_encoders().unwrap_or(Encoders::ALL)
     }
 
-    /// Whether the last policy the server answered with allows the user no video transcoding.
-    /// Never asks the server, so the policy can have changed since.
-    pub fn video_transcoding_off(&self) -> bool {
-        self.held_encoders().is_some_and(|may| !may.video)
+    /// [`Self::encoders`] for a transcode's decision. A policy that allows everything is taken as
+    /// last answered, so a seek asks nothing; any other is asked for again, as the server's owner
+    /// may have lifted it.
+    pub fn encoders_to_decide_by(&self) -> Encoders {
+        match self.known_encoders() {
+            Some(Encoders::ALL) => Encoders::ALL,
+            _ => self.encoders(Duration::ZERO),
+        }
     }
 
-    /// [`Self::encoders`] for a transcode's plan. A policy that allows everything is taken as last
-    /// answered, so a seek asks nothing. One that forbids something is asked for again: it refuses
-    /// the film or drops its quality, and the server's owner may have allowed it since.
-    pub fn encoders_to_plan_by(&self) -> Encoders {
-        self.held_encoders().filter(|may| *may == Encoders::ALL).unwrap_or_else(|| self.encoders(Duration::ZERO))
-    }
-
-    fn held_encoders(&self) -> Option<Encoders> {
+    /// The policy the server last answered with, `None` before the first answer. Never asks.
+    pub fn known_encoders(&self) -> Option<Encoders> {
         *self.known_encoders.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn learn_encoders(&self, user: &serde_json::Value) {
-        let may = |what: &str| user["Policy"][what] != false;
-        *self.known_encoders.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Encoders { video: may("EnableVideoPlaybackTranscoding"), audio: may("EnableAudioPlaybackTranscoding") });
+    pub(super) fn learn_encoders(&self, user: &serde_json::Value) {
+        let policy = UserPolicy::deserialize(&user["Policy"]).unwrap_or_default();
+        *self.known_encoders.lock().unwrap_or_else(|p| p.into_inner()) = Some(policy.encoders());
     }
 
     /// Show `user`'s name and avatar from now on. The server changed them while this client is

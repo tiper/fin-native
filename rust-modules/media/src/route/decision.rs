@@ -14723,6 +14723,8 @@ pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stor
 /// below why it stays.
 fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore,
     plan: Plan, rk: &str, candidate_purpose: CandidatePurpose) -> Option<RouteStartTransaction> {
+    // Read again: the resolve may be what learned it.
+    let plan = Plan { video_remux_only: plx_plex::plex::serverinfo::video_remux_only_known_of(plan.sid), ..plan };
     // These IDs name the route transformation class for this request's selected streams.
     // A later recovery plan can qualify another fixed recipe; a seek/reload keeps its spent
     // history. URI remains Unknown until the IO composition qualifies the exact source.

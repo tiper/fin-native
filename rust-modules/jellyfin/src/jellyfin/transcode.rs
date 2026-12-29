@@ -107,8 +107,7 @@ pub fn playback_refusal(error_code: &str) -> MediaContainer {
 }
 
 /// The server may not encode a stream this device cannot decode, so it would send it as it is. A
-/// refused video encode carries the player's code for it (4010), which words it for the viewer when
-/// the policy was known as the play was asked for; else this text shows.
+/// refused video encode carries the player's code for it (4010), which words it for the viewer.
 pub fn copy_refusal(kind: &str, codec: &str) -> MediaContainer {
     MediaContainer {
         transcode_decision_code: (kind == "video").then_some(4010),
@@ -295,7 +294,7 @@ fn arriving(mut s: Stream, copied: bool, target: &str) -> Stream {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use super::super::translate::stream_id;
     use plx_plex::plex::{AudioEnhancements, EncodeContract, Media, MediaPart};
@@ -335,7 +334,7 @@ mod tests {
         }
     }
 
-    fn spec(remux: bool, ceiling: Option<Ceiling>) -> TranscodeSpec<'static> {
+    pub(crate) fn spec(remux: bool, ceiling: Option<Ceiling>) -> TranscodeSpec<'static> {
         static ASSUMED: std::sync::OnceLock<plx_os::devcaps::Caps> = std::sync::OnceLock::new();
         TranscodeSpec {
             caps: ASSUMED.get_or_init(plx_os::devcaps::Caps::assumed),

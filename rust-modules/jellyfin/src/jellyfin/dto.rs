@@ -4,6 +4,7 @@
 //! and omits nulls inconsistently across versions, so every field defaults. Field names follow the
 //! server's OpenAPI document (10.10 / 10.11).
 
+use super::playback_info::Encoders;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// A `null` reads as the type's default. Jellyfin sends `null` for empty arrays, strings and counts
@@ -299,10 +300,15 @@ pub struct UserDto {
     pub policy: Option<UserPolicy>,
 }
 
-/// The media-deletion keys of a user's `Policy`. Its transcoding keys are read by `JfClient::learn_encoders`.
+/// The keys of a user's `Policy` this client reads.
 #[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UserPolicy {
+    /// "Allow video playback that requires transcoding". Without it the server copies the picture
+    /// into its stream whatever its decision said (`EncodingHelper::TryStreamCopy`).
+    pub enable_video_playback_transcoding: Option<bool>,
+    /// "Allow audio playback that requires transcoding": the same rule for the sound.
+    pub enable_audio_playback_transcoding: Option<bool>,
     /// "Allow media deletion from all libraries".
     pub enable_content_deletion: Option<bool>,
     /// The libraries the user may delete from when not from all of them.
@@ -310,6 +316,14 @@ pub struct UserPolicy {
 }
 
 impl UserPolicy {
+    /// What the server may encode for the user. A key left out allows, the server's default.
+    pub fn encoders(&self) -> Encoders {
+        Encoders {
+            video: self.enable_video_playback_transcoding.unwrap_or(true),
+            audio: self.enable_audio_playback_transcoding.unwrap_or(true),
+        }
+    }
+
     /// Whether the user may delete media from any library. Which items, the server decides.
     pub fn may_delete_media(&self) -> bool {
         self.enable_content_deletion == Some(true)

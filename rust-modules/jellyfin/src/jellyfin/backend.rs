@@ -15,7 +15,7 @@ use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, Playb
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
-use super::playback_info::{self, Outcome};
+use super::playback_info::{self, Encoders, Outcome};
 use super::transcode;
 use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
@@ -281,7 +281,10 @@ impl JfBackend {
     /// used only when the plan describes exactly what that stream carries ([`transcode::server_url`]).
     /// The verdict was read for one audio track: its sound half and its stream serve only that track,
     /// so after an audio switch the plan decides the sound itself and builds its own request.
-    fn transcode_plan(&self, spec: &TranscodeSpec<'_>) -> Option<(Arc<JfClient>, transcode::Plan)> {
+    ///
+    /// `encoders` answers what the user's policy lets the server encode. Only the decision asks the
+    /// server; the stream's address follows what that learned, so the two always agree.
+    fn transcode_plan(&self, spec: &TranscodeSpec<'_>, encoders: fn(&JfClient) -> Encoders) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
@@ -296,7 +299,7 @@ impl JfBackend {
         let dev = transcode::Device {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
-            encoders: c.encoders_to_plan_by(),
+            encoders: encoders(&c),
             ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
@@ -1319,7 +1322,7 @@ impl Backend for Shared {
         if transcode::is_hls(spec) {
             return Some(transcode::hls_refusal());
         }
-        self.0.transcode_plan(spec).map(|(_, p)| p.decision)
+        self.0.transcode_plan(spec, JfClient::encoders_to_decide_by).map(|(_, p)| p.decision)
     }
     fn conversion_keeps_file_time(&self) -> bool {
         playback_info::COPY_TIMESTAMPS
@@ -1331,13 +1334,11 @@ impl Backend for Shared {
     fn runs_watch_party(&self) -> bool {
         true
     }
-    /// Never a "no": a refused video encode would then read as a limit on how many videos the server
-    /// transcodes at once, which Jellyfin does not have.
-    fn video_transcoding_off(&self) -> Option<bool> {
-        self.0.installed()?.video_transcoding_off().then_some(true)
+    fn video_transcoding_off(&self) -> bool {
+        self.0.installed().and_then(|c| c.known_encoders()).is_some_and(|may| !may.video)
     }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
-        let (c, p) = self.0.transcode_plan(spec)?;
+        let (c, p) = self.0.transcode_plan(spec, |c| c.known_encoders().unwrap_or(Encoders::ALL))?;
         let url = match &p.server_url {
             Some(server) => c.server_transcode_url(server, spec.session, p.start_ticks),
             None => c.transcode_url(&p.request(transcode::library_item(spec)?, spec.session)),
@@ -1883,33 +1884,13 @@ mod resume_tests {
     #[test]
     fn a_film_no_verdict_was_asked_for_follows_the_users_policy() {
         use super::Backend;
-        use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
+        use plx_plex::plex::{TranscodeSource, TranscodeSpec};
         let _serial = plx_base::testlock::serial();
-        let caps = plx_os::devcaps::Caps::assumed();
-        let spec = TranscodeSpec {
-            caps: &caps,
-            source: TranscodeSource::Library("film"),
-            session: "s1",
-            encoder_session: "s1",
-            contract: EncodeContract {
-                remux: false,
-                delivery: TranscodeDelivery::ProgressiveMkv,
-                no_video_copy: false,
-                ceiling: None,
-                audio: AudioEnhancements::NONE,
-            },
-            media_index: 0,
-            audio_stream_id: 0,
-            subtitle_stream_id: 0,
-            client_subtitles: false,
-            embed_subtitle_id: 0,
-            offset: TranscodeOffset::Fresh,
-        };
+        let spec = TranscodeSpec { source: TranscodeSource::Library("film"), ..super::transcode::tests::spec(false, None) };
         const OFF: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":false}}"#;
         const ON: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":true}}"#;
         for (known, policy, refused) in [(None, OFF, Some(4010)), (None, ON, None), (Some(OFF), OFF, Some(4010)), (Some(OFF), ON, None)] {
-            let (mut client, _) = super::super::client::tests::client(vec![
-                ("/Users/Me", 200, known.unwrap_or_default()),
+            let (backend, server) = answering(vec![
                 (
                     "/Items/film?",
                     200,
@@ -1918,16 +1899,16 @@ mod resume_tests {
                 ),
                 ("/Users/", 200, policy),
             ]);
-            client.resume_saved(user());
-            if known.is_some() {
-                client.who_is("tok").expect("the user");
+            if let Some(known) = known {
+                backend.0.installed().expect("signed in").learn_encoders(&serde_json::from_str(known).unwrap());
             }
-            let backend = std::sync::Arc::new(super::JfBackend::default());
-            backend.set_client(Some(client));
-            let backend = super::Shared(backend);
-            assert_eq!(backend.video_transcoding_off(), known.map(|_| true));
+            assert_eq!(backend.video_transcoding_off(), known.is_some());
             let mc = backend.transcode_decision(&spec).expect("a plan");
             assert_eq!(mc.transcode_decision_code, refused, "{known:?}, now {policy}");
+            assert_eq!(backend.video_transcoding_off(), refused.is_some(), "worded by what the decision learned");
+            backend.transcode_start_url(&spec).expect("an address");
+            let reads = server.log.lock().unwrap().iter().filter(|(path, ..)| path.starts_with("/Users/")).count();
+            assert_eq!(reads, 1, "only the decision asks for the policy");
         }
     }
 
