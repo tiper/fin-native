@@ -987,7 +987,7 @@ fn home_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, request: 
             return activate_home_item(app, source, entry, sid, &rk, None, ret, now),
         HomeReq::ItemMenu { sid, rk } => {
             let snapshot = app.bridge.hubs_snapshot();
-            let Some(item) = home_item(snapshot.view(), sid, &rk)
+            let Some(item) = snapshot.view().find(sid, &rk)
                 .filter(|item| plx_screens::item_menu::has_actions(item)) else { return AppCommandOutcome::Refused };
             let from_deck = home_menu_from_deck(&ret);
             let opener = app.bridge.home_opener(app.pages, entry, ret.focus);
@@ -998,12 +998,6 @@ fn home_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, request: 
         }
     }
     AppCommandOutcome::Completed
-}
-
-fn home_item<'a>(view: plx_data::pms::HubsView<'a>, sid: plx_plex::plex::ServerId, rk: &str) -> Option<&'a plx_data::pms::PmsMovie> {
-    (0..view.hub_count()).find_map(|i| view.hub(i)?.items.iter()
-        .find(|item| plx_plex::plex::same_item((item.sid, &item.rk), (sid, rk)))
-        .map(|item| &**item))
 }
 
 /// Resolve identity against the retained selected item, never against the current server.
@@ -2903,7 +2897,7 @@ fn activate_home_item(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, ent
     sid: plx_plex::plex::ServerId, rk: &str, resume_ns: Option<i64>, ret: ReturnState<u32, PageMemory>, now: u32,
 ) -> plx_machine::machine::AppCommandOutcome {
     let snapshot = app.bridge.hubs_snapshot();
-    let Some(mut item) = home_item(snapshot.view(), sid, rk).cloned() else {
+    let Some(mut item) = snapshot.view().find(sid, rk).cloned() else {
         return plx_machine::machine::AppCommandOutcome::Refused;
     };
     if let Some(resume_ns) = resume_ns { item.resume_ms = resume_ns.max(0) / 1_000_000; }

@@ -377,6 +377,9 @@ pub(crate) struct MenuPlayAwait {
     /// "this never got where it was going".
     deadline: u32,
     phase: MenuPlayPhase,
+    /// Where the user stood at the press: the wait ends, playing nothing, once they have moved on.
+    /// `None` for a launch, which nobody's view owns.
+    view: Option<Viewpoint>,
     /// A landing opens the page instead of playing (a launch link's `open`).
     open: bool,
     /// A miss logs and leaves the stack as it is instead of opening the page: a launch link's key
@@ -401,6 +404,27 @@ pub(crate) struct MenuPlayAwait {
     api: bool,
 }
 
+/// Where the user stands: the page on top and the surface over it.
+#[derive(Clone, Copy)]
+struct Viewpoint {
+    page: Option<plx_machine::machine::InstanceId>,
+    surface: Option<plx_machine::machine::InstanceId>,
+}
+
+impl Viewpoint {
+    fn of(pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>) -> Self {
+        Self { page: pages.top_page(), surface: pages.top_surface_instance() }
+    }
+
+    /// Has the user moved on from `self`? A surface already up (the item menu a Play row was
+    /// pressed on) may close; only a surface that was not there is somewhere new.
+    fn left_by(&self, now: &Self) -> bool {
+        let page_changed = now.page.is_some() && now.page != self.page;
+        let surface_opened = now.surface.is_some() && now.surface != self.surface;
+        page_changed || surface_opened
+    }
+}
+
 /// Which asynchronous load a [`MenuPlayAwait`] is waiting on. Both phases are polled by the one
 /// [`menu_play_tick`] and bounded by the one `deadline`.
 #[derive(Clone, Copy)]
@@ -421,7 +445,7 @@ impl MenuPlayAwait {
     pub(crate) fn new(sid: plx_plex::plex::ServerId, expect: String, season_index: Option<i64>, hud_ms: u32, now: u32) -> Self {
         Self {
             sid, expect, season_index, hud_ms, deadline: now.wrapping_add(12_000), phase: MenuPlayPhase::Detail,
-            open: false, stay_on_miss: false, offset_ns: None, play_queue_id: None, version: None,
+            view: None, open: false, stay_on_miss: false, offset_ns: None, play_queue_id: None, version: None,
             version_from_link: false,
             suppress_unplayable_detail: false,
             from_companion: false,
@@ -457,6 +481,12 @@ impl MenuPlayAwait {
             suppress_unplayable_detail,
             ..Self::new(sid, rk, None, plx_screens::player::input::HUD_LINGER_MS, now)
         }
+    }
+
+    /// The wait of a press made from where the user stands now.
+    pub(crate) fn from_view(mut self, pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>) -> Self {
+        self.view = Some(Viewpoint::of(pages));
+        self
     }
 
     pub(crate) fn with_version(mut self, version: Option<plx_plex::plex::MediaId>) -> Self {
@@ -592,8 +622,9 @@ pub(crate) unsafe fn activate_card(
                 }
                 retire_menu_play_await(menu_play_await);
                 bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone() });
-                *menu_play_await = Some(MenuPlayAwait::new(
-                    sid, expect, (mm.kind == 2).then_some(mm.season_index as i64), hud_ms, now));
+                *menu_play_await = Some(
+                    MenuPlayAwait::new(sid, expect, (mm.kind == 2).then_some(mm.season_index as i64), hud_ms, now)
+                        .from_view(pages));
             }
         }
     } else if mm.kind == 2 {
@@ -662,9 +693,10 @@ fn collection_content_arg(mm: &plx_data::pms::PmsMovie) -> plx_screens::registry
 
 /// The landing half of `activate_card`'s show/season Play — see [`MenuPlayAwait`]. Called every
 /// frame, route-unconditional, from the same site `app/run.rs` already pumps the detail landing
-/// from (right beside `plx_data::stores::metadata::pump_detail()`): a landing must never depend on
-/// which screen is mounted, since the press that started the wait may have come from Home while a
-/// different page is up by the time it settles.
+/// from (right beside `plx_data::stores::metadata::pump_detail()`): a landing never depends on
+/// which screen is mounted, with one exception: a card press's wait ends, playing nothing, once
+/// the user has moved to another page or opened a surface, while a launch's lands wherever
+/// it settles.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn menu_play_tick(
@@ -754,6 +786,17 @@ pub(crate) unsafe fn menu_play_tick_with(
             }
         }
         return;
+    }
+    if let Some(view) = wait.view {
+        // A move still fading out has not changed the page yet: hold until it commits or is
+        // withdrawn, rather than start playback over it.
+        if pages.has_pending_navigation() || pages.nav.tabs.stack.is_pending() {
+            return;
+        }
+        if view.left_by(&Viewpoint::of(pages)) {
+            retire_menu_play_await(menu_play_await);
+            return;
+        }
     }
     if let MenuPlayPhase::Season { gen, idx } = phase {
         // The season fetch is still ours only while its generation stands and the item it hangs
@@ -2887,6 +2930,81 @@ mod extension_door_tests {
         ));
         rig.metadata_mut().run(plx_data::stores::metadata::MetadataCmd::Clear);
         plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// A show's Play waits on its page load for up to 12 s; a press that takes the user somewhere
+    /// else in the meantime has changed their mind, so the landing plays nothing.
+    /// `leave` is what the user does after the press; `committed` says whether the frames that
+    /// commit it run before the show lands (a move still fading out holds the wait instead).
+    fn show_play_then_leave(
+        leave: impl FnOnce(&mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>, &mut super::bridge::Bridge, plx_plex::plex::ServerId),
+        committed: bool,
+    ) {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("show-play-leaves");
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("spl-srv", "127.0.0.1", 1, "t", "cid-spl");
+
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut rig = harness.bridge();
+        // A move in flight needs a transition that takes time: the route dip.
+        let mut d = plx_ui::dispatch::Dispatcher::<super::bridge::AppHost>::with_transition(
+            Box::new(plx_ui::containers::transition::PageDip::new()));
+        let frame = |d: &mut _, rig: &mut _, ms| super::bridge::frame(d, rig, plx_machine::machine::Tick { ms, dt_us: ms * 1000 }, vec![]);
+        super::bridge::nav_root(&mut d, plx_screens::registry::AppArg::Home);
+        for ms in (0..320).step_by(16) { frame(&mut d, &mut rig, ms); }
+        assert!(d.top_page().is_some(), "Home is mounted");
+        let mut ps = plx_media::route::PlaybackSession::default();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let mut await_slot = None;
+
+        let show = plx_data::pms::PmsMovie { sid, rk: "show-7".into(), kind: 1, ..Default::default() };
+        unsafe { activate_card(&mut ps, &mut pa, &show, true, 1000, None, &mut d, &mut rig, &mut await_slot, 5); }
+        assert!(await_slot.is_some(), "the press arms the wait");
+
+        leave(&mut d, &mut rig, sid);
+        if committed {
+            for ms in (336..=1200).step_by(16) { frame(&mut d, &mut rig, ms); }
+        } else {
+            frame(&mut d, &mut rig, 336); // the dip is fading out: the old page is still on top
+        }
+        plx_data::metadata::set_current_for_test(
+            rig.metadata_mut().state_mut(),
+            Some(plx_data::metadata::Detail {
+                sid,
+                rk: "show-7".into(),
+                kind: "movie".into(),
+                part: "/library/parts/7/file.mkv".into(),
+                dur_ms: 600_000,
+                ..Default::default()
+            }),
+        );
+        unsafe { menu_play_tick(&mut ps, &mut pa, &mut d, &mut rig, &mut await_slot, 700); }
+        if !committed {
+            assert!(await_slot.is_some() && !plx_media::route::play_pending(), "a move in flight holds the wait");
+            for ms in (352..=1200).step_by(16) { frame(&mut d, &mut rig, ms); }
+            unsafe { menu_play_tick(&mut ps, &mut pa, &mut d, &mut rig, &mut await_slot, 800); }
+        }
+        assert!(await_slot.is_none(), "leaving ends the wait");
+        assert!(!plx_media::route::play_pending(), "and nothing starts");
+        rig.metadata_mut().run(plx_data::stores::metadata::MetadataCmd::Clear);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn show_play_wait_ends_when_the_user_opens_another_page() {
+        show_play_then_leave(|d, rig, sid| super::bridge::open_detail(d, rig, sid, "other", None, None), true);
+    }
+
+    #[test]
+    fn show_play_wait_holds_while_the_page_move_is_in_flight() {
+        show_play_then_leave(|d, rig, sid| super::bridge::open_detail(d, rig, sid, "other", None, None), false);
+    }
+
+    #[test]
+    fn show_play_wait_ends_when_a_surface_opens_over_the_page() {
+        show_play_then_leave(|d, _, _| super::bridge::open_settings(d), true);
     }
 
     #[test]

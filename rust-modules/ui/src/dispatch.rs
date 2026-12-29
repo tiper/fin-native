@@ -1044,6 +1044,19 @@ where
         if phase == "live" && self.page_image.is_held() { "held" } else { phase }
     }
 
+    /// The topmost surface's instance, if one is up and mounted: which surface, where
+    /// [`Self::top_surface_name`] says which kind.
+    pub fn top_surface_instance(&self) -> Option<InstanceId> {
+        self.nav
+            .modals
+            .surfaces
+            .iter()
+            .rev()
+            .find(|s| s.phase != super::containers::modal::Phase::Hidden)
+            .and_then(|s| s.entry.inst.as_ref())
+            .map(|i| i.id)
+    }
+
     /// The topmost surface's heartbeat word, if a surface is up.
     pub fn top_surface_name(&self) -> Option<&'static str> {
         self.nav

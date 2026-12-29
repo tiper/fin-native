@@ -1945,15 +1945,16 @@ pub fn progress_bar(p: Painter, card: Rect, rad: f32, h: f32, frac: f32) {
     let split = (card.x + card.w * frac.clamp(0.0, 1.0))
         .round()
         .clamp(card.x, right);
+    // A `ClipScope`, not the bare `p.clip` / `p.clip_clear`: the bar is also drawn inside a clip of
+    // its page (a held card's footer bar is), which the bare pair would end for everything drawn after.
     if split > card.x {
-        p.clip(Rect::new(card.x, top, split - card.x, bottom - top));
+        let _fill = crate::screen::ClipScope::open_in(p, Rect::new(card.x, top, split - card.x, bottom - top));
         p.rrect(card, rad, rad, theme::RESUME_FILL);
     }
     if split < right {
-        p.clip(Rect::new(split, top, right - split, bottom - top));
+        let _track = crate::screen::ClipScope::open_in(p, Rect::new(split, top, right - split, bottom - top));
         p.rrect(card, rad, rad, theme::RESUME_TRACK);
     }
-    p.clip_clear();
 }
 
 /// The corner radius of the Person bio and Collection summary `ui::text_lift` blocks.
@@ -10225,6 +10226,10 @@ mod tab_capsule_motion_tests;
 #[cfg(test)]
 #[path = "widgets_poster_mark_tests.rs"]
 mod poster_mark_tests;
+
+#[cfg(test)]
+#[path = "widgets_progress_bar_tests.rs"]
+mod progress_bar_tests;
 
 #[cfg(test)]
 #[path = "widgets_placeholder_tests.rs"]
