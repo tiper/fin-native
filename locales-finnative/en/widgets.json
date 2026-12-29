@@ -78,7 +78,7 @@
   },
   "widgets.player.refused_video_transcoding_off": {
     "value": "Video transcoding is disabled on your Jellyfin server.",
-    "description": "Player HUD kicker notice shown when the server refuses a live change with transcodeDecisionCode 4010 and the server has Disable video stream transcoding enabled. Explicitly uses 'video transcoding' to match the setting; avoid other jargon (remux/burn/re-encode/sidecar)."
+    "description": "Player HUD kicker notice shown when the server refuses a live change with transcodeDecisionCode 4010 and the user's Jellyfin policy allows no video transcoding. Explicitly uses 'video transcoding' to match the setting; avoid other jargon (remux/burn/re-encode/sidecar)."
   },
   "widgets.player.refused_video_transcoding_limit": {
     "value": "Video transcoding limit reached on your Jellyfin server.",
@@ -86,15 +86,15 @@
   },
   "widgets.menu.quality_transcoding_off_note": {
     "value": "Video transcoding is disabled on your Jellyfin server, so only Original and Auto can play.",
-    "description": "Note under the Quality section of the player More menu when video transcoding is disabled on the Jellyfin server and fixed quality rungs are disabled. Match the locale's Original and Auto labels; explicitly uses 'video transcoding'."
+    "description": "Note under the Quality section of the player More menu when the user's Jellyfin policy allows no video transcoding and fixed quality rungs are disabled. Match the locale's Original and Auto labels; explicitly uses 'video transcoding'."
   },
   "widgets.tracks.sub_selected_transcoding_off_note": {
     "value": "Video transcoding is disabled on your Jellyfin server, so the subtitles you chose can’t be shown.",
-    "description": "Subtitles tab note shown when a subtitle explicitly chosen before playback was withheld on a copy remux and video transcoding is disabled on the Jellyfin server. Explicitly uses 'video transcoding'; avoid other jargon."
+    "description": "Subtitles tab note shown when a subtitle explicitly chosen before playback was withheld on a copy remux and the user's Jellyfin policy allows no video transcoding. Explicitly uses 'video transcoding'; avoid other jargon."
   },
   "widgets.tracks.sub_remembered_transcoding_off_note": {
     "value": "Video transcoding is disabled on your Jellyfin server, so the subtitles you chose for this show can’t be shown.",
-    "description": "Subtitles tab note shown when a remembered subtitle for this show was withheld on a copy remux and video transcoding is disabled on the Jellyfin server. Keep 'for this show' attribution; explicitly uses 'video transcoding'."
+    "description": "Subtitles tab note shown when a remembered subtitle for this show was withheld on a copy remux and the user's Jellyfin policy allows no video transcoding. Keep 'for this show' attribution; explicitly uses 'video transcoding'."
   },
   "widgets.reason.stream_limit": {
     "value": "Your Jellyfin server is already playing as many streams as it allows",
@@ -106,10 +106,15 @@
   },
   "widgets.reason.video_transcoding_off": {
     "value": "This video needs transcoding to play here, and video transcoding is disabled on your Jellyfin server",
-    "description": "Start-failure read-out reason when the server refuses playback with transcodeDecisionCode 4010 and video transcoding is disabled on the server. Must fit two lines at REASON_W."
+    "description": "Start-failure read-out reason when the server refuses playback with transcodeDecisionCode 4010 and the user's Jellyfin policy allows no video transcoding. Must fit two lines at REASON_W."
   },
   "widgets.reason.video_transcoding_off_help": {
-    "value": "The server’s owner can allow video transcoding for your user in the Jellyfin Dashboard, or try Original quality or another version.",
-    "description": "Start-failure read-out help note shown beneath widgets.reason.video_transcoding_off. In Jellyfin video transcoding is allowed per user, in the Dashboard. Must fit two lines at CAPTION/REASON_W."
+    "value": "The server’s owner can allow video transcoding for your user in the Jellyfin Dashboard, or try another version.",
+    "description": "Start-failure read-out help note shown beneath widgets.reason.video_transcoding_off. In Jellyfin video transcoding is allowed per user, in the Dashboard; Original would be refused too, so it is not offered. Must fit two lines at CAPTION/REASON_W."
+  },
+  "widgets.panel.video_transcoding_off": {
+    "value": "the server refused: its user may not transcode video (EnableVideoPlaybackTranscoding)",
+    "translate": false,
+    "description": "Playback verdict line: the Jellyfin user's policy allows no video transcoding."
   }
 }

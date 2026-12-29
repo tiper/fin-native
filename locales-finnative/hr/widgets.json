@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "Vaš Jellyfin poslužitelj već reproducira najveći dopušteni broj tokova",
   "widgets.reason.video_transcoding_limit": "Vaš Jellyfin poslužitelj već transkodira najveći dopušteni broj videozapisa",
   "widgets.reason.video_transcoding_off": "Ovaj videozapis zahtijeva transkodiranje, koje je onemogućeno na vašem Jellyfin poslužitelju",
-  "widgets.reason.video_transcoding_off_help": "Vlasnik poslužitelja može ga dopustiti vašem korisniku u Nadzornoj ploči Jellyfina, ili pokušajte Izvorno ili drugu verziju."
+  "widgets.reason.video_transcoding_off_help": "Vlasnik poslužitelja može ga dopustiti vašem korisniku u Nadzornoj ploči Jellyfina, ili pokušajte drugu verziju."
 }

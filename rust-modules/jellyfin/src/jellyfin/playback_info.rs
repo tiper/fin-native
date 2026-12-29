@@ -242,8 +242,6 @@ pub struct Verdict {
     pub video_encode: bool,
     /// The server will re-encode the sound.
     pub audio_encode: bool,
-    /// What the user's policy lets the server encode at all.
-    pub encoders: Encoders,
     /// The server's `TranscodeReasons`, as it named them: why it would not direct play.
     pub reasons: Vec<String>,
 }
@@ -325,7 +323,6 @@ pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) 
         direct_play: s.supports_direct_play,
         video_encode: !s.supports_direct_play && encoders.video && has(&VIDEO_REASONS),
         audio_encode: !s.supports_direct_play && encoders.audio && has(&AUDIO_REASONS),
-        encoders,
         url,
         reasons,
     })
@@ -339,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_verdict_is_for_the_audio_track_its_stream_names() {
-        let verdict = |url: &str| Verdict { direct_play: false, url: Some(url.into()), video_encode: false, audio_encode: true, encoders: Encoders::ALL, reasons: vec![] };
+        let verdict = |url: &str| Verdict { direct_play: false, url: Some(url.into()), video_encode: false, audio_encode: true, reasons: vec![] };
         let v = verdict("/v/stream.mkv?MediaSourceId=s&AudioStreamIndex=1");
         assert!(v.is_for_audio(Some(1)));
         assert!(!v.is_for_audio(Some(2)), "an audio switch");

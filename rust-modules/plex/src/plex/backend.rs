@@ -195,7 +195,8 @@ pub trait Backend: Send + Sync {
     }
     /// The server's answer to a transcode request (`Client::transcode_decision`): a container
     /// whose first part's streams carry the codecs the stream will ARRIVE in, or a refusal
-    /// (`generalDecisionCode` 2000).
+    /// (`generalDecisionCode` 2000, with `transcodeDecisionCode` 4010 where the server may not encode
+    /// a video this device cannot decode).
     fn transcode_decision(&self, spec: &TranscodeSpec<'_>) -> Option<MediaContainer> {
         None
     }
@@ -210,6 +211,11 @@ pub trait Backend: Send + Sync {
     /// Whether the server keeps a watch party's members in step itself, so the app offers Watch
     /// Party through it.
     fn runs_watch_party(&self) -> bool {
+        false
+    }
+    /// Whether the server is known not to encode video for the signed-in user
+    /// (`serverinfo::video_remux_only_known_of`). Answered from what the app holds, never by a request.
+    fn video_transcoding_off(&self) -> bool {
         false
     }
     /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,

@@ -3838,6 +3838,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         if let Some(queue) = queue {
             land_queue(&mut plan, queue.finish());
         }
+        // Read again: on Jellyfin the decision above is what learns it.
+        plan.video_remux_only = plx_plex::plex::serverinfo::video_remux_only_known_of(plan.sid);
         plan
     })
 }

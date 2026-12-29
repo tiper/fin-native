@@ -53,15 +53,8 @@ impl JfClient {
         use playback_info::Outcome;
         let path = paths::playback_info(self.user_id(), item_id, media_source_id, audio_index, subtitle_index);
         let body = serde_json::json!({ "DeviceProfile": profile }).to_string();
-        // The user's policy decides whether the server may encode at all: the user as read in the
-        // last few minutes (Home's settings read it; a Dashboard edit drops it, through the
-        // server's `UserUpdated`), else asked beside the verdict, since neither needs the other.
-        // An unanswered ask reads as allowed, the server's default.
-        let (a, policy) = both(
-            || self.send(Verb::Post, &path, Some(&body)),
-            || UserDto::deserialize(&*self.user_value(RECENT_CONFIG).ok()?).ok()?.policy,
-        );
-        let policy = policy.unwrap_or_default();
+        // The policy is asked for beside the verdict, since neither needs the other.
+        let (a, encoders) = both(|| self.send(Verb::Post, &path, Some(&body)), || self.encoders());
         let Some(a) = a else { return Outcome::NoVerdict(None) };
         let r: playback_info::Response = match serde_json::from_slice(&a.body) {
             Ok(r) if a.ok() => r,
@@ -70,10 +63,6 @@ impl JfClient {
         if let Some(code) = r.error_code {
             return Outcome::Refused(code);
         }
-        let encoders = playback_info::Encoders {
-            video: policy.enable_video_playback_transcoding.unwrap_or(true),
-            audio: policy.enable_audio_playback_transcoding.unwrap_or(true),
-        };
         playback_info::verdict(&r, media_source_id, encoders).map_or(Outcome::NoVerdict(Some(a.status)), Outcome::Verdict)
     }
 

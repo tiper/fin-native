@@ -106,14 +106,14 @@ pub fn playback_refusal(error_code: &str) -> MediaContainer {
     }
 }
 
-/// The server may not encode a stream this device cannot decode, so it would send it as it is.
+/// The server may not encode a stream this device cannot decode, so it would send it as it is. A
+/// refused video encode carries the player's code for it (4010), which words it for the viewer.
 pub fn copy_refusal(kind: &str, codec: &str) -> MediaContainer {
     MediaContainer {
-        general_decision_code: Some(2000),
-        general_decision_text: format!(
+        transcode_decision_code: (kind == "video").then_some(4010),
+        ..unplayable(&format!(
             "This server only sends this {kind} as it is ({codec}), which this TV cannot play: its user may not transcode {kind}."
-        ),
-        ..Default::default()
+        ))
     }
 }
 
@@ -294,7 +294,7 @@ fn arriving(mut s: Stream, copied: bool, target: &str) -> Stream {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use super::super::translate::stream_id;
     use plx_plex::plex::{AudioEnhancements, EncodeContract, Media, MediaPart};
@@ -334,7 +334,7 @@ mod tests {
         }
     }
 
-    fn spec(remux: bool, ceiling: Option<Ceiling>) -> TranscodeSpec<'static> {
+    pub(crate) fn spec(remux: bool, ceiling: Option<Ceiling>) -> TranscodeSpec<'static> {
         static ASSUMED: std::sync::OnceLock<plx_os::devcaps::Caps> = std::sync::OnceLock::new();
         TranscodeSpec {
             caps: ASSUMED.get_or_init(plx_os::devcaps::Caps::assumed),
@@ -445,10 +445,12 @@ mod tests {
         let p = plan(item("mpeg4", &[("ac3", 6)]), &spec(false, None), &no_video).unwrap();
         assert_eq!(p.decision.general_decision_code, Some(2000));
         assert!(p.decision.general_decision_text.contains("mpeg4"));
+        assert_eq!(p.decision.transcode_decision_code, Some(4010), "the player says transcoding is off");
         let no_audio = Device { encoders: Encoders { video: true, audio: false }, ..device() };
         let p = plan(item("h264", &[("truehd", 8)]), &spec(false, None), &no_audio).unwrap();
         assert_eq!(p.decision.general_decision_code, Some(2000));
         assert!(p.decision.general_decision_text.contains("truehd"));
+        assert_eq!(p.decision.transcode_decision_code, None, "the video was not what was refused");
         let p = plan(item("h264", &[("ac3", 6)]), &spec(false, None), &no_audio).unwrap();
         assert_eq!(p.decision.general_decision_code, None, "a copy the TV decodes plays");
     }

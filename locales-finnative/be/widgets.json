@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "Ваш сервер Jellyfin ужо прайгравае максімум дазволеных патокаў",
   "widgets.reason.video_transcoding_limit": "Ваш сервер Jellyfin ужо транскадзіруе максімум дазволеных відэа",
   "widgets.reason.video_transcoding_off": "Гэтаму відэа патрэбна транскадзіраванне, але яно адключана на вашым серверы Jellyfin",
-  "widgets.reason.video_transcoding_off_help": "Уладальнік сервера можа дазволіць яго вашаму карыстальніку ў Панэлі Jellyfin, або паспрабуйце Арыгінал ці іншую версію."
+  "widgets.reason.video_transcoding_off_help": "Уладальнік сервера можа дазволіць яго вашаму карыстальніку ў Панэлі Jellyfin, або паспрабуйце іншую версію."
 }

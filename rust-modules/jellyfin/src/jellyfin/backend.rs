@@ -15,7 +15,7 @@ use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, Playb
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
-use super::playback_info::{self, Outcome};
+use super::playback_info::{self, Encoders, Outcome};
 use super::transcode;
 use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
@@ -281,12 +281,14 @@ impl JfBackend {
     /// used only when the plan describes exactly what that stream carries ([`transcode::server_url`]).
     /// The verdict was read for one audio track: its sound half and its stream serve only that track,
     /// so after an audio switch the plan decides the sound itself and builds its own request.
-    fn transcode_plan(&self, spec: &TranscodeSpec<'_>) -> Option<(Arc<JfClient>, transcode::Plan)> {
+    ///
+    /// `encoders` answers what the user's policy lets the server encode. Only the decision asks the
+    /// server; the stream's address follows the policy as last answered.
+    fn transcode_plan(&self, spec: &TranscodeSpec<'_>, encoders: fn(&JfClient) -> Encoders) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
         let held = self.verdict_for(item);
-        let encoders = held.as_ref().map_or(playback_info::Encoders::ALL, |v| v.encoders);
         let audio = transcode::carried_audio(&m, spec);
         let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
         let (video_encode, audio_encode) = server.as_ref().map_or((false, false), |v| v.encodes_for_audio(audio));
@@ -297,7 +299,7 @@ impl JfBackend {
         let dev = transcode::Device {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
-            encoders,
+            encoders: encoders(&c),
             ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
@@ -1320,7 +1322,7 @@ impl Backend for Shared {
         if transcode::is_hls(spec) {
             return Some(transcode::hls_refusal());
         }
-        self.0.transcode_plan(spec).map(|(_, p)| p.decision)
+        self.0.transcode_plan(spec, JfClient::encoders).map(|(_, p)| p.decision)
     }
     fn conversion_keeps_file_time(&self) -> bool {
         playback_info::COPY_TIMESTAMPS
@@ -1332,8 +1334,11 @@ impl Backend for Shared {
     fn runs_watch_party(&self) -> bool {
         true
     }
+    fn video_transcoding_off(&self) -> bool {
+        self.0.installed().and_then(|c| c.known_encoders()).is_some_and(|may| !may.video)
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
-        let (c, p) = self.0.transcode_plan(spec)?;
+        let (c, p) = self.0.transcode_plan(spec, |c| c.known_encoders().unwrap_or(Encoders::ALL))?;
         let url = match &p.server_url {
             Some(server) => c.server_transcode_url(server, spec.session, p.start_ticks),
             None => c.transcode_url(&p.request(transcode::library_item(spec)?, spec.session)),
@@ -1873,6 +1878,40 @@ mod resume_tests {
         }
     }
 
+    /// The player asks for no verdict on a codec the TV cannot decode, so the plan reads the user's
+    /// policy itself: a server that may not encode refuses the film instead of promising H.264. An
+    /// "off" read before is asked for again first.
+    #[test]
+    fn a_film_no_verdict_was_asked_for_follows_the_users_policy() {
+        use super::Backend;
+        use plx_plex::plex::{TranscodeSource, TranscodeSpec};
+        let _serial = plx_base::testlock::serial();
+        let spec = TranscodeSpec { source: TranscodeSource::Library("film"), ..super::transcode::tests::spec(false, None) };
+        const OFF: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":false}}"#;
+        const ON: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":true}}"#;
+        for (known, policy, refused) in [(None, OFF, Some(4010)), (None, ON, None), (Some(OFF), OFF, Some(4010)), (Some(OFF), ON, None)] {
+            let (backend, server) = answering(vec![
+                (
+                    "/Items/film?",
+                    200,
+                    r#"{"Id":"film","Name":"Film","Type":"Movie","MediaSources":[{"Id":"ms1","Container":"avi",
+                        "MediaStreams":[{"Type":"Video","Index":0,"Codec":"mpeg4","Width":640,"Height":480}]}]}"#,
+                ),
+                ("/Users/", 200, policy),
+            ]);
+            if let Some(known) = known {
+                backend.0.installed().expect("signed in").learn_encoders(&serde_json::from_str(known).unwrap());
+            }
+            assert_eq!(backend.video_transcoding_off(), known.is_some());
+            let mc = backend.transcode_decision(&spec).expect("a plan");
+            assert_eq!(mc.transcode_decision_code, refused, "{known:?}, now {policy}");
+            assert_eq!(backend.video_transcoding_off(), refused.is_some(), "worded by what the decision learned");
+            backend.transcode_start_url(&spec).expect("an address");
+            let reads = server.log.lock().unwrap().iter().filter(|(path, ..)| path.starts_with("/Users/")).count();
+            assert_eq!(reads, 1, "only the decision asks for the policy");
+        }
+    }
+
     /// A playback that shows no subtitle tells the server so: left out, the server applies the
     /// user's default subtitle choice to the session.
     #[test]
@@ -1881,6 +1920,7 @@ mod resume_tests {
         use super::{Backend, JfBackend, Shared};
         use plx_plex::plex::{TimelineReport, TimelineState};
         use std::sync::Arc;
+        let _serial = plx_base::testlock::serial();
         let (client, server) = client(vec![("/Sessions/", 204, "")]);
         let backend = Arc::new(JfBackend::default());
         backend.set_client(Some(client));

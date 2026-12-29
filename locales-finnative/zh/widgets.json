@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "你的 Jellyfin 服务器已在播放允许的最大流数",
   "widgets.reason.video_transcoding_limit": "你的 Jellyfin 服务器已在转码允许的最大视频数",
   "widgets.reason.video_transcoding_off": "此视频需要转码才能在此播放，但你的 Jellyfin 服务器已禁用视频转码",
-  "widgets.reason.video_transcoding_off_help": "服务器所有者可在 Jellyfin 控制台中为你的用户允许视频转码，或尝试原版画质或其他版本。"
+  "widgets.reason.video_transcoding_off_help": "服务器所有者可在 Jellyfin 控制台中为你的用户允许视频转码，或尝试其他版本。"
 }

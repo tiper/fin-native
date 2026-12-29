@@ -165,6 +165,8 @@ pub fn video_remux_only_of(id: ServerId) -> bool {
 ///
 /// **Visibility/UI wording only, never routing.**
 pub fn video_remux_only_known_of(id: ServerId) -> Option<bool> {
+    // Never `Some(false)`, which words a refusal as a limit on simultaneous transcodes.
+    crate::alt!(b => b.video_transcoding_off().then_some(true));
     if super::client_for(id).is_none() {
         return None;
     }
