@@ -383,6 +383,30 @@ impl Bridge<'_> {
         })
     }
 
+    /// The hold menu of a Search catalog title (`hit`, drawn at `rect` on the page `entry`): the
+    /// catalog rows, as a Watchlist tile with no playable copy gets them (`ItemMenuKind::Catalog`, no
+    /// PMS identity), the title's state the catalog lane's ("Not on your servers" when every server
+    /// answered without it), and the membership row the Watchlist store's answer for its catalog id
+    /// (`Self::watchlist_face`: none while the list cannot be read).
+    pub(crate) fn search_catalog_menu_arg(
+        &mut self, hit: &plx_data::search::catalog::CatalogHit, entry: EntryId, focus: Option<FocusKey<u32>>,
+        rect: Option<plx_ui::Rect>,
+    ) -> plx_screens::registry::ItemMenuArg {
+        self.watchlist_open_if_idle();
+        plx_screens::registry::ItemMenuArg {
+            sid: plx_plex::plex::ServerId::UNSET,
+            rk: String::new(),
+            kind: ItemMenuKind::Catalog { state: hit.state },
+            host: entry,
+            focus,
+            anchor: anchor_bits(rect),
+            loaded_episode: false,
+            from_home: false,
+            catalog: Some(plx_screens::registry::CatalogRef { guid: hit.guid.clone(), kind: hit.kind, title: hit.title.clone() }),
+            watchlist: self.watchlist_face(Some(hit.hex), hit.kind, false),
+        }
+    }
+
     /// The catalog row the PMS item menu is built over for a tile whose copy is `copy`: identity
     /// and the watch state the store holds for it (so Mark watched / unwatched read right).
     fn matched_card(

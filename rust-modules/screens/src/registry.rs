@@ -451,6 +451,11 @@ pub enum SearchReq {
     /// hit from a server that ignored `includeCollections`), `tag` its tag id; both are checked
     /// against the retained selection before the route is built from it.
     Collection { sid: plx_plex::plex::ServerId, rk: String, tag: i64 },
+    /// OK on a catalog title (the Plex catalog row, `search::catalog`): its catalog page. `hex` is the
+    /// title's catalog id, checked against the retained selection before the page is pushed.
+    Catalog { hex: [u8; 12] },
+    /// A hold on a catalog title: its Watchlist menu (`ItemMenuKind::Catalog`), checked the same way.
+    CatalogMenu { hex: [u8; 12] },
     Tab(HomeTab),
     Account,
 }

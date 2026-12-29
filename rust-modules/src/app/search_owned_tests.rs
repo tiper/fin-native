@@ -1179,3 +1179,61 @@ fn owned_search_ok_on_a_collection_requests_its_collection_page() {
     assert!(matches!(selected, plx_data::search::Item::Collection(c) if c.item.rk == "50007"));
     plx_plex::plex::reset_servers_for_test();
 }
+
+/// **The Plex catalog row (discussion #1659): OK opens the title's catalog page and a hold its
+/// Watchlist menu**, the catalog rows with no PMS identity, for the title the page still shows at the
+/// press (by catalog id). A press naming a title the page no longer shows is refused.
+#[test]
+fn owned_search_catalog_titles_open_their_page_and_hold_as_the_catalog_rows() {
+    use plx_data::watchlist::model::{Kind as WatchKind, TileState};
+    let _serial = plx_base::testlock::serial();
+    let session = plx_plex::plex::session::TempSession::new("owned-search-catalog");
+    session.watching("synthetic-catalog-profile");
+    plx_plex::plex::reset_servers_for_test();
+    let a = plx_plex::plex::register_for_test("search-catalog-a", "127.0.0.1", 1, "a", "search");
+    let hit = |n: u8, title: &str| {
+        let hex = [n; 12];
+        plx_data::search::catalog::CatalogHit { hex, guid: plx_data::watchlist::guid_of(WatchKind::Show, &hex),
+            kind: WatchKind::Show, title: title.into(), year: Some(2024), thumb: String::new(), state: TileState::NotOnAnyServer }
+    };
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+    let mut rig = harness.bridge();
+    rig.search_run(plx_data::stores::search::SearchCmd::SetQuery("dune".into()));
+    rig.stores.search.publish_shelves_for_test(Vec::new());
+    rig.stores.search.publish_catalog_for_test(vec![hit(1, "Dune: Prophecy"), hit(2, "Dune: Part Three")], Some(a));
+    frame(&mut d, &mut rig, AppArg::Search, tick(0), vec![]);
+    frame(&mut d, &mut rig, AppArg::Search, tick(1), script_key(Key::Down, tick(1)));
+    frame(&mut d, &mut rig, AppArg::Search, tick(2), script_key(Key::Right, tick(2)));
+    let entry = d.nav.top_page().unwrap().id;
+    let focus = d.focus();
+    let (selected, opener) = rig.search_catalog_selection(&d, entry, focus).expect("focus is on a catalog title");
+    assert_eq!(selected.hex, [2; 12]);
+    assert!(rig.search_selection(&d, entry, focus).is_none(), "a catalog title is no server's result");
+
+    // the hold's menu: the catalog rows, no PMS identity, anchored on the drawn tile
+    let arg = rig.search_catalog_menu_arg(&selected, entry, focus, opener.rect);
+    assert!(matches!(arg.kind, plx_screens::registry::ItemMenuKind::Catalog { state: TileState::NotOnAnyServer }));
+    assert_eq!((arg.sid, arg.rk.as_str()), (plx_plex::plex::ServerId::UNSET, ""));
+    assert_eq!(arg.catalog.as_ref().map(|c| (c.guid.clone(), c.kind)), Some((selected.guid.clone(), WatchKind::Show)));
+    // A press naming another title than the one at the press's focus is refused through the
+    // command path itself, OK and hold alike, and opens nothing.
+    let instance = d.nav.instance_of(entry).expect("Search mounted");
+    let ret = d.return_state();
+    use plx_screens::registry::SearchReq;
+    for stale in [SearchReq::Catalog { hex: [1; 12] }, SearchReq::CatalogMenu { hex: [1; 12] }] {
+        let outcome = crate::app::content::execute_search_command(&mut d, &mut rig, MachineId::Instance(instance), stale.clone(), ret.clone());
+        assert_eq!(outcome, plx_machine::machine::AppCommandOutcome::Refused, "{stale:?} names a title the focus is not on");
+        for i in 0..4 { super::frame(&mut d, &mut rig, tick(100 + i), vec![]); }
+        assert!(d.top_arg() == Some(&AppArg::Search), "{stale:?} opened nothing");
+        assert!(!d.overlay_open(), "{stale:?} presented no menu");
+    }
+
+    // OK: the catalog page of the title
+    frame(&mut d, &mut rig, AppArg::Search, tick(3), script_key(Key::Ok, tick(3)));
+    for i in 4..40 { super::frame(&mut d, &mut rig, tick(i), vec![]); }
+    assert!(d.top_arg() == Some(&AppArg::Content(ContentArg::Catalog { hex: [2; 12] })), "OK opens the catalog page");
+    assert!(rig.retained.completed_screen_commands.iter().any(|label| label.starts_with("search:Catalog")));
+    plx_plex::plex::reset_servers_for_test();
+    drop(session);
+}

@@ -4,11 +4,11 @@ The Search screen: what it is, the decisions behind it, and — the part that wo
 lost — the **research into the television's on-screen keyboard**, which is where the expensive days
 went. If you read one section of this file before touching text entry, make it §3.
 
-**Scope: the user's own servers, and nothing else.** Every result comes from a PMS the account can
-reach. Plex Discover and the "Movies & Shows on Plex" catalog are deliberately absent from the
-results, and the Watchlist is its own strip destination rather than a search scope — see §6. The data
-layer now also asks Plex's catalog for a settled query (§2, "The catalog lane"), and no screen draws
-that lane yet.
+**Scope: the user's own servers, then Plex's catalog.** Every result shelf comes from a PMS the
+account can reach; after them one more shelf, the Plex Catalog row, lists the movies and shows Plex's
+catalog has for the query that none of those servers holds (§2, "The catalog lane"; §1, "The Plex
+Catalog row"). The free "Movies & Shows on Plex" streaming catalog is not a source, and the Watchlist
+is its own strip destination rather than a search scope — see §6.
 
 ---
 
@@ -230,6 +230,35 @@ the document without changing focus. Focus movement reveals the selected region 
 parks the document at the top. Page hit clips stop below the standing tab strip even though the
 document continues painting underneath its glass.
 
+### The Plex Catalog row
+
+The catalog lane's shelf (§2) is drawn as the page's LAST row, after every server shelf, as one more
+`Stack` shelf of the same poster style (`RowStyle::HOME` at the poster size, `layout::style`):
+`Kind::Catalog`, which is a search `Kind` but not one of `KINDS`, because no server is asked for it and
+no `Shelf` carries it. The row reads `SearchView::catalog`, its accessibility name is `catalog`
+(`catalog.card.<n>`), and its heading is the catalog's name, "Plex Catalog"
+(`browse.search.catalog`), with no count. The name is the catalog's on purpose: "On Plex" reads like
+Plex's own streaming service (the owner's note on #1895). With no server match it is the only row, so
+it is the first stop under the field.
+
+- **A tile is a catalog title.** Its element is interned by the title's catalog id
+  (`Identity::Tag(Kind::Catalog, UNSET, <hex>)`), so it survives the shelf being republished. Its
+  poster is the catalog's absolute `thumb`, rendered by the shelf's art server's photo transcoder
+  (`CatalogShelf::art`: of the servers that answered the query, the current one, else one the account owns, else the first in roster order, as the Watchlist's `copy_rank` ranks a copy); before any server has
+  answered the tile draws the skeleton poster. Its caption is the one Under posters builder over what
+  the catalog says of the title (title, year, kind); nothing else is known, so the row is worded like a
+  Watchlist title with no copy. No owner is credited and no ground colour is borrowed.
+- **OK opens the title's catalog page** (`SearchReq::Catalog { hex }` → `ContentArg::Catalog`,
+  `docs/watchlist.md`, "The catalog page"), and **a hold opens its Watchlist menu**
+  (`SearchReq::CatalogMenu { hex }` → `ItemMenuKind::Catalog`: *Go to Movie/Show*, then *Add to
+  Watchlist* or *Remove from Watchlist* by the Watchlist store's membership, no PMS identity). Both
+  are checked against the page's retained selection by catalog id (`Bridge::search_catalog_selection`)
+  before the app acts. A menu opened while the list cannot be read has no face and offers no
+  membership row, the rule every membership-aware menu follows (`build_catalog`).
+- **The row never pages and never waits.** It is one read per query (`CATALOG_LIMIT`), so
+  `page_rows` skips it; a failed search's read-out (`faulted`) shows no catalog row, so *Try again*
+  stays its one control; a keystroke drops it with the server rows.
+
 ---
 
 ## 2. The data layer
@@ -262,10 +291,10 @@ setting's (`registry/captions.rs`) and the handle is credited after its details 
 Under posters → Nothing, which draws no details line, there is no annotation either; a still or a
 headshot keeps its own block and its annotation under every setting.
 
-### The catalog lane (discussion #1659): data only, nothing draws it yet
+### The catalog lane (discussion #1659)
 
-The "On Plex" shelf the discussion asks for, after the servers' shelves, starts as a lane of the
-Search store. `GET {discover}/library/search?query=…&searchTypes=movies,tv&searchProviders=discover&limit=20`
+The Plex Catalog row the discussion asks for, after the servers' shelves (§1, "The Plex Catalog row"),
+is a lane of the Search store. `GET {discover}/library/search?query=…&searchTypes=movies,tv&searchProviders=discover&limit=20`
 is `AccountClient::catalog_search` in `rust-modules/plex/src/plex/watchlist.rs`, read through the
 Watchlist's gated transport, so its consent path is the Watchlist's: the dev-build read gate, the
 approved origins, the account headers, and the runner's lease check before the request. Probed live
@@ -275,7 +304,7 @@ on 2026-12-28:
 |---|---|
 | One `SearchResults` group (`id` `external`, "More Ways To Watch"), its `SearchResult[]` of `{score, Metadata}` in relevance order, fuzzy foreign-language matches included ("Mord in den Dünen") | the client flattens `SearchResult[*].Metadata` in wire order and keeps movies and shows once each, in Plex's order; nothing re-ranks them |
 | `limit` counts in total with a floor of 10 (5 answers 10, 30 answers 30), and `X-Plex-Container-Start`/`-Size` are ignored | one request per query: `search::catalog::CATALOG_LIMIT` is 20, registered in `ci/list-caps.ini` as an open reach cap, because the service does not page |
-| `thumb` and `art` are absolute URLs on `image.tmdb.org`, `metadata-static.plex.tv` and `m.media-amazon.com` | the shelf names an art server (`CatalogShelf::art`, the first live server, in roster order, that answered the query) whose photo transcoder renders them, as a person's headshot is rendered |
+| `thumb` and `art` are absolute URLs on `image.tmdb.org`, `metadata-static.plex.tv` and `m.media-amazon.com` | the shelf names an art server (`CatalogShelf::art`, of the servers that answered the query the current one, else an owned one, else the first in roster order) whose photo transcoder renders them, as a person's headshot is rendered: the SERVER fetches the picture from that host, which `PRIVACY.md`'s Search paragraph says |
 | the service needs no token, and `%2C` and a literal comma both work | the request carries the account token anyway, as every call of that transport does |
 
 The lane (`rust-modules/data/src/search/catalog.rs`) asks once per query generation: when the query
@@ -517,8 +546,9 @@ feature with its own client, its own store and its own failure modes — not a w
 The Watchlist did ship, but as a destination of its own: the bookmark tab before the Search pill,
 backed by `plex::watchlist`, `WatchlistStore` and the Watchlist page, with the Discover-only
 `CatalogScreen` for titles no server holds (`docs/watchlist.md`). It reads the account's list, not a
-search. A settled query now also asks Plex's catalog in the data layer (§2, "The catalog lane"), but
-no screen draws that lane yet, so a catalog title still never appears among the results.
+search. A settled query also asks Plex's catalog (§2, "The catalog lane"), and its titles are the
+page's last row (§1, "The Plex Catalog row"), never mixed into a server's shelf. The free "Movies &
+Shows on Plex" streaming catalog is still out of scope: nothing here plays a catalog title.
 
 What this screen closes, and what it does not, is written up in `docs/parity-gaps.md` under the
 search entries.

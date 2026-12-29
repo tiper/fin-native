@@ -662,16 +662,17 @@ fn build_hero_overflow(rows: &[HeroCtl], can_play: bool, page_for: &dyn Fn(HeroC
     Form::new().section(sec)
 }
 
-/// The Watchlist grid's hold menu (plan §1.9): [`self::hold::rows_for`] bound to
-/// actions. The "go" row is Detail (`rk`, the matched copy on [`ItemMenuArg::sid`]) or the catalog
-/// page (`guid`); Remove is destructive, so the menu opens on the "go" row, never on it. W6's
-/// catalog-only rows (Add/Remove are the whole Catalog menu today) would join here.
+/// The hold menu of a catalog title, a Watchlist tile's or a Search catalog result's (plan §1.9):
+/// [`self::hold::rows_for`] bound to actions. The "go" row is Detail (`rk`, the matched copy on
+/// [`ItemMenuArg::sid`]) or the catalog page (`guid`); Remove is destructive, so the menu opens on
+/// the "go" row, never on it. `member` is the menu's face's membership: with no face (plex.tv's list
+/// could not be read) the menu offers no membership row, as every membership-aware menu does.
 fn build_catalog(
     state: plx_data::watchlist::model::TileState,
     kind: plx_data::watchlist::model::Kind,
     rk: &str,
     guid: &str,
-    member: plx_data::catalog::Membership,
+    member: Option<plx_data::catalog::Membership>,
 ) -> ItemForm {
     use self::hold::HoldRowId;
     let mut sec = FormSection::new("");
@@ -682,7 +683,7 @@ fn build_catalog(
             // The membership row: Remove for a title on the list (every Watchlist tile), Add for
             // one that is not, both captured now.
             HoldRowId::Remove => {
-                if let Some((id, action, row)) = watchlist::catalog_row(member, guid) {
+                if let Some((id, action, row)) = member.and_then(|member| watchlist::catalog_row(member, guid)) {
                     sec = sec.item(id, RowKind::Button, action, row);
                 }
                 continue;
@@ -841,9 +842,9 @@ impl PageSource<'_> {
             ItemMenuKind::Catalog { state } => {
                 let guid = arg.catalog.as_ref().map_or("", |c| c.guid.as_str());
                 let kind = arg.catalog.as_ref().map_or(plx_data::watchlist::model::Kind::Movie, |c| c.kind);
-                // A Watchlist tile is on the list by definition; a face says otherwise.
-                let member = self.face.map_or(plx_data::catalog::Membership::On, |f| f.member);
-                build_catalog(*state, kind, &arg.rk, guid, member)
+                // The face's membership, read when the menu opened (a Watchlist tile's says On); a
+                // menu opened with none offers no membership row.
+                build_catalog(*state, kind, &arg.rk, guid, self.face.map(|f| f.member))
             }
         };
         // Delete, when this menu offers it ([`media_delete::DeleteUi::capture`]), is the last row, in a
@@ -2853,7 +2854,7 @@ pub(crate) mod tests {
             TileState::ServerOffline,
             TileState::Unknown,
         ] {
-            let menu = built(super::build_catalog(state, plx_data::watchlist::model::Kind::Movie, "42", "plex://movie/abc", plx_data::catalog::Membership::On));
+            let menu = built(super::build_catalog(state, plx_data::watchlist::model::Kind::Movie, "42", "plex://movie/abc", Some(plx_data::catalog::Membership::On)));
             let go_detail = matches!(state, TileState::Available | TileState::ComingSoonMatched);
             assert_eq!(menu.ids(), vec![
                 if go_detail { ItemRow::GoToItem } else { ItemRow::GoToCatalog },
@@ -2892,7 +2893,7 @@ pub(crate) mod tests {
         use plx_data::watchlist::model::{Kind, TileState};
         let _guard = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
         let label = |kind| {
-            let menu = built(super::build_catalog(TileState::Available, kind, "42", "plex://movie/abc", plx_data::catalog::Membership::On));
+            let menu = built(super::build_catalog(TileState::Available, kind, "42", "plex://movie/abc", Some(plx_data::catalog::Membership::On)));
             menu.0.table.sections.iter().flat_map(|s| s.rows.iter()).next().map(|r| r.label.to_string())
         };
         assert_ne!(label(Kind::Show), label(Kind::Movie));
@@ -2908,7 +2909,7 @@ pub(crate) mod tests {
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             for state in [TileState::Available, TileState::ComingSoon] {
-                let menu = built(super::build_catalog(state, plx_data::watchlist::model::Kind::Movie, "1", "g", plx_data::catalog::Membership::On));
+                let menu = built(super::build_catalog(state, plx_data::watchlist::model::Kind::Movie, "1", "g", Some(plx_data::catalog::Membership::On)));
                 let name = format!("{} catalog {state:?}", language.tag());
                 let table = &menu.0.table;
                 out.extend(table.menu_cap_failure(&measure, &name));

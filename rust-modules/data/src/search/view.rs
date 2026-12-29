@@ -75,8 +75,8 @@ impl<'a> SearchView<'a> {
         self.0.shelves.as_deref().map(Vec::as_slice).unwrap_or(&[])
     }
     pub fn state(self) -> State { self.0.state }
-    /// The catalog lane's shelf for this publication's query, once it landed. No screen draws it
-    /// yet (discussion #1659).
+    /// The catalog lane's shelf for this publication's query, once it landed: the Search screen's
+    /// last row ([`super::Kind::Catalog`]).
     pub fn catalog(self) -> Option<&'a CatalogShelf> { self.0.catalog.as_deref() }
     pub fn query_gen(self) -> u32 { self.0.query_gen }
     pub fn recents(self) -> &'a super::recents::RecentsSnapshot { &self.0.recents }

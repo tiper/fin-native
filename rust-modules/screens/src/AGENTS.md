@@ -190,7 +190,9 @@ Every Settings drill-down is a family-stack push through `family::form_activate`
   Trailer button the board DetailNotOnServer draws is **omitted in v1**, an owner default (Q4).
 - **Unknown membership draws the Add face.** Detail, the item menu and the catalog page all treat
   `Membership::Unknown` (list unread, plex.tv unreachable) as Off, because the add is idempotent; an
-  item-menu card with no `Face` offers no Watchlist row at all.
+  item-menu card with no `Face` offers no Watchlist row at all, and neither does an
+  `ItemMenuKind::Catalog` menu opened with none (Search's Plex Catalog row, while plex.tv's list
+  cannot be read): a Watchlist tile's menu always carries its `On` face.
 - **The menu captures identity at open.** `item_menu/watchlist.rs` builds a `Face { hex, member,
   kind, from_episode }` when the menu opens, so a membership flip behind it cannot change which title
   a row acts on. `ItemMenuKind::Catalog` rows are `Go to ...`, then Add or Remove; the menu opens on

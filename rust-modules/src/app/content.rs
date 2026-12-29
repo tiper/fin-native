@@ -1049,6 +1049,19 @@ pub(crate) fn execute_search_command(
             let Some(target) = search_target(&item, &request) else { return AppCommandOutcome::Refused };
             bridge::nav_push_with_return(pages, target, ret);
         }
+        // A catalog title: its catalog page, or on a hold its Watchlist menu, for the title the page
+        // still shows at the press's focus (by catalog id, never by position).
+        SearchReq::Catalog { hex } => {
+            let Some((hit, _)) = rig.search_catalog_selection(pages, entry, ret.focus).filter(|(hit, _)| hit.hex == *hex)
+                else { return AppCommandOutcome::Refused };
+            bridge::open_catalog(pages, hit.hex, Some(ret));
+        }
+        SearchReq::CatalogMenu { hex } => {
+            let Some((hit, opener)) = rig.search_catalog_selection(pages, entry, ret.focus).filter(|(hit, _)| hit.hex == *hex)
+                else { return AppCommandOutcome::Refused };
+            let arg = rig.search_catalog_menu_arg(&hit, entry, ret.focus, opener.rect);
+            bridge::open_item_menu(pages, arg);
+        }
         SearchReq::ItemMenu { sid, rk } => {
             let Some((plx_data::search::Item::Media(item), opener)) = rig.search_selection(pages, entry, ret.focus)
                 else { return AppCommandOutcome::Refused };

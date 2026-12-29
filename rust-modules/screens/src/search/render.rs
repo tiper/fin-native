@@ -25,9 +25,9 @@ pub(super) struct Resources {
     scope_line: Option<CString>,
     recents: Option<plx_data::search::recents::RecentsSnapshot>,
     recent_runs: Vec<CString>,
-    titles: [CString; 5],
-    count_keys: [Option<(Kind, usize)>; 5],
-    counts: [CString; 5],
+    pub(super) titles: [CString; layout::ROW_KINDS.len()],
+    count_keys: [Option<(Kind, usize)>; layout::ROW_KINDS.len()],
+    pub(super) counts: [CString; layout::ROW_KINDS.len()],
     owner: CString,
 }
 
@@ -99,8 +99,10 @@ impl Resources {
                 .collect();
             self.recents = Some(recents.clone());
         }
+        // The catalog row's heading carries no count (board v3, Search → the catalog shelf): its slot
+        // is never filed, so it draws its title alone.
         let keys = count_keys(H::search(cx).shelves());
-        for (i, kind) in plx_data::search::KINDS.iter().enumerate() {
+        for (i, kind) in layout::ROW_KINDS.iter().enumerate() {
             if self.titles[i].is_empty() {
                 self.titles[i] = cstring(kind.title());
             }
@@ -123,8 +125,8 @@ impl Resources {
 /// `shelves()` is compact: a kind with no results has no shelf at all. Filing counts by position in
 /// that list put every count after a missing kind one slot early, so a search with no TV Shows
 /// headed its Episodes shelf with the Cast & Crew count ("Episodes 2 people").
-fn count_keys(shelves: &[plx_data::search::Shelf]) -> [Option<(Kind, usize)>; 5] {
-    let mut keys = [None; 5];
+fn count_keys(shelves: &[plx_data::search::Shelf]) -> [Option<(Kind, usize)>; layout::ROW_KINDS.len()] {
+    let mut keys = [None; layout::ROW_KINDS.len()];
     for shelf in shelves {
         keys[layout::ordinal(shelf.kind) as usize] = Some((shelf.kind, shelf.items.len()));
     }
@@ -729,6 +731,7 @@ mod tests {
         assert_eq!(keys[layout::ordinal(Kind::Episode) as usize], Some((Kind::Episode, 4)));
         assert_eq!(keys[layout::ordinal(Kind::Person) as usize], Some((Kind::Person, 2)));
         assert_eq!(keys[layout::ordinal(Kind::Collection) as usize], None);
+        assert_eq!(keys[layout::ordinal(Kind::Catalog) as usize], None, "no server shelf is the catalog's");
     }
 
     #[test]

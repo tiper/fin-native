@@ -111,7 +111,8 @@
 //! the settled query, one [`StoreJob::SearchCatalog`](crate::stores::StoreJob::SearchCatalog) per
 //! generation when the Bridge handed the step an account ([`SearchInput::account`]), its hits
 //! deduplicated against the servers by guid. Its publication is [`SearchState::catalog`]; it never
-//! moves [`State`] or a server shelf. No screen draws it yet (discussion #1659).
+//! moves [`State`] or a server shelf. The Search screen draws it as its last shelf, [`Kind::Catalog`]
+//! (`docs/search.md` §2, "The catalog lane").
 #![allow(dead_code)]
 
 use plx_machine::job::{Job, Port};
@@ -155,6 +156,11 @@ pub enum Kind {
     /// shelf" a data question.
     Person,
     Collection,
+    /// Plex's catalog: the titles the catalog lane found that none of the servers holds
+    /// ([`catalog`], `SearchState::catalog`). NOT in [`KINDS`]: no server is asked for it and no
+    /// [`Shelf`] carries it; the screen draws it after the servers' shelves, from its own
+    /// publication.
+    Catalog,
 }
 
 impl Kind {
@@ -166,6 +172,7 @@ impl Kind {
             Kind::Episode => plx_os::i18n::msg::browse_kind_episodes(),
             Kind::Person => plx_os::i18n::msg::browse_detail_cast(),
             Kind::Collection => plx_os::i18n::msg::browse_kind_collections(),
+            Kind::Catalog => plx_os::i18n::msg::browse_search_catalog(),
         }
     }
     /// The count read-out beside it — how many RESULTS are on this shelf, as one complete
@@ -188,6 +195,8 @@ impl Kind {
             Kind::Episode => &["episode"],
             Kind::Person => &["actor", "director"],
             Kind::Collection => &["collection"],
+            // asked of Plex's catalog, never of a server's hubs
+            Kind::Catalog => &[],
         }
     }
 }
@@ -1102,6 +1111,13 @@ impl SearchState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn publish_shelves_for_test(&mut self, shelves: Vec<Shelf>) {
         self.publish_shelves(shelves, snapshot_favs);
+    }
+
+    /// Land a catalog shelf for the query on screen through the lane's own reducer (a pump that asks,
+    /// then the read's answer), without a job or a network read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_catalog_for_test(&mut self, hits: Vec<catalog::CatalogHit>, art: Option<ServerId>) {
+        catalog::land_for_test(self, hits, art);
     }
 
     /// [`Self::publish_shelves_for_test`] for a fixture whose pump runs over a retained directory:

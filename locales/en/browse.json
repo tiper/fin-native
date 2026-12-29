@@ -407,6 +407,10 @@
     "value": "a shared server",
     "description": "browse search shared_server"
   },
+  "browse.search.catalog": {
+    "value": "Plex Catalog",
+    "description": "Heading of the Search screen's last shelf: movies and shows from Plex's own catalog (Discover) that none of the user's servers holds. Keep Plex untranslated. Name the catalog, not a place: \"On Plex\" reads like Plex's streaming service."
+  },
   "browse.home.loading": {
     "value": "Loading your library…",
     "description": "browse home loading"

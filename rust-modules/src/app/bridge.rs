@@ -1358,6 +1358,21 @@ impl Bridge<'_> {
         Some((item, plx_ui::popover::Opener { rect: Some(card.rest_rect?) }))
     }
 
+    /// The catalog title (the Search page's Plex catalog row) `focus` is on, read from the page as
+    /// [`Self::search_selection`] reads a server result, and where it is drawn.
+    pub(crate) fn search_catalog_selection(&self, d: &Dispatcher<AppHost>, entry: EntryId, focus: Option<FocusKey<u32>>)
+        -> Option<(plx_data::search::catalog::CatalogHit, plx_ui::popover::Opener)> {
+        let e = d.nav.entry(entry).filter(|e| e.arg == AppArg::Search)?;
+        let screen = &e.inst.as_ref()?.screen;
+        let parts = CxParts { tick: Tick::default(), press: Default::default(),
+            focus: plx_machine::machine::FocusRead { current: focus, ..Default::default() }, owner: InputOwner::Entry(entry),
+            ..d.parts(Tick::default()) };
+        let cx = parts.cx::<AppHost>(self.views(), &self.retained.measure);
+        let card = screen.focused_card(&cx, focus, Some(At::Drawn))?;
+        let hit = card.item.downcast_ref::<plx_data::search::catalog::CatalogHit>()?.clone();
+        Some((hit, plx_ui::popover::Opener { rect: Some(card.rest_rect?) }))
+    }
+
     pub(crate) fn search_tab_available(&self, tab: HomeTab) -> bool {
         if tab == HomeTab::LiveTv { return self.livetv_available(); }
         tab.section().is_none_or(|kind| self.retained.directory.view().preferred(kind).is_some())

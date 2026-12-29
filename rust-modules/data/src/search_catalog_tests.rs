@@ -285,6 +285,47 @@ fn a_landing_publishes_the_shelf_and_the_first_answering_server_renders_its_art(
     assert!(with_art.same_publication(&rig.owner.state.snapshot()));
 }
 
+/// **The posters go through the user's own server when one has answered**, never a friend's shared
+/// one ahead of it: of the slots that answered, the current server, else an owned one, else the
+/// first in roster order (the Watchlist's `copy_rank`).
+#[test]
+fn the_art_server_prefers_the_current_then_an_owned_server_over_a_shared_one() {
+    let shared = plx_plex::plex::GrantEvidence { owned: false, home: false, owner_id: 42 };
+    let owned = plx_plex::plex::GrantEvidence { owned: true, home: false, owner_id: 0 };
+    // slots 0 and 1 are friends' shared servers, listed first; slot 2 is the user's own
+    let art_with_current = |current: u16| {
+        let mut rig = rig(3);
+        plx_plex::plex::describe_server(sid(0), "Friend", "friend", shared);
+        plx_plex::plex::describe_server(sid(1), "Other friend", "other", shared);
+        plx_plex::plex::describe_server(sid(2), "Mine", "", owned);
+        assert!(plx_plex::plex::set_current(sid(current)));
+        rig.fixture = { let mut f = fixture_input(); f.account = Some(auth()); f };
+        let (servers, job) = rig.settled("wallace");
+        answer(job, &script(vec![item(WatchKind::Show, B, "Catalog only")]));
+        Rig::answer_servers(servers, &mut Fake::new().movies(2));
+        for _ in 0..3 { rig.pump(0.016); }
+        rig.owner.state.catalog().expect("the shelf landed").art
+    };
+    assert_eq!(art_with_current(1), Some(sid(1)), "the current server renders the posters, shared or not");
+    assert_eq!(art_with_current(2), Some(sid(2)), "the user's own current server, not the shared one listed first");
+
+    // The current server has not answered yet: of the ones that have, the owned one renders them.
+    let mut rig = rig(3);
+    plx_plex::plex::describe_server(sid(0), "Friend", "friend", shared);
+    plx_plex::plex::describe_server(sid(1), "Mine", "", owned);
+    plx_plex::plex::describe_server(sid(2), "Other friend", "other", shared);
+    assert!(plx_plex::plex::set_current(sid(2)));
+    rig.fixture = { let mut f = fixture_input(); f.account = Some(auth()); f };
+    let (servers, job) = rig.settled("wallace");
+    answer(job, &script(vec![item(WatchKind::Show, B, "Catalog only")]));
+    let answered: Vec<_> = servers.into_iter().filter(|(job, _)| job.req.sid != sid(2)).collect();
+    assert_eq!(answered.len(), 2);
+    Rig::answer_servers(answered, &mut Fake::new().movies(2));
+    for _ in 0..3 { rig.pump(0.016); }
+    assert_eq!(rig.owner.state.catalog().expect("the shelf landed").art, Some(sid(1)),
+        "an owned server renders the posters before a shared one listed first");
+}
+
 /// A landing is taken only for the generation on screen: the answer to the query the user typed
 /// past is dropped, and an older answer posted after a newer one does not replace it.
 #[test]
