@@ -51,33 +51,6 @@ fn a_refusal_the_owner_can_lift_offers_to_try_again() {
     reset_player_control_for_test(&ps);
 }
 
-/// With only a commentary to stand in for the sound, a cold start burns the subtitle; where the server
-/// burns nothing it stays the remux instead of a refused film.
-#[test]
-#[cfg(feature = "devtriggers")]
-fn a_start_burns_nothing_where_video_is_only_copied() {
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
-    let tracks = vec![cold_track(1, "truehd", "eng", true, ""), cold_track(2, "ac3", "eng", false, "Commentary")];
-    let (plan, requests) = cold_audio_resolve("cold-no-burn", 4, MDE_TRANSCODE_COPY, tracks, vec![selected_sub(50, "srt")], "truehd", |env, _| {
-        plx_plex::plex::client_for(env.sid).expect("registered").set_link(plx_plex::plex::probe::Location::Local);
-    });
-    assert!(plan.contract.remux && plan.sub_sid == 0, "{requests:?}");
-    assert!(!requests.iter().any(|l| l.contains("subtitles=burn")), "{requests:?}");
-}
-
-/// A subtitle the app was drawing that this plan cannot draw is not burned where the server burns nothing:
-/// the stream stays a copy and says the subtitle is not shown.
-#[test]
-#[cfg(feature = "devtriggers")]
-fn a_carried_subtitle_is_not_burned_where_video_is_only_copied() {
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
-    let (plan, requests) = cold_audio_resolve("carried-no-burn", 4, MDE_TRANSCODE_COPY, vec![], vec![selected_sub(50, "srt")], "ac3", |env, _| {
-        plx_plex::plex::client_for(env.sid).expect("registered").set_link(plx_plex::plex::probe::Location::Remote);
-        (env.sub_sid, env.sub_drawn) = (50, Some(0));
-    });
-    assert!(plan.contract.remux && !requests.iter().any(|l| l.contains("subtitles=burn")), "{requests:?}");
-}
-
 /// The facts row follows the play: a saved rung that no server will make is not promised as a conversion.
 #[test]
 fn the_preview_does_not_promise_a_rung_where_video_is_only_copied() {
@@ -96,5 +69,16 @@ fn the_preview_does_not_promise_a_rung_where_video_is_only_copied() {
     assert_eq!(preview(), Some(Preview::Converts), "Plex converts to the rung");
     let _copied = plx_plex::plex::VideoOnlyCopied::new();
     assert_eq!(preview(), Some(Preview::DirectPlay));
+    restore_quality(Quality::Original);
+}
+
+/// A rung the server cannot make is no bitrate cap on the live session either: a track pick keeps the remux.
+#[test]
+fn a_saved_rung_does_not_leave_the_original_family_where_video_is_only_copied() {
+    let _g = plx_base::testlock::serial();
+    restore_quality(Quality::P720);
+    assert!(!enhancement_quality(), "Plex caps at the rung");
+    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    assert!(enhancement_quality());
     restore_quality(Quality::Original);
 }

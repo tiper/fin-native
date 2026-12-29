@@ -16572,7 +16572,7 @@ fn want_route_live(ps: &PlaybackSession) -> Option<EnhancementRoute> {
 /// Whether the quality preference admits an Original-family route at all — Auto (which may run
 /// Original) or Original itself. A fixed rung is a bitrate cap, and the enhanced route is not.
 fn enhancement_quality() -> bool {
-    matches!(quality(), Quality::Auto | Quality::Original)
+    matches!(starting_quality(quality()), Quality::Auto | Quality::Original)
 }
 
 /// The shape an enhanced Original takes: a codec-preserving progressive-MKV remux, video copied,
