@@ -1423,6 +1423,14 @@ mod backend_offer_session_tests {
             CandidatePurpose::NewCandidate));
         assert!(!session.backend_planned_feed_allowed(),
             "a new URL or later refusal cannot replenish the spent audio conversion");
+
+        // A VOD FixedHls fallback (e.g. StartAutoHls after an admitted FEED_REFUSAL_AUDIO reload
+        // fails) must still classify as FEED_PMS_HLS rather than the already-spent refusal recipe.
+        session.cur_contract.delivery = plx_plex::plex::TranscodeDelivery::FixedHls { seconds_per_segment: 2 };
+        assert_eq!(session.installed_feed_recipe(), OfferId::FEED_PMS_HLS);
+        assert!(session.qualify_installed_feed_offer(CandidatePurpose::NewCandidate));
+        assert!(session.backend_planned_feed_allowed(),
+            "VOD Auto HLS fallback after FEED_REFUSAL_AUDIO must pass the Feed start door");
     }
 
     #[test]
@@ -1858,6 +1866,10 @@ impl PlaybackSession {
             } else {
                 super::backend_policy::OfferId::FEED_ORIGINAL
             }
+        } else if is_live(self)
+            && self.planned_feed_offer == Some(super::backend_policy::OfferId::FEED_REFUSAL_VIDEO)
+        {
+            super::backend_policy::OfferId::FEED_REFUSAL_VIDEO
         } else if matches!(self.cur_contract.delivery,
             plx_plex::plex::TranscodeDelivery::FixedHls { .. }) {
             super::backend_policy::OfferId::FEED_PMS_HLS
@@ -6244,16 +6256,48 @@ pub(super) const LIVE_CONVERSION_RECIPE: super::backend_policy::OfferId =
 /// named `URI_PMS_HLS`, which no Feed start admits, so the converted channel was refused at the door
 /// ("no qualified feed offer for this resolved route", the maintainer's webOS 4.5 run). A request
 /// that has already spent that recipe (it opened on a live transcode) has nothing new to convert to
-/// and reads out without asking PMS for a decision it could not start.
+/// — unless a numbered pipeline refusal (`lower_video`, e.g. `num=601` on a 4K H.264 live transcode
+/// on a set whose H.264 decoder refuses 4K@60) hit a raster above [`VIDEO_REFUSAL_FLOOR`], in which
+/// case one 1080p fallback flight runs under [`OfferId::FEED_REFUSAL_VIDEO`].
 pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDispatch {
+    dispatch_live_refusal_conversion_with(ps, false)
+}
+
+/// [`dispatch_live_refusal_conversion`] carrying whether the failure was a numbered pipeline
+/// refusal (`lower_video`, e.g. `type=18 num=601`), so a 4K live stream (direct play or planned
+/// conversion) can drop to the 1080p ceiling.
+pub fn dispatch_live_refusal_conversion_with(
+    ps: &mut PlaybackSession,
+    lower_video: bool,
+) -> RecoveryDispatch {
     if !is_live(ps) || !ps.backends.feed {
         return RecoveryDispatch::Refused;
     }
-    if ps.backend_policy.as_ref().is_some_and(|policy|
-        !policy.may_qualify(plx_playback_contract::BackendKind::Feed, LIVE_CONVERSION_RECIPE)) {
+    let (floor_w, floor_h) = plx_os::devcaps::VIDEO_REFUSAL_FLOOR;
+    let (cur_w, cur_h) = sink_max_raster(ps);
+    // Match `sink_envelope`'s `!fits_fhd` rule: unknown raster (0 on an axis) also declared 4K60.
+    let exceeds_fhd =
+        cur_w == 0 || cur_h == 0 || u32::from(cur_w) > floor_w || u32::from(cur_h) > floor_h;
+    let may_qualify = |offer| {
+        ps.backend_policy
+            .as_ref()
+            .is_none_or(|policy| policy.may_qualify(plx_playback_contract::BackendKind::Feed, offer))
+    };
+    let (offer, ceiling) = if may_qualify(LIVE_CONVERSION_RECIPE) {
+        let ceiling = (lower_video && exceeds_fhd).then(|| crate::abr::Rung::P1080High.ceiling());
+        (LIVE_CONVERSION_RECIPE, ceiling)
+    } else if lower_video
+        && exceeds_fhd
+        && may_qualify(super::backend_policy::OfferId::FEED_REFUSAL_VIDEO)
+    {
+        (
+            super::backend_policy::OfferId::FEED_REFUSAL_VIDEO,
+            Some(crate::abr::Rung::P1080High.ceiling()),
+        )
+    } else {
         crate::player::log("open recovery: the live conversion's recipe is already spent");
         return RecoveryDispatch::Refused;
-    }
+    };
     let expected = worker_ticket();
     if !is_worker_ticket_current(&expected) {
         return RecoveryDispatch::Refused;
@@ -6261,6 +6305,7 @@ pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDis
     let contract = plx_plex::plex::EncodeContract {
         delivery: AUTO_HLS_DELIVERY,
         no_video_copy: true,
+        ceiling,
         ..Default::default()
     };
     let Some(inputs) = prepare_retranscode_inputs(ps, &expected, 0) else {
@@ -6275,7 +6320,7 @@ pub fn dispatch_live_refusal_conversion(ps: &mut PlaybackSession) -> RecoveryDis
         0,
         0,
         Some(inputs),
-        ClaimWork::EncodeRecovery(contract, LIVE_CONVERSION_RECIPE),
+        ClaimWork::EncodeRecovery(contract, offer),
         RetranscodeFallback::RejectWith(LIVE_CONVERSION_REJECTED),
     ) {
         RecoveryDispatch::Flying { serial: ticket.serial }
@@ -9578,8 +9623,9 @@ pub fn set_stream_codecs(ps: &mut PlaybackSession, vc: &str, ac: &str) {
 ///   branch mid-play both use `Ceiling::admits` over these same `cur_src` numbers, Forced Direct
 ///   Play maps to Original (ceiling `None`), and the Original handoff installs
 ///   `EncodeContract::original`;
-/// * a fixed quality's HLS: the same cap;
-/// * Auto: the bounding box of every FEASIBLE actuator (`HlsActuatorCatalog::widest_feasible_raster`),
+/// * a fixed quality's HLS (and any Live TV `FixedHls` conversion, which has no ABR rung climbing):
+///   the same cap;
+/// * Auto (VOD): the bounding box of every FEASIBLE actuator (`HlsActuatorCatalog::widest_feasible_raster`),
 ///   because a rung commit never re-issues `Load` and the controller may climb to the 4K point
 ///   inside the one declaration — a ceiling sized to the bootstrap rung (`plan.ceiling`, which is
 ///   the STARTING rung and not the maximum) would be exceeded on the first climb.
@@ -9607,7 +9653,7 @@ pub fn sink_max_raster(ps: &PlaybackSession) -> (u16, u16) {
     match s.cur_contract.delivery {
         plx_plex::plex::TranscodeDelivery::ProgressiveMkv => capped(),
         plx_plex::plex::TranscodeDelivery::FixedHls { .. } => {
-            if applied_quality() == Quality::Auto {
+            if applied_quality() == Quality::Auto && !is_live(ps) {
                 auto_catalog(ps).widest_feasible_raster()
             } else {
                 capped()
@@ -15017,6 +15063,10 @@ pub(super) struct RetranscodeClaimInputs {
     /// ([`dispatch_live_refusal_conversion`]): the source is the session the tune is recording, there
     /// is no Part to select, and the session is the server's to stop — never this encode's.
     live: Option<plx_plex::plex::livetv::LiveSession>,
+    /// Whether the replaced Live TV route already opened a physical universal transcoder
+    /// (`!ps.tsession.is_empty()`), so `request_retranscode` stops it physically before re-asking
+    /// `/decision` on the same session id without issuing a spurious stop on live direct play.
+    live_transcoding: bool,
 }
 
 /// What one accepted `/decision` attempt produced: the session the worker started and committed
@@ -15036,6 +15086,9 @@ pub(super) struct AppliedRetranscode {
     /// The lane verdicts PMS's `/decision` stated for this build (`plan::decision_lanes`): what the
     /// failed-open ladder's proof rule reads when this is a facet flight's landing.
     pub(super) lanes: crate::player::recovery::Lanes,
+    /// Output `(width, height)` reported by a Live TV conversion `/decision` (when positive), so
+    /// `sink_max_raster` declares the channel's actual raster on reload even after an undescribed open.
+    live_raster: Option<(i64, i64)>,
     /// Returned by `replace_active_encoder_for`/`replace_active_hls_for` at the moment this
     /// worker actually committed the route. `take_ready_flight` re-checks it against
     /// the CURRENT route before applying: the worker's own ticket check ran before this commit,
@@ -15146,6 +15199,7 @@ pub(super) struct PreparedEncode {
     contract: plx_plex::plex::EncodeContract,
     enhancement: EnhancementOutcome,
     lanes: crate::player::recovery::Lanes,
+    live_raster: Option<(i64, i64)>,
 }
 
 /// One `/decision` attempt, gated on `inputs.expected` throughout — the network body of a
@@ -15194,6 +15248,29 @@ pub(super) fn request_retranscode(
     );
     if let Some(live) = &inputs.live {
         sp.source = plx_plex::plex::TranscodeSource::Live(&live.key);
+        if inputs.live_transcoding {
+            // A planned live conversion already opened a physical transcoder under `qsess` (e.g. a
+            // 4K H.264 live transcode refused with `num=601`). Stop that physical encoder and wait
+            // briefly for PMS's asynchronous cleanup worker to remove `qsess` from its physical map
+            // (`/ping` -> 404) before re-asking `/decision` on the same session id, so PMS starts a
+            // fresh encoder under the lowered ceiling while preserving the DVR recording and
+            // Streaming Resource.
+            if inputs.client.transcode_stop_physical(&qsess) {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                while inputs.client.transcode_session_present(&qsess) == Some(true) {
+                    if !is_worker_ticket_current(&inputs.expected) {
+                        return Err(RetranscodeRefusal::Other);
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                if !is_worker_ticket_current(&inputs.expected) {
+                    return Err(RetranscodeRefusal::Other);
+                }
+            }
+        }
     }
     // The encoder session this attempt may have registered, as its owner's to retire — a channel's
     // session is not.
@@ -15231,12 +15308,18 @@ pub(super) fn request_retranscode(
             },
         );
     }
-    let output_codecs = if inputs.live.is_some() {
-        decision_live_codecs(&decision)
-            .map(|(v, a)| (v, a.as_deref().map(audio_declaration).unwrap_or_default()))
-            .unwrap_or((fallback_vcodec, fallback_acodec))
+    let (output_codecs, live_raster) = if inputs.live.is_some() {
+        (
+            decision_live_codecs(&decision)
+                .map(|(v, a)| (v, a.as_deref().map(audio_declaration).unwrap_or_default()))
+                .unwrap_or((fallback_vcodec, fallback_acodec)),
+            decision_output_raster(&decision),
+        )
     } else {
-        decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec))
+        (
+            decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec)),
+            None,
+        )
     };
     let (dovi, dv_decision) = copied_video_dv(
         Some(&decision),
@@ -15253,6 +15336,7 @@ pub(super) fn request_retranscode(
         contract,
         enhancement: classify_outcome(&inputs.caps, Some(&decision), inputs.carried_audio.as_ref(), audio),
         lanes: decision_lanes(&decision),
+        live_raster,
         qsess,
     })
 }
@@ -15267,10 +15351,11 @@ pub(super) fn commit_retranscode(
     prepared: PreparedEncode,
 ) -> Result<AppliedRetranscode, PreparedEncode> {
     let replacement_ticket = match (
+        inputs.live.is_none(),
         prepared.contract.delivery,
         prepared.contract.ceiling.and_then(crate::abr::Rung::from_ceiling),
     ) {
-        (plx_plex::plex::TranscodeDelivery::FixedHls { .. }, Some(rung)) => {
+        (true, plx_plex::plex::TranscodeDelivery::FixedHls { .. }, Some(rung)) => {
             replace_active_hls_for(&inputs.expected, &prepared.qsess, &prepared.url, rung, None)
         }
         _ => replace_active_encoder_for(&inputs.expected, &prepared.qsess),
@@ -15295,7 +15380,7 @@ pub(super) fn commit_retranscode(
         "retranscode rk={} audio={} sub={} offset={} -> transcode start",
         inputs.rk, inputs.audio_sid, inputs.subtitle_sid, inputs.offset_secs,
     ));
-    let PreparedEncode { qsess, url, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes } = prepared;
+    let PreparedEncode { qsess, url, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes, live_raster } = prepared;
     Ok(AppliedRetranscode {
         recovery_offer: None,
         qsess,
@@ -15307,6 +15392,7 @@ pub(super) fn commit_retranscode(
         contract,
         enhancement,
         lanes,
+        live_raster,
         ticket,
         client: inputs.client,
         superseded,
@@ -15327,7 +15413,9 @@ pub(super) fn try_retranscode(
     match commit_retranscode(inputs, prepared) {
         Ok(applied) => RetranscodeWorkerOutcome::Applied(applied),
         Err(refused) => {
-            let _ = inputs.client.transcode_stop(&refused.qsess);
+            if inputs.live.is_none() {
+                let _ = inputs.client.transcode_stop(&refused.qsess);
+            }
             RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::Other)
         }
     }
@@ -15376,6 +15464,7 @@ fn prepare_retranscode_inputs(
         rk,
         media_index: cur_media_index(ps),
         live,
+        live_transcoding: !ps.tsession.is_empty(),
     })
 }
 
@@ -15404,6 +15493,10 @@ pub(super) fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &Ap
     let mut projection = route_projection(ps);
     apply_retranscode_outcome_to_projection(&mut projection, applied);
     install_route_projection(ps, &projection);
+    if let Some((w, h)) = applied.live_raster {
+        ps.cur_src.1 = w;
+        ps.cur_src.2 = h;
+    }
     let s = &*ps;
     // Logged HERE, where the outcome actually becomes the session's, and not in the worker: a
     // landing that goes stale before the drain must not print "enhancement: applied" for a route
