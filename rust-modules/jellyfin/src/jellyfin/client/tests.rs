@@ -6,6 +6,8 @@ use plx_plex::plex::PlaylistEdit;
 pub(crate) struct Fake {
     routes: Vec<(&'static str, u16, &'static str)>,
     pub(crate) log: Mutex<Vec<(String, Verb, Option<String>, Vec<String>)>>,
+    /// The server stopped answering.
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl Transport for std::sync::Arc<Fake> {
@@ -18,6 +20,9 @@ impl Transport for std::sync::Arc<Fake> {
             body.map(|b| String::from_utf8_lossy(b).into_owned()),
             headers.to_vec(),
         ));
+        if self.down.load(Ordering::Relaxed) {
+            return None;
+        }
         let (_, status, body) = self.routes.iter().find(|(p, ..)| path.starts_with(p))?;
         Some(Answer { status: *status, body: body.as_bytes().to_vec() })
     }
@@ -29,7 +34,7 @@ impl Transport for std::sync::Arc<Fake> {
 }
 
 pub(crate) fn client(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
-    let fake = std::sync::Arc::new(Fake { routes, log: Mutex::new(Vec::new()) });
+    let fake = std::sync::Arc::new(Fake { routes, log: Mutex::new(Vec::new()), down: Default::default() });
     let id = ClientIdentity {
         client: "FinNative".into(),
         device: "LG C1".into(),
@@ -1319,6 +1324,29 @@ fn a_forgotten_user_is_read_again() {
     c.forget_user();
     c.user_value(FRESH).unwrap();
     assert_eq!(fake.log.lock().unwrap().len(), 2);
+}
+
+/// The player words a refusal by the last policy the server answered with, which a failed read or
+/// a change elsewhere in the user leaves standing: it never asks for it.
+#[test]
+fn video_transcoding_is_off_only_where_the_user_read_last_says_so() {
+    for (policy, off) in [
+        (r#"{"EnableVideoPlaybackTranscoding":false}"#, true),
+        (r#"{"EnableVideoPlaybackTranscoding":true}"#, false),
+        ("{}", false),
+    ] {
+        let user: &'static str = format!(r#"{{"Id":"u1","Name":"t","Policy":{policy}}}"#).leak();
+        let (c, fake) = signed_in(vec![("/Users/u1", 200, user)]);
+        assert!(!c.video_transcoding_off(), "not read yet");
+        assert!(fake.log.lock().unwrap().is_empty(), "asked nothing");
+        c.user_value(FRESH).unwrap();
+        assert_eq!(c.video_transcoding_off(), off, "{policy}");
+        c.forget_user();
+        assert_eq!(c.video_transcoding_off(), off, "kept until the next answer");
+        fake.down.store(true, Ordering::Relaxed);
+        assert!(c.user_value(FRESH).is_err());
+        assert_eq!((c.video_transcoding_off(), c.encoders(FRESH).video), (off, !off), "a failed read keeps it");
+    }
 }
 
 /// Progress keeps the item a playback's later steps read (a seek's transcode, an audio switch);

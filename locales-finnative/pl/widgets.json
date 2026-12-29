@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "Twój serwer Jellyfin odtwarza już maksymalną dozwoloną liczbę strumieni",
   "widgets.reason.video_transcoding_limit": "Twój serwer Jellyfin transkoduje już maksymalną dozwoloną liczbę filmów",
   "widgets.reason.video_transcoding_off": "Ten materiał wymaga transkodowania wideo, które jest wyłączone na serwerze Jellyfin",
-  "widgets.reason.video_transcoding_off_help": "Właściciel może je włączyć dla Twojego użytkownika w Panelu Jellyfin, albo wypróbuj jakość Oryginalna lub inną wersję."
+  "widgets.reason.video_transcoding_off_help": "Właściciel może je włączyć dla Twojego użytkownika w Panelu Jellyfin, albo wypróbuj inną wersję."
 }

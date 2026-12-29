@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "Server Jellyfin už přehrává maximální počet souběžných streamů",
   "widgets.reason.video_transcoding_limit": "Server Jellyfin už současně transkóduje maximální počet videí",
   "widgets.reason.video_transcoding_off": "Přehrání tohoto videa vyžaduje transkódování videa, které je na serveru Jellyfin vypnuté",
-  "widgets.reason.video_transcoding_off_help": "Vlastník serveru ho může vašemu uživateli povolit v Nástěnce Jellyfinu. Zkuste kvalitu „Původní“ nebo jinou verzi."
+  "widgets.reason.video_transcoding_off_help": "Vlastník serveru ho může vašemu uživateli povolit v Nástěnce Jellyfinu. Zkuste jinou verzi."
 }

@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "Serveri yt Jellyfin po luan tashmë numrin maksimal të transmetimeve të lejuara",
   "widgets.reason.video_transcoding_limit": "Serveri yt Jellyfin po transkodon tashmë numrin maksimal të videove të lejuara",
   "widgets.reason.video_transcoding_off": "Kjo video kërkon transkodim, por transkodimi i videos është çaktivizuar në serverin Jellyfin",
-  "widgets.reason.video_transcoding_off_help": "Pronari mund ta lejojë për përdoruesin tënd te Paneli i Jellyfin, ose provo cilësinë Origjinale apo një version tjetër."
+  "widgets.reason.video_transcoding_off_help": "Pronari mund ta lejojë për përdoruesin tënd te Paneli i Jellyfin, ose provo një version tjetër."
 }

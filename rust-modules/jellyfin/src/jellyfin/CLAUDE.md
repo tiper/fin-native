@@ -77,6 +77,11 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   (`screens/src/watchlist/finnative.rs`), though `data/src/watchlist/model.rs` says collections never become rows.
   The Type section's first row (`TypeFilter::All`, `Movies, TV Shows & Collections`) lists them too; `Movies` and
   `TV Shows` leave them out.
+- Video transcoding off (`serverinfo::video_remux_only_known_of`, `cur_video_remux_only`): upstream reads the server's
+  `transcoderVideoRemuxOnly` off `GET /`. Here it is the signed-in user's `EnableVideoPlaybackTranscoding` policy as last
+  answered (`Backend::video_transcoding_off`), whatever server id is asked, and it answers `Some(true)` or `None`.
+  `cur_video_remux_only` keeps that answer as it stood when the play was asked for, so a policy the play itself
+  reads shows from the next play.
 - Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
   Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
   session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted

@@ -299,15 +299,10 @@ pub struct UserDto {
     pub policy: Option<UserPolicy>,
 }
 
-/// The keys of a user's `Policy` this client reads.
+/// The media-deletion keys of a user's `Policy`. Its transcoding keys are read by `JfClient::learn_encoders`.
 #[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct UserPolicy {
-    /// "Allow video playback that requires transcoding". Without it the server copies the picture
-    /// into its stream whatever its decision said (`EncodingHelper::TryStreamCopy`).
-    pub enable_video_playback_transcoding: Option<bool>,
-    /// "Allow audio playback that requires transcoding": the same rule for the sound.
-    pub enable_audio_playback_transcoding: Option<bool>,
     /// "Allow media deletion from all libraries".
     pub enable_content_deletion: Option<bool>,
     /// The libraries the user may delete from when not from all of them.

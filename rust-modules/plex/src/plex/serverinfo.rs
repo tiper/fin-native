@@ -165,6 +165,7 @@ pub fn video_remux_only_of(id: ServerId) -> bool {
 ///
 /// **Visibility/UI wording only, never routing.**
 pub fn video_remux_only_known_of(id: ServerId) -> Option<bool> {
+    crate::alt!(b => b.video_transcoding_off());
     if super::client_for(id).is_none() {
         return None;
     }

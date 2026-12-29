@@ -25,5 +25,5 @@
   "widgets.reason.stream_limit": "A Jellyfin-szervered már a megengedett legtöbb adatfolyamot játssza le",
   "widgets.reason.video_transcoding_limit": "A Jellyfin-szervered már a megengedett legtöbb videót transzkódolja",
   "widgets.reason.video_transcoding_off": "Ehhez a videóhoz transzkódolás kell, de az le van tiltva a Jellyfin-szervereden",
-  "widgets.reason.video_transcoding_off_help": "A tulajdonos a Jellyfin Vezérlőpultján engedélyezheti a felhasználódnak, vagy próbáld az Eredeti minőséget vagy másik verziót."
+  "widgets.reason.video_transcoding_off_help": "A tulajdonos a Jellyfin Vezérlőpultján engedélyezheti a felhasználódnak, vagy próbálj ki egy másik verziót."
 }

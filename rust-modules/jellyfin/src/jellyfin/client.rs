@@ -22,6 +22,7 @@ use super::languages;
 use super::live;
 use super::remote;
 use super::paths::{self, ImageKind, ItemsQuery, SortBy};
+use super::playback_info::Encoders;
 use super::time::ms_to_ticks;
 use super::tmdb;
 use super::translate::{self, Ctx};
@@ -216,6 +217,9 @@ pub struct JfClient {
     /// The signed-in user as the server last described it (`/Users/{id}`: name, avatar,
     /// `Configuration`, `Policy`) ([`Self::user_value`]).
     recent_user: Recent<Arc<serde_json::Value>, PreferenceError>,
+    /// What the policy in the last answered read of the user lets the server encode. A failed read
+    /// and [`Self::forget_user`] keep it: it is the best known until the server answers again.
+    known_encoders: Mutex<Option<Encoders>>,
     /// The user's libraries as last listed ([`Self::libraries_recent`]).
     recent_libraries: Recent<Arc<QueryResult<BaseItemDto>>, ()>,
     /// This app's server-side display preferences, where the dismissed Next Up episodes are kept
@@ -411,6 +415,7 @@ impl JfClient {
             recent_item: Mutex::new(None),
             queue: Mutex::new((0, Vec::new())),
             recent_user: Recent::default(),
+            known_encoders: Mutex::new(None),
             recent_libraries: Recent::default(),
             recent_prefs: Recent::default(),
             renamed: Mutex::new(None),
@@ -566,8 +571,41 @@ impl JfClient {
         }
         self.recent_user.get(fresh_for, || {
             let a = preference_answer(self.send(Verb::Get, &paths::user(self.user_id()), None))?;
-            serde_json::from_slice(&a.body).map(Arc::new).map_err(|_| PreferenceError::InvalidResponse)
+            let user = serde_json::from_slice(&a.body).map(Arc::new).map_err(|_| PreferenceError::InvalidResponse)?;
+            self.learn_encoders(&user);
+            Ok(user)
         })
+    }
+
+    /// What the user's policy lets the server encode: the user as read in the last `fresh_for`
+    /// (Home's settings read it), else asked now. An ask that fails leaves the last answer, and
+    /// with none yet the server's default, everything.
+    pub fn encoders(&self, fresh_for: Duration) -> Encoders {
+        let _ = self.user_value(fresh_for);
+        self.held_encoders().unwrap_or(Encoders::ALL)
+    }
+
+    /// Whether the last policy the server answered with allows the user no video transcoding.
+    /// Never asks the server, so the policy can have changed since.
+    pub fn video_transcoding_off(&self) -> bool {
+        self.held_encoders().is_some_and(|may| !may.video)
+    }
+
+    /// [`Self::encoders`] for a transcode's plan. A policy that allows everything is taken as last
+    /// answered, so a seek asks nothing. One that forbids something is asked for again: it refuses
+    /// the film or drops its quality, and the server's owner may have allowed it since.
+    pub fn encoders_to_plan_by(&self) -> Encoders {
+        self.held_encoders().filter(|may| *may == Encoders::ALL).unwrap_or_else(|| self.encoders(Duration::ZERO))
+    }
+
+    fn held_encoders(&self) -> Option<Encoders> {
+        *self.known_encoders.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn learn_encoders(&self, user: &serde_json::Value) {
+        let may = |what: &str| user["Policy"][what] != false;
+        *self.known_encoders.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Encoders { video: may("EnableVideoPlaybackTranscoding"), audio: may("EnableAudioPlaybackTranscoding") });
     }
 
     /// Show `user`'s name and avatar from now on. The server changed them while this client is
@@ -584,6 +622,7 @@ impl JfClient {
 
     /// Keep `user` as the latest read of the signed-in user ([`Self::user_value`]).
     fn remember_user(&self, user: Arc<serde_json::Value>) {
+        self.learn_encoders(&user);
         self.recent_user.put(user);
     }
 

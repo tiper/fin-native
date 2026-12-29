@@ -286,7 +286,6 @@ impl JfBackend {
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
         let held = self.verdict_for(item);
-        let encoders = held.as_ref().map_or(playback_info::Encoders::ALL, |v| v.encoders);
         let audio = transcode::carried_audio(&m, spec);
         let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
         let (video_encode, audio_encode) = server.as_ref().map_or((false, false), |v| v.encodes_for_audio(audio));
@@ -297,7 +296,7 @@ impl JfBackend {
         let dev = transcode::Device {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
-            encoders,
+            encoders: c.encoders_to_plan_by(),
             ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
@@ -1332,6 +1331,11 @@ impl Backend for Shared {
     fn runs_watch_party(&self) -> bool {
         true
     }
+    /// Never a "no": a refused video encode would then read as a limit on how many videos the server
+    /// transcodes at once, which Jellyfin does not have.
+    fn video_transcoding_off(&self) -> Option<bool> {
+        self.0.installed()?.video_transcoding_off().then_some(true)
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec)?;
         let url = match &p.server_url {
@@ -1870,6 +1874,60 @@ mod resume_tests {
             let mc = verdict_of_film(answer).0.expect("the file's own verdict");
             assert_eq!(mc.general_decision_code, None, "{answer:?}");
             assert_eq!(mc.metadata[0].media[0].part[0].decision, "directplay", "{answer:?}");
+        }
+    }
+
+    /// The player asks for no verdict on a codec the TV cannot decode, so the plan reads the user's
+    /// policy itself: a server that may not encode refuses the film instead of promising H.264. An
+    /// "off" read before is asked for again first.
+    #[test]
+    fn a_film_no_verdict_was_asked_for_follows_the_users_policy() {
+        use super::Backend;
+        use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
+        let _serial = plx_base::testlock::serial();
+        let caps = plx_os::devcaps::Caps::assumed();
+        let spec = TranscodeSpec {
+            caps: &caps,
+            source: TranscodeSource::Library("film"),
+            session: "s1",
+            encoder_session: "s1",
+            contract: EncodeContract {
+                remux: false,
+                delivery: TranscodeDelivery::ProgressiveMkv,
+                no_video_copy: false,
+                ceiling: None,
+                audio: AudioEnhancements::NONE,
+            },
+            media_index: 0,
+            audio_stream_id: 0,
+            subtitle_stream_id: 0,
+            client_subtitles: false,
+            embed_subtitle_id: 0,
+            offset: TranscodeOffset::Fresh,
+        };
+        const OFF: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":false}}"#;
+        const ON: &str = r#"{"Id":"u","Policy":{"EnableVideoPlaybackTranscoding":true}}"#;
+        for (known, policy, refused) in [(None, OFF, Some(4010)), (None, ON, None), (Some(OFF), OFF, Some(4010)), (Some(OFF), ON, None)] {
+            let (mut client, _) = super::super::client::tests::client(vec![
+                ("/Users/Me", 200, known.unwrap_or_default()),
+                (
+                    "/Items/film?",
+                    200,
+                    r#"{"Id":"film","Name":"Film","Type":"Movie","MediaSources":[{"Id":"ms1","Container":"avi",
+                        "MediaStreams":[{"Type":"Video","Index":0,"Codec":"mpeg4","Width":640,"Height":480}]}]}"#,
+                ),
+                ("/Users/", 200, policy),
+            ]);
+            client.resume_saved(user());
+            if known.is_some() {
+                client.who_is("tok").expect("the user");
+            }
+            let backend = std::sync::Arc::new(super::JfBackend::default());
+            backend.set_client(Some(client));
+            let backend = super::Shared(backend);
+            assert_eq!(backend.video_transcoding_off(), known.map(|_| true));
+            let mc = backend.transcode_decision(&spec).expect("a plan");
+            assert_eq!(mc.transcode_decision_code, refused, "{known:?}, now {policy}");
         }
     }
 
