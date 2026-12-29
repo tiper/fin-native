@@ -1101,9 +1101,6 @@ fn canonical_audio_codec(raw: &str) -> String {
     {
         return "aac".to_owned();
     }
-    if matches!(lower.as_str(), "dca" | "dts-hd" | "dtshd" | "dts-ma" | "dts:x") {
-        return "dts".to_owned();
-    }
     if matches!(lower.as_str(), "true-hd" | "mlp") {
         return "truehd".to_owned();
     }
@@ -3637,10 +3634,15 @@ mod tests {
     #[test]
     fn resolve_audio_handles_codec_aliases_channels_disambiguation_and_sole_tolerance() {
         assert_eq!(canonical_audio_codec("dca"), "dts");
+        assert_eq!(canonical_audio_codec("dca-ma"), "dts");
+        assert_eq!(canonical_audio_codec("dca_ma"), "dts");
         assert_eq!(canonical_audio_codec("dts-hd"), "dts");
+        assert_eq!(canonical_audio_codec("dts_hd"), "dts");
         assert_eq!(canonical_audio_codec("dtshd"), "dts");
         assert_eq!(canonical_audio_codec("dts-ma"), "dts");
+        assert_eq!(canonical_audio_codec("dts_ma"), "dts");
         assert_eq!(canonical_audio_codec("dts:x"), "dts");
+        assert_eq!(canonical_audio_codec("dtsx"), "dts");
         assert_eq!(canonical_audio_codec("ec-3"), "eac3");
         assert_eq!(canonical_audio_codec("e-ac3"), "eac3");
         assert_eq!(canonical_audio_codec("e-ac-3"), "eac3");

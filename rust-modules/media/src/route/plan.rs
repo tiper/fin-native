@@ -3842,9 +3842,11 @@ fn forced_live_failure(plan: &Plan, video_supported: bool, audio_supported: bool
 /// of a DTS title carries `src_acodec` = `dca`) would fail that table and refuse the whole
 /// play at Load. Case is normalised to the table's lowercase on the way through.
 pub(super) fn audio_declaration(codec: &str) -> String {
-    match codec.to_ascii_lowercase().as_str() {
-        "dts" | "dca" | "dca-ma" | "dca_ma" | "dts_ma" | "dtshd" => "dts".to_string(),
-        other => other.to_string(),
+    let lower = codec.to_ascii_lowercase();
+    if plx_os::devcaps::audio_codec_id(&lower) == "dts" {
+        "dts".to_string()
+    } else {
+        lower
     }
 }
 
