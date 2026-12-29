@@ -4,7 +4,7 @@
      and the charts behind those numbers. Three files on the `ci-metrics` branch feed it, kept current by
      .github/workflows/ci-metrics.yml (ci-history.json, tools/ci-history.py, and the derived ci-summary.json,
      tools/ci-summary.py) and .github/workflows/build-bench.yml (build-history.json, one daily measurement of the
-     local build loop on a GitHub macOS runner); this page only reads them. Deliberately not in sitemap.xml and
+     local build loop on a GitHub Linux runner); this page only reads them. Deliberately not in sitemap.xml and
      not linked from the landing page; it is for people working on the build.
 
      Nothing here names a job: every series is derived from the rows, so a job that appears or disappears
@@ -174,7 +174,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; background: var(--chip)
 <div class="wrap">
   <header>
     <h1>Plyn build time</h1>
-    <p class="lede">What a developer waits for, what got slower, and what to fix next. CI numbers are GitHub's own timings of every finished run of CI and Simulator CI, on <code>main</code> and on pull requests; local numbers are measured every day on a GitHub macOS runner. <span id="asof"></span></p>
+    <p class="lede">What a developer waits for, what got slower, and what to fix next. CI numbers are GitHub's own timings of every finished run of CI and Simulator CI, on <code>main</code> and on pull requests; local numbers are measured every day on a GitHub Linux runner. <span id="asof"></span></p>
   </header>
 
   <p class="status" id="status" role="status">Loading build timings...</p>
@@ -205,7 +205,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; background: var(--chip)
     </section>
 
     <div class="group" id="bench-wrap" hidden>
-      <p class="group-note"><b>Local builds, measured daily</b> on a GitHub macOS runner (<span id="bench-runner">a shared virtual machine</span>) at the tip of <code>main</code> (<code>make build-bench</code>): for the trend, not for the seconds on your Mac, which has more and faster cores. A point is the median of that day's runs and the band is fastest to slowest (a day with one run has no band). A day without a record breaks the line. The no-op build is a health check, not a wait: it is in the list at the top when it climbs above a few seconds. An orange ring round a point marks a row whose runs differed by more than half its median: the runner is shared, so read that point as a guess. A red cross marks a day a step failed on the runner.</p>
+      <p class="group-note"><b>Local builds, measured daily</b> on a GitHub runner (currently <span id="bench-runner">a shared virtual machine</span>) at the tip of <code>main</code> (<code>make build-bench</code>): for the trend, not for the seconds on your own machine, which has more and faster cores. A point is the median of that day's runs and the band is fastest to slowest (a day with one run has no band). A missing day or a runner switch breaks the line; hover any point for that day's runner. The no-op build is a health check, not a wait: it is in the list at the top when it climbs above a few seconds. An orange ring round a point marks a row whose runs differed by more than half its median: the runner is shared, so read that point as a guess. A red cross marks a day a step failed on the runner.</p>
       <p class="status" id="bench-status" role="status" hidden></p>
       <section class="chart" id="b-edit" hidden>
         <div class="chart-head"><h2>Edit one file, then rebuild</h2></div>
@@ -444,6 +444,31 @@ function benchStatus(rows, stepIds) {
     const ok = rows.slice(0, -1).filter((r) => !(r.fails || []).includes(f));
     return { step: f, day: last.day, note: (last.notes && last.notes[f]) || "", lastOk: ok.length ? ok[ok.length - 1].day : null };
   });
+}
+
+// OS/architecture population of a daily benchmark record (e.g. "macOS/ARM64", "Linux/X64"), or "" when absent.
+function runnerFamily(rec) {
+  const r = rec && rec.runner;
+  return r ? [r.os, r.arch].filter(Boolean).join("/") : "";
+}
+
+// Two daily records belong to the same runner population unless both name a runner family and they differ.
+function sameRunner(a, b) {
+  const fa = runnerFamily(a), fb = runnerFamily(b);
+  return !fa || !fb || fa === fb;
+}
+
+// Days where consecutive daily records switched runner OS/arch (e.g. macOS/ARM64 -> Linux/X64).
+function runnerSwitches(rows) {
+  const out = [];
+  let prev = "";
+  for (const r of rows) {
+    const cur = runnerFamily(r && r.rec);
+    if (!cur) continue;
+    if (prev && cur !== prev) out.push({ day: r.day, from: prev, to: cur });
+    prev = cur;
+  }
+  return out;
 }
 // PURE-END
 
@@ -707,6 +732,16 @@ function drawLines(id) {
       s += `<line x1="${k.tx}" x2="${k.tx}" y1="${m.t - 4}" y2="${m.t + ih}" stroke="${css(on ? "--focus" : "--marker")}" stroke-width="${on ? 1.5 : 1}"${on ? "" : ' stroke-dasharray="2 3"'} fill="none"/>`;
     }
   }
+  if (daily) {
+    for (const sw of runnerSwitches(rows)) {
+      if (sw.day < from0) continue;
+      const sx = x(sw.day);
+      const anchor = sx > W - m.r - 70 ? "end" : "start";
+      const dx = anchor === "end" ? -4 : 4;
+      s += `<line x1="${sx.toFixed(1)}" x2="${sx.toFixed(1)}" y1="${m.t}" y2="${m.t + ih}" stroke="${css("--marker")}" stroke-width="1" stroke-dasharray="3 3" fill="none"/>`;
+      s += `<text x="${(sx + dx).toFixed(1)}" y="${(m.t + 10).toFixed(1)}" text-anchor="${anchor}" fill="${css("--muted")}" font-size="11">${esc(sw.to)}</text>`;
+    }
+  }
   // a min-to-max band behind the lines it belongs to; a day whose runs did not differ (one run) has none
   for (const se of live) {
     if (!se.band) continue;
@@ -721,13 +756,14 @@ function drawLines(id) {
     };
     for (const i of vis) {
       if (se.vals[i] == null || se.hi[i] == null || se.lo[i] == null || !(se.hi[i] > se.lo[i])) { flushBand(); continue; }
-      if (run.length && se.daily && !joinsPrevious(tOf(rows[run[run.length - 1]]), tOf(rows[i]))) flushBand();
+      const lastIdx = run.length ? run[run.length - 1] : -1;
+      if (lastIdx >= 0 && se.daily && (!joinsPrevious(tOf(rows[lastIdx]), tOf(rows[i])) || !sameRunner(rows[lastIdx].rec, rows[i].rec))) flushBand();
       run.push(i);
     }
     flushBand();
   }
-  // two points are one line when both have a value and, in a daily chart, their days are neighbours
-  const linked = (se, a, b) => se.vals[a] != null && se.vals[b] != null && (!se.daily || joinsPrevious(tOf(rows[a]), tOf(rows[b])));
+  // two points are one line when both have a value and, in a daily chart, their days are neighbours on the same runner
+  const linked = (se, a, b) => se.vals[a] != null && se.vals[b] != null && (!se.daily || (joinsPrevious(tOf(rows[a]), tOf(rows[b])) && sameRunner(rows[a].rec, rows[b].rec)));
   for (const se of [...live].sort((a, b) => (a.z ?? a.w) - (b.z ?? b.w))) {   // the thick headline line is drawn last, on top (the gate's whole first, its branches over it)
     const c = css(se.col);
     let seg = [];
@@ -946,8 +982,8 @@ function renderSummary() {
     `<ul class="now">${head.map(nowRow).join("")}</ul>` +
     (rest.length ? `<details class="more"><summary>Show the other ${rest.length} (jobs under a minute, the parts of a whole, health checks)</summary><ul class="now">${rest.map(nowRow).join("")}</ul></details>` : "");
 
-  // CI jobs and the benchmark are two populations (the runner is a 3-core virtual machine, several times slower
-  // than a developer's Mac), so two lists, and a part never beside its whole
+  // CI jobs and the benchmark are two populations (the benchmark runs local edit/check loops on a
+  // shared GitHub Linux runner, slower than a developer's machine), so two lists, and a part never beside its whole
   const ci = (SUMMARY.slowest_ci || (SUMMARY.slowest_local ? [] : (SUMMARY.slowest || []))).slice(0, 5), local = (SUMMARY.slowest_local || []).slice(0, 5);
   slow.innerHTML = ci.length || local.length ? `<h2>Slowest right now</h2><div class="slowgrid">` +
     slowList("CI jobs", "the longest jobs of CI, Simulator CI and the nightly", ci) +

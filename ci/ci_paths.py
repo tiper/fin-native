@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""ci.yml's `paths` list (the `&ci_paths` anchor on its `push` trigger), evaluated with GitHub's rules.
+"""Workflow path filters evaluated with GitHub's ordered `paths` rules.
 
-One source of truth, two readers:
+Supports two pattern sources:
 
-* ci/test_ci_workflows.py pins what the list must and must not trigger;
-* ci.yml's `changes` job runs this as a program on a pull request's changed files, because the
-  `pull_request` trigger carries NO `paths` filter any more (a filtered-out PR starts no run, so the
-  required status checks never report and it can only be admin-merged). The job decides whether the
-  heavy jobs run, using the very list `push` filters on.
+* `--workflow FILE` (default `.github/workflows/ci.yml`): reads the `&ci_paths` anchor on `push`.
+  Used by `ci.yml`'s `changes` job on pull requests (so the required status checks still report on
+  filtered-out PRs).
+* `--patterns FILE`: reads a newline-delimited pattern file such as `ci/macos-paths.txt`. Used by
+  `simulators.yml`'s `macos-changes` job on pull requests and pushes to `main`.
+
+`ci/test_ci_workflows.py` pins both lists and their matching behaviour.
 
 The rules (docs.github.com, "Workflow syntax", filter pattern cheat sheet): patterns are evaluated
 in order; a `!` pattern removes what an earlier pattern matched, a later positive pattern puts it
 back; `*` matches any characters but `/`; `**` matches any characters including `/`, and `**/` also
 matches no directory at all; `?` matches one character but `/`.
 
-    ci_paths.py [--workflow FILE] < changed-files     prints `true` when any line triggers, else `false`
+    ci_paths.py [--workflow FILE | --patterns FILE] < changed-files     prints `true` when any line triggers, else `false`
 
 Reads one path per line on stdin. An empty list prints `true` (fail closed: nothing was learned).
 Stdlib only: it runs on a bare runner before anything is installed.
