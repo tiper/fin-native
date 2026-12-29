@@ -1139,9 +1139,9 @@ pub(crate) unsafe fn construct(
         && !nobudget
         && (matches!(option_env!("PLX_CHANNEL"), Some("nightly"))
             || plx_base::devtrig::flag("home-one-poster"));
-    let motion_one_poster = !controlled && !nobudget && super::adapters::poster::low_ram();
-    if motion_one_poster {
-        plx_base::eventlog::log("budget: one poster job while layout moves (low-RAM tier)");
+    let motion_defer_uploads = !controlled && !nobudget && super::adapters::poster::low_ram();
+    if motion_defer_uploads {
+        plx_base::eventlog::log("budget: defer texture uploads while layout moves (low-RAM tier)");
     } else if home_one_poster {
         plx_base::eventlog::log("budget: one poster job while Home layout moves");
     }
@@ -1538,7 +1538,7 @@ pub(crate) unsafe fn construct(
     let extension = super::take_pending_extension();
     let mut app = App {
         home_one_poster,
-        motion_one_poster,
+        motion_defer_uploads,
         platform,
         last_input,
         loop_t,

@@ -2368,10 +2368,13 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   `/tmp/plxnative-nobudget` is its twin for the FRAME BUDGET (DIAG for the same reason):
   admission as it was before phase 11 — the poster quota of three per frame, no time ceiling and
   no solo frame — so an A/B leg prices the admission rule rather than two builds.
-  Nightly caps ordinary poster jobs at one per presented frame during Home layout motion. To test
-  this on a debug build, enable `--extra-trigger plxnative-home-one-poster` and use the unarmed
-  build as the baseline. Stable uses the normal quota throughout. Nightly and the armed debug
-  build resume the normal quota when layout settles.
+  On standard sets (`MemTotal >= 1.5 GiB`), Nightly caps ordinary poster jobs at one per
+  presented frame during Home layout motion (`--extra-trigger plxnative-home-one-poster` tests
+  this on a debug build against an unarmed baseline), and Stable uses the normal quota
+  throughout. On low-RAM sets (`MemTotal < 1.5 GiB`), every channel (Stable, Nightly, and Debug,
+  unless `--nobudget` or controlled) defers all `Poster` and `Residency` uploads while layout
+  moves on any page (`Budget::defer_uploads_for_motion`), shadowing `plxnative-home-one-poster`;
+  all builds resume the normal quota when layout settles.
   **The exclusion
   is the bound video plane, not the player route** — pre-bind (the Resolving/Loading spinner) and
   post-unbind (the failure read-out, teardown) player frames are gated exactly like Home, which is

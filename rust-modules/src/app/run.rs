@@ -749,9 +749,9 @@ fn prepare_resources(app: &mut App) {
     plx_ui::panel_motion::PanelMotion::drain_queued_text(plx_base::diag::heartbeat::now_us);
     if plx_machine::motion::report::page_layout_moving() {
         super::adapters::poster::note_motion(plx_base::diag::heartbeat::now_us() / 1000);
-        if app.motion_one_poster
-            || (app.home_one_poster && matches!(app.pages.top_arg(), Some(AppArg::Home)))
-        {
+        if app.motion_defer_uploads {
+            app.pages.budget.defer_uploads_for_motion();
+        } else if app.home_one_poster && matches!(app.pages.top_arg(), Some(AppArg::Home)) {
             app.pages.budget.limit_poster_jobs_for_motion();
         }
     }

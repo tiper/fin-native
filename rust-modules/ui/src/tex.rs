@@ -1358,6 +1358,42 @@ mod tests {
         assert_eq!(up.warmed, vec![1, 2, 3, 4]);
     }
 
+    #[test]
+    fn deferring_uploads_during_motion_keeps_pending_and_settling_drains_them() {
+        let mut c = TexCache::new(4);
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut b = Budget::new();
+        let mut present = Present::new();
+        let mut ph = PresentHandle(&mut present);
+        c.accept(PosterReady {
+            key: 1,
+            result: Ok(Decoded {
+                w: 1280,
+                h: 720,
+                rgba: vec![0; RESIDENCY_BYTES + 4].into_boxed_slice(),
+                backdrop: None,
+                ink: None,
+            }),
+        });
+        c.accept(ready(2));
+        c.accept(ready(3));
+
+        b.begin_frame(0);
+        b.defer_uploads_for_motion();
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 0), 0, "no upload while layout moves");
+        assert!(c.has_pending(), "deferred decodes stay queued for the first settled frame");
+        assert!(up.warmed.is_empty());
+
+        b.begin_frame(16_667);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 16_667), 1, "solo residency drains first");
+        assert!(c.has_pending());
+
+        b.begin_frame(33_334);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 33_334), 2, "remaining posters drain next");
+        assert!(!c.has_pending());
+        assert_eq!(up.warmed, vec![1, 2, 3]);
+    }
+
     /// A mark taken before a frame's draws measures exactly the bytes that frame used: not the
     /// residents it left alone, and not a texture it only uploaded without drawing again.
     #[test]
