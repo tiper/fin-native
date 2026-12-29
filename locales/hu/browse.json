@@ -308,5 +308,12 @@
   "browse.livetv.channel_count": {
     "one": "{count} csatorna",
     "other": "{count} csatorna"
-  }
+  },
+  "browse.kind.other_videos": "Egyéb videók",
+  "browse.kind.videos": "Videók",
+  "browse.library.videos": {
+    "one": "{count} videó",
+    "other": "{count} videó"
+  },
+  "browse.library.no_videos": "Nincs videó itt: {library}"
 }

@@ -1765,3 +1765,22 @@ fn search_damages_the_page_when_the_under_posters_setting_moved_under_a_cover() 
     assert!(uncover_under(FIXTURE_TITLE_ON), "the Title switch moved the caption policy");
     assert!(!uncover_under(FIXTURE_TITLE_ON), "...once");
 }
+
+#[test]
+fn every_strip_destination_is_pressable_from_the_search_page() {
+    use crate::registry::HomeTab;
+    let _guard = plx_base::testlock::serial();
+    let fixture = Fixture::new();
+    let mut screen = fixture.screen();
+    for tab in HomeTab::ALL {
+        let (handled, out, _) = deliver(&mut screen, &fixture, None, ScreenEvent::Activate(tab.strip_key()));
+        let asked = out.iter().any(|effect| matches!(&effect.fx,
+            Fx::App(AppFx::Search(SearchReq::Tab(asked))) if *asked == tab));
+        if tab == HomeTab::Search {
+            assert!(handled == Handled::Yes && !asked, "the Search mark is this page");
+        } else {
+            assert!(handled == Handled::Yes && asked, "{tab:?} asks for its page");
+        }
+    }
+}
+

@@ -1289,6 +1289,7 @@ fn grid_library_search_heroidx_arm(app: &mut App, _fr: &mut Frame) {
         if let Some(s) = plx_base::devtrig::read("library") {
             let kind = match s.parse::<usize>().unwrap_or(0) {
                 1 => plx_data::stores::browse::SecKind::Show,
+                2 => plx_data::stores::browse::SecKind::Video,
                 _ => plx_data::stores::browse::SecKind::Movie,
             };
             app.runtime.bridge(&mut app.bridge).enter_library(kind);
@@ -2441,11 +2442,7 @@ pub(crate) fn nav_osc_tick(app: &mut App, now: u32) {
             AppArg::Content(_) => crate::app::bridge::nav_pop(&mut app.pages),
             AppArg::Home => {
                 if let Some(kind) = app.runtime.bridge(&mut app.bridge).browse_directory().tab_kind(0) {
-                    let tab = match kind {
-                        plx_data::stores::browse::SecKind::Show => HomeTab::Shows,
-                        _ => HomeTab::Movies,
-                    };
-                    crate::app::bridge::nav_tab(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge), tab, None, None);
+                    crate::app::bridge::nav_tab(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge), HomeTab::of_kind(kind), None, None);
                 }
             }
             AppArg::Library => {
@@ -2673,11 +2670,7 @@ fn push_bench_open(app: &mut App, target: bench::PushTarget) -> bench::PushTarge
         }
         bench::PushTarget::Library => {
             if let Some(kind) = app.runtime.bridge(&mut app.bridge).browse_directory().tab_kind(0) {
-                let tab = match kind {
-                    plx_data::stores::browse::SecKind::Show => HomeTab::Shows,
-                    _ => HomeTab::Movies,
-                };
-                crate::app::bridge::nav_tab(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge), tab, None, None);
+                crate::app::bridge::nav_tab(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge), HomeTab::of_kind(kind), None, None);
             }
             bench::PushTarget::Library
         }

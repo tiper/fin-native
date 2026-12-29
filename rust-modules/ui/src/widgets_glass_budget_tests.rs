@@ -468,3 +468,66 @@ fn no_popover_panel_uses_the_blur_path_and_every_one_stands_on_the_field() {
         .collect();
     assert!(page_ground.is_empty(), "`Ground::Page` is `ui::menu`'s alone (its `Host::Page`): {page_ground:?}");
 }
+
+// ---- the Videos pill (Other Videos, #599) -------------------------------------------------------
+
+/// The faces of a household with all three library types AND Live TV: Home, Movies, TV Shows,
+/// Videos, Live TV, Watchlist bookmark and Search, in strip order (`app::chrome::strip_keys`).
+fn full_seven_pill_strip_faces() -> Vec<TabFace> {
+    use plx_os::i18n::msg;
+    vec![
+        TabFace::Label(msg::browse_chrome_home().into()),
+        TabFace::Label(msg::browse_kind_movies().into()),
+        TabFace::Label(msg::browse_kind_tv_shows().into()),
+        TabFace::Label(msg::browse_kind_videos().into()),
+        TabFace::Label(msg::browse_chrome_live_tv().into()),
+        TabFace::Icon(crate::icons::Icon::Bookmark),
+        TabFace::Icon(crate::icons::Icon::Search),
+    ]
+}
+
+/// **The seven-pill strip (all three library types + Live TV) keeps the glass in every language.**
+#[test]
+fn the_full_seven_pill_strip_keeps_the_glass_in_every_language() {
+    use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+    for (generation, language) in (100u32..).zip(SHIPPED) {
+        let _guard = language_on_this_thread_for_test(language);
+        let drawn = drawn_strip(generation, &full_seven_pill_strip_faces());
+        assert!(drawn.glass, "{}: a {} px track lost the material", language.tag(), drawn.track);
+    }
+}
+
+/// **The seven-pill strip (Home, Movies, TV Shows, Videos, Live TV, Watchlist, Search) fits
+/// without scrolling in EVERY shipped language**, clears the clock and the Watch Party room button,
+/// and leaves the unfurled profile chip comfortable room both outside and inside a Watch Party room
+/// (measured with the TV's own shipped glyph advances).
+#[test]
+fn the_full_seven_pill_strip_fits_every_language_without_scrolling_and_leaves_chip_room() {
+    use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+    let measure = plx_base::fontcov::advances::ShippedMeasure;
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        let faces = full_seven_pill_strip_faces();
+        let widths = tab_widths(&faces, &measure);
+        let tag = language.tag();
+        assert!(
+            tab_content_w(&widths) <= TAB_VIEW_MAX,
+            "{tag}: content {} px exceeds TAB_VIEW_MAX ({TAB_VIEW_MAX})",
+            tab_content_w(&widths),
+        );
+        for stop in 0..widths.len() {
+            assert_eq!(tab_scroll_target(&widths, stop, 0.0), 0.0, "{tag}: stop {stop} scrolls the strip");
+        }
+        let track = tab_track_w(&widths);
+        let outside = chip_name_budget(track, false);
+        let inside = chip_name_budget(track, true);
+        assert!(
+            outside >= 270.0,
+            "{tag}: 7-pill track {track:.0} px left only {outside:.0} px for the unfurled chip name",
+        );
+        assert!(
+            inside >= 180.0,
+            "{tag}: 7-pill track {track:.0} px left only {inside:.0} px inside a Watch Party room",
+        );
+    }
+}

@@ -427,10 +427,10 @@ a dead source is **absent** from Home and states itself in its own library secti
     whole-server `home.*.recent` ids → a per-type string ("Recently Added Movies") when the id
     names the household's ONLY hub of that type in the response (`pms.rs::project` counts
     `hubIdentifier` occurrences before choosing — `hub_identifier_counts`), else (PMS minted more
-    than one, or the id is a numbered `movie.recentlyadded.<id>`/`show.recentlyadded.<id>`/
-    `tv.recentlyadded.<id>`) → "Recently Added in {library}" using the hub's own
-    `librarySectionTitle`.
-  - Section: the same `*.recentlyadded.<id>` family → plain "Recently Added", no library name —
+    than one, or the id matches `hub_title::PER_LIBRARY_PREFIXES`: `movie.recentlyadded.<id>`/
+    `show.recentlyadded.<id>`/`tv.recentlyadded.<id>`/`video.recent.<id>`) → "Recently Added in
+    {library}" using the hub's own `librarySectionTitle`.
+  - Section: the same `hub_title::PER_LIBRARY_PREFIXES` family → plain "Recently Added", no library name —
     the section page already is that library, and PMS itself drops the qualifier at this scope
     (§3a). A per-section deck (`*.inprogress.<id>`) and every id this catalog has not specifically
     enumerated keep PMS's title verbatim at this scope too.

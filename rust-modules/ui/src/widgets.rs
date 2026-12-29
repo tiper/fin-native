@@ -7267,13 +7267,13 @@ impl Drop for InkClipScope {
 }
 
 // ---- The shared top tab row: profile chip leads at the margin, the global destinations
-// (Home | Movies | TV Shows | Search) sit CENTERED — the tvOS tab-bar idiom. Drawn by BOTH the Home screen and the
+// (Home | Movies | TV Shows | Videos | Live TV | Watchlist | Search) sit CENTERED — the tvOS tab-bar idiom. Drawn by BOTH the Home screen and the
 // Library screen so they read as one global tab bar; the pill rects live here so both
 // screens' pointer paths share [`tab_pill_at`]. ----
-/// The global destinations: **Home, then a pill per type that HAS a favourite library, then
-/// Search** — two to four of them.
+/// The global destinations: **Home, a pill per library type that HAS a favourite library (Movies,
+/// TV Shows, Videos), Live TV when available and pinned, the Watchlist bookmark, then Search**.
 ///
-/// Movies and TV Shows are still TYPE pills rather than discovered Plex sections, so discovery,
+/// Movies, TV Shows and Videos are TYPE pills rather than discovered Plex sections, so discovery,
 /// failure and roster changes never REORDER navigation and a friend's tenth film library never adds
 /// a stop. **What changed on 2026-09-05 is that they can be REMOVED**: the Favorite libraries
 /// switch governs the strip, so a type left with no favourite draws no pill at all
@@ -7303,6 +7303,33 @@ pub const TAB_KEY_WATCHLIST: u32 = crate::dispatch::STRIP_BASE + 5;
 /// after the library type pills (`app::chrome::strip_keys`).
 pub const TAB_KEY_LIVETV: u32 = crate::dispatch::STRIP_BASE + 6;
 pub const TAB_KEY_ROOM: u32 = crate::dispatch::STRIP_BASE + 7;
+/// The Videos (Other Videos) pill, `+8`: appended after the Watch Party room button's `+7`, so no
+/// existing key moves; drawn after TV Shows (`app::chrome::strip_keys`).
+pub const TAB_KEY_VIDEOS: u32 = crate::dispatch::STRIP_BASE + 8;
+/// Every strip control key — destinations, the profile chip and the Watch Party room button —
+/// checked pairwise distinct at compile time so two controls can never land on one key.
+pub const TAB_KEYS: &[u32] = &[
+    TAB_KEY_HOME,
+    TAB_KEY_MOVIES,
+    TAB_KEY_SHOWS,
+    TAB_KEY_VIDEOS,
+    TAB_KEY_LIVETV,
+    TAB_KEY_WATCHLIST,
+    TAB_KEY_SEARCH,
+    TAB_KEY_CHIP,
+    TAB_KEY_ROOM,
+];
+const _: () = {
+    let mut i = 0;
+    while i < TAB_KEYS.len() {
+        let mut j = i + 1;
+        while j < TAB_KEYS.len() {
+            assert!(TAB_KEYS[i] != TAB_KEYS[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+};
 /// The top chrome band's y — the chip and the pills sit on it (Home and Library alike).
 ///
 /// **Derived from the overscan safe area, not chosen.** It was a bare `44.0` until 2026-08-23, which

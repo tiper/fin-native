@@ -334,5 +334,14 @@
     "few": "{count} каналы",
     "many": "{count} каналаў",
     "other": "{count} канала"
-  }
+  },
+  "browse.kind.other_videos": "Іншае відэа",
+  "browse.kind.videos": "Відэа",
+  "browse.library.videos": {
+    "one": "{count} відэа",
+    "few": "{count} відэа",
+    "many": "{count} відэа",
+    "other": "{count} відэа"
+  },
+  "browse.library.no_videos": "У бібліятэцы {library} няма відэа"
 }

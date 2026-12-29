@@ -18,6 +18,31 @@ pub(crate) enum Pill {
     Search,
 }
 
+impl Pill {
+    pub(crate) fn tab(self) -> plx_screens::registry::HomeTab {
+        use plx_screens::registry::HomeTab;
+        match self {
+            Pill::Home => HomeTab::Home,
+            Pill::Section(kind) => HomeTab::of_kind(kind),
+            Pill::LiveTv => HomeTab::LiveTv,
+            Pill::Watchlist => HomeTab::Watchlist,
+            Pill::Search => HomeTab::Search,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_tab(tab: plx_screens::registry::HomeTab) -> Self {
+        use plx_screens::registry::HomeTab;
+        match tab {
+            HomeTab::Home => Pill::Home,
+            HomeTab::LiveTv => Pill::LiveTv,
+            HomeTab::Watchlist => Pill::Watchlist,
+            HomeTab::Search => Pill::Search,
+            other => Pill::Section(other.section().expect("type tab names a section kind")),
+        }
+    }
+}
+
 /// The strip's destination keys in strip order: Home, one key per type pill, Live TV when tunable
 /// channels are available, the Watchlist bookmark, Search. The one place that order is written;
 /// `refresh` publishes it and the pill maps below read it, so no map assumes Search's index.
@@ -26,6 +51,7 @@ fn strip_keys(directory: DirectoryView<'_>, live_tv: bool) -> Vec<u32> {
     keys.extend((0..directory.tab_count()).filter_map(|i| directory.tab_kind(i)).map(|kind| match kind {
         SecKind::Movie => widgets::TAB_KEY_MOVIES,
         SecKind::Show => widgets::TAB_KEY_SHOWS,
+        SecKind::Video => widgets::TAB_KEY_VIDEOS,
     }));
     if live_tv { keys.push(widgets::TAB_KEY_LIVETV); }
     keys.push(widgets::TAB_KEY_WATCHLIST);
@@ -42,6 +68,7 @@ fn pill_in(i: usize, keys: &[u32]) -> Pill {
     match keys.get(i).copied() {
         Some(widgets::TAB_KEY_MOVIES) => Pill::Section(SecKind::Movie),
         Some(widgets::TAB_KEY_SHOWS) => Pill::Section(SecKind::Show),
+        Some(widgets::TAB_KEY_VIDEOS) => Pill::Section(SecKind::Video),
         Some(widgets::TAB_KEY_LIVETV) => Pill::LiveTv,
         Some(widgets::TAB_KEY_WATCHLIST) => Pill::Watchlist,
         Some(widgets::TAB_KEY_SEARCH) => Pill::Search,
@@ -58,6 +85,7 @@ fn pill_index(pill: Pill, keys: &[u32]) -> Option<usize> {
         Pill::Home => widgets::TAB_KEY_HOME,
         Pill::Section(SecKind::Movie) => widgets::TAB_KEY_MOVIES,
         Pill::Section(SecKind::Show) => widgets::TAB_KEY_SHOWS,
+        Pill::Section(SecKind::Video) => widgets::TAB_KEY_VIDEOS,
         Pill::LiveTv => widgets::TAB_KEY_LIVETV,
         Pill::Watchlist => widgets::TAB_KEY_WATCHLIST,
         Pill::Search => widgets::TAB_KEY_SEARCH,
@@ -157,6 +185,7 @@ impl ChromeSnapshot {
                 widgets::TAB_KEY_HOME => TabFace::Label(plx_os::i18n::msg::browse_chrome_home().into()),
                 widgets::TAB_KEY_MOVIES => TabFace::Label(plx_os::i18n::msg::browse_kind_movies().into()),
                 widgets::TAB_KEY_SHOWS => TabFace::Label(plx_os::i18n::msg::browse_kind_tv_shows().into()),
+                widgets::TAB_KEY_VIDEOS => TabFace::Label(plx_os::i18n::msg::browse_kind_videos().into()),
                 widgets::TAB_KEY_LIVETV => TabFace::Label(plx_os::i18n::msg::browse_chrome_live_tv().into()),
                 widgets::TAB_KEY_WATCHLIST => TabFace::Icon(Icon::Bookmark),
                 _ => TabFace::Icon(Icon::Search),
@@ -787,6 +816,46 @@ mod tests {
             assert!(cap.x + cap.w <= tabs + 1e-3, "{name}: the button ends at {} against the tabs at {tabs}", cap.x + cap.w);
             assert_eq!(elems(&snapshot, read.room_ride)[1].drawn, room_button::room_frame(widgets::chip_cap(1.0, snapshot.name_w)),
                 "{name}: the stop is where the button stands");
+        }
+    }
+
+    /// **Other Videos gets a fixed localized Videos pill after TV Shows (and before Live TV,
+    /// Watchlist, Search)**, regardless of the server library's own title or how many Other Videos
+    /// libraries exist.
+    #[test]
+    fn the_videos_pill_uses_the_localized_type_label_and_round_trips_by_key() {
+        let _serial = plx_base::testlock::serial();
+        let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+        let full = directory(&[SecKind::Movie, SecKind::Show, SecKind::Video]);
+        assert_eq!(
+            strip_keys(full.view(), true),
+            vec![
+                widgets::TAB_KEY_HOME,
+                widgets::TAB_KEY_MOVIES,
+                widgets::TAB_KEY_SHOWS,
+                widgets::TAB_KEY_VIDEOS,
+                widgets::TAB_KEY_LIVETV,
+                widgets::TAB_KEY_WATCHLIST,
+                widgets::TAB_KEY_SEARCH,
+            ]
+        );
+        let mut snapshot = bar();
+        snapshot.tabs_generation = None;
+        snapshot.refresh(&plx_ui::fixture::FixtureMeasure, full.view(), true);
+        let words: Vec<&str> = snapshot.faces.iter().filter_map(|face| match face {
+            TabFace::Label(word) => Some(word.as_str()),
+            TabFace::Icon(_) => None,
+        }).collect();
+        // Even with a single Other Videos library titled "Library 2", the pill keeps the fixed
+        // localized "Videos" label (matching Movies and TV Shows).
+        assert_eq!(words, ["Home", "Movies", "TV Shows", "Videos", "Live TV"]);
+
+        assert_eq!(pill_of(full.view(), true, Pill::Section(SecKind::Video)), Some(3));
+        assert_eq!(pill_at(full.view(), true, 3), Pill::Section(SecKind::Video));
+        assert_eq!(pill_of(directory(&[SecKind::Movie, SecKind::Video]).view(), false, Pill::Section(SecKind::Video)), Some(2));
+        assert_eq!(pill_of(directory(&[SecKind::Movie, SecKind::Show]).view(), false, Pill::Section(SecKind::Video)), None);
+        for tab in plx_screens::registry::HomeTab::ALL {
+            assert_eq!(Pill::of_tab(tab).tab(), tab, "{tab:?}");
         }
     }
 }

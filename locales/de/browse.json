@@ -308,5 +308,12 @@
   "browse.livetv.channel_count": {
     "one": "{count} Sender",
     "other": "{count} Sender"
-  }
+  },
+  "browse.kind.other_videos": "Andere Videos",
+  "browse.kind.videos": "Videos",
+  "browse.library.videos": {
+    "one": "{count} Video",
+    "other": "{count} Videos"
+  },
+  "browse.library.no_videos": "Keine Videos in {library}"
 }

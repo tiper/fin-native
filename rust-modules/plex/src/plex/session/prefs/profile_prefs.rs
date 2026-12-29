@@ -72,7 +72,7 @@ pub const SERVER_CATALOG_MAX_BYTES: usize = 4_096;
 pub struct CachedSection {
     pub key: i64,
     pub title: String,
-    /// Wire kind (`"movie"` or `"show"`), matching `SecKind::wire()`.
+    /// Wire kind (`"movie"`, `"show"`, or `"video"`), matching `SecKind::wire()`.
     pub kind: String,
 }
 
@@ -100,7 +100,7 @@ pub fn normalize_server_catalog(entries: Vec<CachedServerCatalog>) -> Vec<Cached
         let mut seen_keys = HashSet::new();
         entry.sections.retain_mut(|s| {
             super::track_memory::truncate_at_boundary(&mut s.title, SERVER_CATALOG_TITLE_MAX_BYTES);
-            !s.title.is_empty() && (s.kind == "movie" || s.kind == "show") && seen_keys.insert(s.key)
+            !s.title.is_empty() && matches!(s.kind.as_str(), "movie" | "show" | "video") && seen_keys.insert(s.key)
         });
         entry.sections.truncate(SERVER_CATALOG_MAX_SECTIONS);
         if entry.sections.is_empty() && entry.live_tv_channels.is_none() {

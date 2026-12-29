@@ -321,5 +321,13 @@
     "one": "{count} canal",
     "many": "{count} canales",
     "other": "{count} canales"
-  }
+  },
+  "browse.kind.other_videos": "Otros vídeos",
+  "browse.kind.videos": "Vídeos",
+  "browse.library.videos": {
+    "one": "{count} vídeo",
+    "many": "{count} vídeos",
+    "other": "{count} vídeos"
+  },
+  "browse.library.no_videos": "No hay vídeos en {library}"
 }

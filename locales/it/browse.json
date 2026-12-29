@@ -321,5 +321,13 @@
     "one": "{count} canale",
     "many": "{count} canali",
     "other": "{count} canali"
-  }
+  },
+  "browse.kind.other_videos": "Altri video",
+  "browse.kind.videos": "Video",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "many": "{count} video",
+    "other": "{count} video"
+  },
+  "browse.library.no_videos": "Nessun video in {library}"
 }

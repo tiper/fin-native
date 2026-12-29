@@ -1303,6 +1303,28 @@ fn favorite_library_row_uses_shared_strip_geometry_and_incoming_type() {
         "the favorite row must not keep movie libraries beneath the incoming Shows type");
 }
 
+#[test]
+fn the_other_videos_page_lists_only_other_videos_libraries_in_its_header() {
+    let _guard = plx_base::testlock::serial();
+    let sid = plx_plex::plex::ServerId::from_raw(0);
+    let mut fixture = Fixture::new();
+    fixture.directory = plx_data::browse::view::DirectorySnapshot::fixture(1, 2, vec![
+        plx_data::browse::view::SectionView { sid: Some(sid), key: 1, kind: SecKind::Movie,
+            row: plx_data::browse::SrcRow { section: 0, title: "Movies".into(), pinned: true, ..Default::default() } },
+        plx_data::browse::view::SectionView { sid: Some(sid), key: 2, kind: SecKind::Show,
+            row: plx_data::browse::SrcRow { section: 1, title: "TV Shows".into(), pinned: true, ..Default::default() } },
+        plx_data::browse::view::SectionView { sid: Some(sid), key: 3, kind: SecKind::Video,
+            row: plx_data::browse::SrcRow { section: 2, title: "Home Videos".into(), pinned: true, current: true, ..Default::default() } },
+        plx_data::browse::view::SectionView { sid: Some(sid), key: 4, kind: SecKind::Video,
+            row: plx_data::browse::SrcRow { section: 3, title: "Clips".into(), pinned: true, ..Default::default() } },
+    ]);
+    let mut page = LibraryScreen::new(ENTRY, InstanceId(19), SecKind::Video);
+    page.sync(&fixture.cx(None));
+    let listed: Vec<usize> = page.libraries.iter().filter(|(elem, _)| *elem != MORE).map(|(_, s)| *s).collect();
+    assert_eq!(listed, vec![2, 3], "only the two Other Videos libraries appear in the header");
+    assert!(page.folded.is_empty());
+}
+
 /// **The page glyph and the Library's own live tab strip never overlap.** They used to (measured
 /// 254-216 = 38px, `status.rs`'s own comment: "the Library keeps its chrome live ABOVE the
 /// read-out" while the glyph box sat fixed at 216..328, anchor 372) whenever a failed section's

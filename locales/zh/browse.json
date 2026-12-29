@@ -295,5 +295,11 @@
   "browse.delete.changed": "你的个人资料或服务器连接已更改。请重新打开该条目的菜单后再删除。",
   "browse.livetv.channel_count": {
     "other": "{count} 个频道"
-  }
+  },
+  "browse.kind.other_videos": "其他视频",
+  "browse.kind.videos": "视频",
+  "browse.library.videos": {
+    "other": "{count} 个视频"
+  },
+  "browse.library.no_videos": "{library} 中没有视频"
 }

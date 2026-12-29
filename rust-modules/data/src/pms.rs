@@ -68,6 +68,26 @@ pub fn listable(type_str: &str) -> bool {
     matches!(type_str, "movie" | "show" | "season" | "episode")
 }
 
+/// Whether a whole-server hub of this TYPE may become a Home row. The hub's type is the server's
+/// grouping word, not what its cards are: an Other Videos library's `home.videos.recent` is a hub of
+/// type `clip` whose items are `movie` rows of subtype `clip` (measured, PMS 1.43.5). The cards are
+/// admitted by [`shelf_card`] on the ITEM type, which still refuses a `clip`-typed extra, so a hub
+/// of trailers is an empty row and is dropped. Music and photo hubs stay out.
+fn hub_listable(hub_type: &str) -> bool {
+    hub_type == "mixed" || hub_type == "clip" || listable(hub_type)
+}
+
+/// Whether a hub is a library of personal videos' own row, by its locale-independent id: the
+/// whole-server `home.videos.*` family and a section's `video.*` family (`video.recent.<id>`,
+/// `video.inprogress.<id>`). Such a row is a Home row but never feeds the recently-added families'
+/// hero allowance and pool: a hero is a title worth leading Home with, and a recently added home
+/// clip is not (the hero pool and the refresh's hero allowance both read this ONE predicate). An
+/// in-progress clip of a visible library still reaches the hero through Continue Watching, the
+/// deck, as any resume does.
+fn personal_video_hub(hub_id: &str) -> bool {
+    hub_id.starts_with("home.videos.") || hub_id.starts_with("video.")
+}
+
 /// Items asked of each hub endpoint, per source. `/hubs?count=` is items-per-hub, so this bounds
 /// a shelf, never the number of shelves.
 pub(crate) const HUB_FETCH_COUNT: i64 = 12;
@@ -1996,10 +2016,12 @@ fn natural_order(srcs: &[Src], pins: &[(ServerId, i64, bool)]) -> Vec<(usize, us
         let Some(build) = &source.last else { continue };
         for (j, shelf) in build.shelves.iter().enumerate() {
             let visible = if shelf.released() {
-                shelf.library.resolve(&shelf.hub_id, &shelf.key)
-                    .is_none_or(|sec| section_pinned(pins, source.sid, sec))
+                match shelf.library.resolve(&shelf.hub_id, &shelf.key) {
+                    Some(sec) => section_pinned(pins, source.sid, sec),
+                    None => !personal_video_hub(&shelf.hub_id),
+                }
             } else {
-                shelf.items.iter().any(|m| item_pinned(pins, m))
+                shelf.items.iter().any(|m| shelf_item_shown(pins, &shelf.hub_id, m))
             };
             if visible { order.push((i, j)); }
         }
@@ -2853,7 +2875,7 @@ impl<'a> Projection<'a> {
             self.retained_bytes = self.retained_bytes.saturating_add(bytes);
             return true;
         }
-        if shelf.hub_id.contains("recent") && self.hero_left > 0 && bytes <= RETAIN_ROW_BYTES_MAX {
+        if shelf.hub_id.contains("recent") && !personal_video_hub(&shelf.hub_id) && self.hero_left > 0 && bytes <= RETAIN_ROW_BYTES_MAX {
             let eligible = shelf.items.iter().filter(|m| !m.art.is_empty() && m.kind != 2).count();
             self.hero_left = self.hero_left.saturating_sub(eligible);
             return true;
@@ -2866,7 +2888,7 @@ impl<'a> Projection<'a> {
         for hub in hubs { *self.counts.entry(hub.hub_identifier.clone()).or_insert(0) += 1; }
         let mut window = Vec::new();
         for hub in hubs {
-            if hub.kind != "mixed" && !listable(&hub.kind) {
+            if !hub_listable(&hub.kind) {
                 continue;
             }
             if hub.hub_identifier == "home.continue" || hub.hub_identifier == "home.ondeck" {
@@ -3021,7 +3043,7 @@ fn live_sources(srcs: &[Src]) -> Vec<(&str, &SourceBuild)> {
 /// gave its cards up to the ring holds none and publishes placeholder slots instead (see
 /// [`Shelf::released`]).
 fn publishable<'a>(sh: &'a Shelf, pins: &'a [(ServerId, i64, bool)]) -> impl Iterator<Item = &'a Arc<PmsMovie>> {
-    sh.items.iter().filter(move |m| item_pinned(pins, m)).take(MAX_SHELF_ITEMS)
+    sh.items.iter().filter(move |m| shelf_item_shown(pins, &sh.hub_id, m)).take(MAX_SHELF_ITEMS)
 }
 
 /// The card every released row of `sid`'s source publishes `shown` times: no rating key, and the
@@ -3231,8 +3253,11 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
     for hub in pool_rows.iter().filter_map(|row| new_hubs.get(*row)) {
         // Match on the locale-independent hubIdentifier, not the localized display title:
         // "home.continue" plus every Recently Added variant (home.movies.recent,
-        // home.television.recent, promoted <type>.recentlyadded.<id>) all carry "recent".
-        let eligible = hub.hub_id == "home.continue" || hub.hub_id.contains("recent");
+        // home.television.recent, promoted <type>.recentlyadded.<id>) all carry "recent". The
+        // personal-video families (home.videos.*, video.*) carry it too and never feed the
+        // recently-added hero pool.
+        let eligible = (hub.hub_id == "home.continue" || hub.hub_id.contains("recent"))
+            && !personal_video_hub(&hub.hub_id);
         if !eligible {
             continue;
         }
@@ -3923,6 +3948,19 @@ fn section_pinned(pins: &[(ServerId, i64, bool)], sid: ServerId, sec: i64) -> bo
 
 pub(crate) fn item_pinned(pins: &[(ServerId, i64, bool)], m: &PmsMovie) -> bool {
     section_pinned(pins, m.sid, m.sec)
+}
+
+/// May this card appear on the SHELF it sits on? [`item_pinned`], plus one rule for a personal-video
+/// row ([`personal_video_hub`]): a card that names no library (`sec == 0`) cannot prove its library
+/// is a favourite, and unlike a movie row's the library behind it may well be one the user hid
+/// (Other Videos libraries are hideable like any other). Every item list measured on a real server
+/// carries the section id, so this is insurance, not a known leak. The Continue Watching deck is
+/// not a personal-video hub and keeps [`item_pinned`] as it was.
+fn shelf_item_shown(pins: &[(ServerId, i64, bool)], hub_id: &str, m: &PmsMovie) -> bool {
+    if m.sec == 0 && personal_video_hub(hub_id) {
+        return false;
+    }
+    item_pinned(pins, m)
 }
 
 /// The two server sets [`feeds_home`] takes, folded out of the retained directory's favourite
@@ -5800,3 +5838,7 @@ mod sort_info_tests {
 #[cfg(test)]
 #[path = "pms/captured_inputs_tests.rs"]
 mod captured_inputs_tests;
+
+#[cfg(test)]
+#[path = "pms_clip_hub_tests.rs"]
+mod clip_hub_tests;

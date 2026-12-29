@@ -334,5 +334,14 @@
     "few": "{count} kanály",
     "many": "{count} kanálu",
     "other": "{count} kanálů"
-  }
+  },
+  "browse.kind.other_videos": "Ostatní videa",
+  "browse.kind.videos": "Videa",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "few": "{count} videa",
+    "many": "{count} videa",
+    "other": "{count} videí"
+  },
+  "browse.library.no_videos": "V knihovně {library} nejsou žádná videa"
 }

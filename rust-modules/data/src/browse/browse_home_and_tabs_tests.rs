@@ -1587,3 +1587,57 @@ fn ending_a_library_visit_forgets_only_its_transient_choice_and_rejects_old_epoc
     assert!(browse.state.visited.iter().any(|(kind, _, _)| *kind == SecKind::Show));
     assert!(browse.jobs.is_empty(), "ending a visit performs no IO");
 }
+
+#[test]
+fn other_videos_libraries_start_on_like_movies_and_shows_and_can_be_hidden() {
+    let _g = plx_base::testlock::serial();
+    let t = TempPins::new("other-videos-tabs");
+    t.watching("u-owner");
+    let mut browse = TestBrowse::default();
+    browse.seed_sources(vec![
+        a_household_source("mac-mini"),
+        a_source("nas-home", "friend", true),
+    ]);
+    browse.append_sections(0, vec![
+        (1, "Movies".into(), SecKind::Movie),
+        (2, "TV Shows".into(), SecKind::Show),
+        (3, "Home Videos".into(), SecKind::Video),
+    ]);
+    browse.append_sections(1, vec![
+        (4, "Shared Clips".into(), SecKind::Video),
+    ]);
+    assert_eq!(
+        (browse.pinned(0), browse.pinned(1), browse.pinned(2), browse.pinned(3)),
+        (true, true, true, false),
+        "household Other Videos starts On, friend's Other Videos starts Off when household has one"
+    );
+    assert_eq!(browse.state.tab_kinds().collect::<Vec<_>>(), vec![SecKind::Movie, SecKind::Show, SecKind::Video]);
+    assert_eq!(browse.tab_title(2), "Videos");
+
+    browse.state.apply_pins(&[(2, false)]);
+    plx_base::storage_worker::drain_for_test();
+    assert_eq!(browse.state.tab_kinds().collect::<Vec<_>>(), vec![SecKind::Movie, SecKind::Show]);
+    assert_eq!(browse.state.section_of_kind(SecKind::Video), None, "a hidden type has no tab destination");
+
+    browse.state.apply_pins(&[(2, true)]);
+    plx_base::storage_worker::drain_for_test();
+    assert_eq!(browse.state.tab_kinds().collect::<Vec<_>>(), vec![SecKind::Movie, SecKind::Show, SecKind::Video]);
+    assert_eq!(browse.state.section_of_kind(SecKind::Video), Some(2), "re-pinning restores the Video destination");
+}
+
+#[test]
+fn a_friends_other_videos_library_starts_on_when_the_household_has_none() {
+    let _g = plx_base::testlock::serial();
+    let t = TempPins::new("friend-other-videos-default");
+    t.watching("u-owner");
+    let mut browse = TestBrowse::default();
+    browse.seed_sources(vec![
+        a_household_source("mac-mini"),
+        a_source("nas-home", "friend", true),
+    ]);
+    browse.append_sections(0, vec![(1, "Movies".into(), SecKind::Movie)]);
+    browse.append_sections(1, vec![(4, "Shared Clips".into(), SecKind::Video)]);
+    assert_eq!((browse.pinned(0), browse.pinned(1)), (true, true));
+    assert_eq!(browse.state.tab_kinds().collect::<Vec<_>>(), vec![SecKind::Movie, SecKind::Video]);
+}
+

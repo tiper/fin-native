@@ -308,5 +308,12 @@
   "browse.livetv.channel_count": {
     "one": "{count} zender",
     "other": "{count} zenders"
-  }
+  },
+  "browse.kind.other_videos": "Overige video's",
+  "browse.kind.videos": "Video's",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "other": "{count} video's"
+  },
+  "browse.library.no_videos": "Geen video's in {library}"
 }

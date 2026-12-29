@@ -308,5 +308,12 @@
   "browse.livetv.channel_count": {
     "one": "{count} kanal",
     "other": "{count} kanale"
-  }
+  },
+  "browse.kind.other_videos": "Video të tjera",
+  "browse.kind.videos": "Video",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "other": "{count} video"
+  },
+  "browse.library.no_videos": "Nuk ka video në {library}"
 }

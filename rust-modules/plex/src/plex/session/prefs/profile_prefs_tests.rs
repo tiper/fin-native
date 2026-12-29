@@ -841,8 +841,10 @@ fn corrupt_server_catalog_falls_back_to_empty_without_losing_other_prefs() {
                 {"key":1,"title":"Movies","kind":"movie"},
                 {"key":2,"title":"","kind":"movie"},
                 {"key":3,"title":"Bad","kind":"photo"},
-                {"key":1,"title":"Dup","kind":"movie"}
+                {"key":1,"title":"Dup","kind":"movie"},
+                {"key":6,"title":"Home Videos","kind":"video"}
             ],"live_tv_channels":12},
+            {"machine_id":"m2","sections":[{"key":7,"title":"Clips","kind":"video"}]},
             {"machine_id":"","sections":[{"key":4,"title":"Orphan","kind":"show"}]},
             {"machine_id":"m1","sections":[{"key":5,"title":"DupServer","kind":"show"}]},
             "bad_item"
@@ -851,11 +853,21 @@ fn corrupt_server_catalog_falls_back_to_empty_without_losing_other_prefs() {
     .unwrap();
     assert_eq!(
         partial.server_catalog,
-        vec![CachedServerCatalog {
-            machine_id: "m1".into(),
-            sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
-            live_tv_channels: Some(12),
-        }]
+        vec![
+            CachedServerCatalog {
+                machine_id: "m1".into(),
+                sections: vec![
+                    CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                    CachedSection { key: 6, title: "Home Videos".into(), kind: "video".into() },
+                ],
+                live_tv_channels: Some(12),
+            },
+            CachedServerCatalog {
+                machine_id: "m2".into(),
+                sections: vec![CachedSection { key: 7, title: "Clips".into(), kind: "video".into() }],
+                live_tv_channels: None,
+            },
+        ]
     );
 }
 

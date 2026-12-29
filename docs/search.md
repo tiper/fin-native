@@ -41,19 +41,18 @@ as "0 post-warmup samples", which is indistinguishable from a real regression.
 
 ### The pill goes LAST
 
-Search is always the LAST pill: `app/chrome.rs` builds the strip's faces as `Home`, the type pills,
+Search is always the LAST pill: `app/chrome.rs` builds the strip's faces as `Home`, the type pills
+(Movies, TV Shows, Videos — plus Live TV when available and pinned),
 the Watchlist bookmark (`TabFace::Icon(Icon::Bookmark)`, key `TAB_KEY_WATCHLIST`, `STRIP_BASE + 5`,
 appended after the chip's `+4` so no existing key moved but drawn before Search), then
 `TabFace::Icon(Icon::Search)`. Nothing reads "the last face" as the Search pill: the strip's
-destinations are found by KEY (`widgets::TAB_KEY_SEARCH`, `STRIP_BASE + 3`, and `TAB_KEY_CHIP` at
-`+4`), `app/chrome.rs` builds the faces and the keys together from one `strip_keys` list, and
-`Pill::Search` resolves to wherever that key sits, so an icon pill inserted before it moves no
-other destination. The library and search pages map a pressed key to its destination with those
-constants. The row is
-`Home`, then one pill per type that has a FAVOURITE library, then the bookmark, then Search: three to
-five stops, because
+destinations are found by KEY (`widgets::TAB_KEY_SEARCH`, `STRIP_BASE + 3`, `TAB_KEY_CHIP` at
+`+4`, `TAB_KEY_LIVETV` at `+6`, `TAB_KEY_ROOM` at `+7`, and `TAB_KEY_VIDEOS` at `+8`), `app/chrome.rs` builds the faces and the keys together from one `strip_keys` list, and
+`Pill::Search` resolves to wherever that key sits, so a pill inserted before it moves no
+other destination. Every key is listed in `widgets::TAB_KEYS` with a compile-time pairwise uniqueness assert, and every page maps a pressed key to its destination through the one `HomeTab::from_strip_key` table (`screens::registry`). The row is
+`Home`, then one pill per type that has a FAVOURITE library (Movies, TV Shows, Videos; a Videos pill appears only when the profile has an Other Videos library and it is a favourite, and the user can hide it in Favorite libraries), Live TV when available and pinned, then the bookmark, then Search, because
 `browse::tab_count()` now counts `tab_kinds()`, and a type whose last favourite is switched off
-draws no pill. Movies and TV Shows are still type destinations whose concrete owned/shared section
+draws no pill. Movies, TV Shows and Videos are all type destinations (each wearing its localized type label) whose concrete owned/shared section
 is resolved later.
 
 **So an INDEX is no longer a stable name for a destination** — this paragraph used to claim exactly
