@@ -75,6 +75,9 @@ pub struct NavStack<H: Host> {
     pub retired: Vec<Entry<H>>,
     pending: Option<Pending<H>>,
     pub transition: Box<dyn Transition>,
+    // Only committed adjacent pages own a return animation. The renderer keys
+    // the corresponding crops by parent, never by potentially identical rects.
+    openers: Vec<(EntryId, EntryId, crate::Rect)>,
     /// The floor was crossed this frame (a `Floor` transition): apply at the next commit.
     due: bool,
 }
@@ -86,6 +89,7 @@ impl<H: Host> NavStack<H> {
             retired: Vec::new(),
             pending: None,
             transition,
+            openers: Vec::new(),
             due: false,
         }
     }
@@ -198,8 +202,16 @@ impl<H: Host> NavStack<H> {
         if let Some(top) = self.top_mut() {
             top.store_ret(ret);
         }
+        let pop = matches!(op, NavOp::Pop);
         self.pending = Some(Pending { op, from, staged: None });
-        self.transition.request(continuous);
+        if pop {
+            if let Some((_, _, origin)) = self.openers.iter().find(|(_, child, _)| Some(*child) == from) {
+                self.transition.restore_opener(*origin);
+            }
+            self.transition.request_pop(continuous);
+        } else {
+            self.transition.request(continuous);
+        }
         if self.transition.commit_point() == CommitPoint::Immediate {
             self.due = true;
         }
@@ -230,6 +242,8 @@ impl<H: Host> NavStack<H> {
     fn is_inert(&self, op: &NavOp<H::Arg>) -> bool {
         if let Some(p) = &self.pending {
             return match (&p.op, op) {
+                // Repeated Back must neither restart the return nor replace its saved focus.
+                (NavOp::Pop, NavOp::Pop) => self.transition.rewinding_card(),
                 (NavOp::Root(a), NavOp::Root(b)) => a.same_instance(b),
                 (NavOp::SelectTab(a), NavOp::SelectTab(b)) => a.same_instance(b),
                 // A tab and its child can have the same screen identities for different
@@ -277,9 +291,18 @@ impl<H: Host> NavStack<H> {
         matches!((top, dest), (Some(Chrome::TabBar), Some(Chrome::TabBar)))
     }
 
-    /// Withdraw the pending op iff the entry that asked is still the top and the transition has
-    /// not committed (§6.2 `cancel(from) iff pending.from == top().id`).
+    /// Withdraw an uncommitted request from its originating top entry (§6.2).
+    /// A card already returning accepts only the explicit reopen gesture.
     pub fn cancel(&mut self, from: EntryId) -> bool {
+        !self.transition.rewinding_card() && self.withdraw(from)
+    }
+
+    /// Only an explicit OK on the departing page can undo its card return.
+    pub(crate) fn reopen_card(&mut self, from: EntryId) -> bool {
+        self.transition.rewinding_card() && self.withdraw(from)
+    }
+
+    fn withdraw(&mut self, from: EntryId) -> bool {
         let same = self.pending.as_ref().map(|p| p.from) == Some(Some(from));
         if same && self.transition.cancel() {
             self.pending = None;
@@ -360,7 +383,19 @@ impl<H: Host> NavStack<H> {
         let Some(p) = self.pending.take() else {
             return Vec::new();
         };
-        self.apply(p.op, ids, p.staged)
+        let lift = matches!(p.op, NavOp::Push(_)).then(|| self.transition.expansion()).flatten();
+        let life = self.apply(p.op, ids, p.staged);
+        if let (Some(parent), Some(frame), Some(child)) = (p.from, lift, self.top()) {
+            self.openers.push((parent, child.id, frame.origin));
+        }
+        let live = &self.entries[self.entries.len().saturating_sub(CAP)..];
+        self.openers.retain(|(parent, child, _)| live.windows(2)
+            .any(|pair| pair[0].id == *parent && pair[1].id == *child));
+        life
+    }
+
+    pub(crate) fn keeps_opener(&self, parent: EntryId) -> bool {
+        self.openers.iter().any(|(id, _, _)| *id == parent)
     }
 
     fn mint(&mut self, ids: &mut Minter, arg: H::Arg) -> EntryId {

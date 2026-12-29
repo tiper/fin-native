@@ -428,12 +428,15 @@ fn drive_open_recovery(ps: &mut crate::route::PlaybackSession, first: super::rec
                     let secs = (ps.readout().raw().playpos_ns / 1_000_000_000).max(0);
                     crate::route::dispatch_unopened_auto_hls(ps, secs)
                 }
-                RecoveryEffect::LiveTranscode { flight } => {
+                RecoveryEffect::LiveTranscode { flight, lower_video } => {
                     // A channel's own playlist could not be decoded as emitted (a tune's cut begins
-                    // wherever the tuner was, so it may carry no parameter sets at all). The server is
+                    // wherever the tuner was, so it may carry no parameter sets at all), or a 4K
+                    // live H.264 stream was refused by the pipeline (`num=601`). The server is
                     // already recording that session: read it through the live universal transcoder.
-                    super::log(&format!("open recovery: converting the live channel (flight {flight}/1)"));
-                    crate::route::dispatch_live_refusal_conversion(ps)
+                    super::log(&format!(
+                        "open recovery: converting the live channel (flight {flight}, lower_video={lower_video})"
+                    ));
+                    crate::route::dispatch_live_refusal_conversion_with(ps, lower_video)
                 }
                 RecoveryEffect::DecodeInApp { audio, refusal } => {
                     if let plx_os::devcaps::Facet::Audio { codec, .. } = &audio {
@@ -6621,7 +6624,7 @@ mod flight_tests {
         );
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert!(crate::route::receiver_watch_active(&rig.ps));
         assert_eq!(spy.counts(), (1, 0), "downgrade preserves live watch");
@@ -6708,7 +6711,7 @@ mod flight_tests {
         assert_eq!(spy.counts(), (1, 0), "watch stays active during PendingDowngrade");
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
 
         // Once Load finishes, the very next frame downgrades cleanly to DtsCore on optical locally.
@@ -7090,7 +7093,7 @@ mod flight_tests {
         );
         assert_eq!(
             rig.ps.attempt_caps().receiver,
-            ReceiverAdmission { dts_core: true, hbr: false }
+            ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false }
         );
         assert_eq!(spy.counts(), (1, 0), "downgrade keeps sound-output watch alive");
         assert!(!crate::route::flight_outstanding(), "downgrade reloads locally, not via server");

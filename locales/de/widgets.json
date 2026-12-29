@@ -274,5 +274,14 @@
   "widgets.player.refused_subtitles": "Dein Plex-Server konnte die Untertitel nicht wechseln.",
   "widgets.player.refused_audio": "Dein Plex-Server konnte das Audio nicht wechseln.",
   "widgets.player.refused_quality": "Dein Plex-Server konnte die Videoqualität nicht ändern.",
-  "widgets.player.refused_change": "Dein Plex-Server konnte diese Änderung nicht anwenden."
+  "widgets.player.refused_change": "Dein Plex-Server konnte diese Änderung nicht anwenden.",
+  "widgets.player.refused_video_transcoding_off": "Videotranskodierung ist auf deinem Plex-Server deaktiviert.",
+  "widgets.player.refused_video_transcoding_limit": "Limit für Videotranskodierung auf deinem Plex-Server erreicht.",
+  "widgets.menu.quality_transcoding_off_note": "Videotranskodierung ist auf deinem Plex-Server deaktiviert, daher funktionieren nur Original und Automatisch.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Videotranskodierung ist auf deinem Plex-Server deaktiviert, daher können die gewählten Untertitel nicht angezeigt werden.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Videotranskodierung ist auf deinem Plex-Server deaktiviert, daher können die für diese Serie gewählten Untertitel nicht angezeigt werden.",
+  "widgets.reason.stream_limit": "Dein Plex-Server spielt bereits die maximale Anzahl an Streams ab",
+  "widgets.reason.video_transcoding_limit": "Dein Plex-Server transkodiert bereits die maximale Anzahl an Videos",
+  "widgets.reason.video_transcoding_off": "Dieses Video erfordert Transkodierung, die auf deinem Plex-Server deaktiviert ist",
+  "widgets.reason.video_transcoding_off_help": "Der Serverbesitzer kann sie in Plex Einstellungen → Transcoder aktivieren, oder versuche Original oder eine andere Version."
 }

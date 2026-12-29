@@ -249,7 +249,7 @@ pub mod hero {
     pub const INK_SECONDARY: [f32; 4] = super::with_a(super::WHITE, 0.70);
     pub const INK_TERTIARY: [f32; 4] = super::with_a(super::WHITE, 0.50);
     /// Both full-bleed heroes use the same reading column in the proposal.
-    pub const TEXT_W: f32 = 943.0;
+    pub const TEXT_W: f32 = 850.0;
     /// Edition, kind, genres and content rating on the Detail hero: regular 24 px, as in the PDF.
     /// Home's hero draws no identity line (board CW-13 v2).
     pub const IDENTITY_SIZE: i32 = super::size::CAPTION;

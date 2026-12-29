@@ -1,12 +1,12 @@
 # Help translate PlxNative
 
 PlxNative's interface is available in English, Spanish, French, Italian, European Portuguese, German, Hungarian, Russian, Polish, Dutch,
-Belarusian (official Cyrillic orthography), Catalan, Croatian, Albanian, Simplified Chinese and Korean. Help improve a translation or contribute another language through a pull request
+Belarusian (official Cyrillic orthography), Catalan, Croatian, Albanian, Simplified Chinese, Korean and Czech. Help improve a translation or contribute another language through a pull request
 at https://github.com/plyn-tv/plyn.
 
 ## Translate a message
 
-Catalogs live in `locales/en`, `locales/es`, `locales/fr`, `locales/it`, `locales/pt`, `locales/de`, `locales/hu`, `locales/ru`, `locales/pl`, `locales/nl`, `locales/be`, `locales/ca`, `locales/hr`, `locales/sq`, `locales/zh` and `locales/ko`, split by UI area. English is the
+Catalogs live in `locales/en`, `locales/es`, `locales/fr`, `locales/it`, `locales/pt`, `locales/de`, `locales/hu`, `locales/ru`, `locales/pl`, `locales/nl`, `locales/be`, `locales/ca`, `locales/hr`, `locales/sq`, `locales/zh`, `locales/ko` and `locales/cs`, split by UI area. English is the
 source: each scoped, stable key has a `value`, translator `description`, and optional typed
 `args`. The other languages contain the same keys, except the English-only ones (described
 below), with translated string or plural values.
@@ -49,7 +49,7 @@ may be omitted when the form spells it out. The one exception is an argument the
 lists under `"optional"`: the app hands every language all of them, and a language writes the
 message with the ones its grammar wants (the Library rail's decade is "2020s" in English and
 "2020–29" in French, which reads the `{end}` the English leaves out). Each language needs exactly the categories its
-`plurals` entry in `locales/languages.json` declares, no more: Belarusian, Russian and Polish `one`, `few`, `many`, and
+`plurals` entry in `locales/languages.json` declares, no more: Belarusian, Czech, Russian and Polish `one`, `few`, `many`, and
 `other`; Spanish, Catalan, French, Italian and Portuguese `one`, `many`, and `other`; English, German, Hungarian, Dutch and Albanian `one` and `other`; Croatian `one`, `few`, and `other`; Chinese and Korean `other` only.
 
 Use readable, natural wording. Belarusian switch labels use `Укл.` and `Выкл.`, Russian `Вкл.` and `Выкл.`. For Belarusian (`locales/be/`), match established catalogue terms first and verify new or uncertain words against `https://verbum.by/` and `https://www.skarnik.by/` rather than guessing. Preserve the meaning of consent and privacy disclosures exactly.
@@ -72,7 +72,7 @@ the Library's Sort & Filter menu, and the
 collection page's meta line and season marks. When one of these tests fails, shorten
 the wording; do not abbreviate it past readability.
 
-Review the affected screens with the desktop simulator. `PLXNATIVE_LOCALE=es`, `fr`, `it`, `pt`, `de`, `hu`, `ru`, `pl`, `nl`, `be`, `ca`, `hr`, `sq`, `zh`, `ko` or `en`
+Review the affected screens with the desktop simulator. `PLXNATIVE_LOCALE=es`, `fr`, `it`, `pt`, `de`, `hu`, `ru`, `pl`, `nl`, `be`, `ca`, `hr`, `sq`, `zh`, `ko`, `cs` or `en`
 selects a language for a simulator launch; `PLXNATIVE_FORMAT_LOCALE=de-DE` exercises separate
 regional formatting. Set `PLXNATIVE_CLOCK` to `12`, `24` or `locale` to exercise the player HUD clock.
 Time-of-day formatting uses ICU hour-minute patterns and day periods for the format locale. The
@@ -118,9 +118,14 @@ Use the grammatical form that follows a day number (for Polish, `12 marca`, not 
    ICU's own data, and another checks that ICU has the language's number and plural data
    (Chinese and Korean legitimately inherit CLDR's root `und` record for both: their separators
    are the root's and their only cardinal category is `other`).
-3. Add launcher metadata, `pkg/resources/<tag>/appinfo.json`, and verify every character in the
+3. Append the tag to `LANGUAGE_ENUM` in `tools/plxnative-rec` so the replay validator accepts the new preference.
+   Add launcher metadata, `pkg/resources/<tag>/appinfo.json`, and verify every character in the
    bundled text faces, including the CJK fallback (the build tests do).
-4. Run `make test-crate C=plx_os T=catalog`. A directory with no registry entry, an entry with
+4. Add a long chapter title in the new language to `LONG_TITLES` in `tools/hud_preview.py`.
+5. If you changed `os/src/i18n/mod.rs`, review the diff to confirm the generated enum template
+   and include namespace are unchanged. Add the source hash to `I18N_SOURCES` in `ci/readonly_generated.py`,
+   record the review, and update `ci/proofs/platform-generated-enums.json` and `CERTIFICATE_SHA256`.
+6. Run `make test-crate C=plx_os T=catalog`. A directory with no registry entry, an entry with
    no directory, a missing or extra key, a missing or never-selected plural form and a wrapped
    translation are build errors that name the file and key, all listed at once.
 
@@ -145,7 +150,7 @@ second 13 MB cut or by SDL_ttf's counter-filling synthetic bold.
 
 Settings → Language defaults to the television's UI language. Explicit English, Spanish, French, Italian,
 Portuguese, German, Hungarian, Russian, Polish, Dutch, Belarusian, Catalan, Croatian, Albanian,
-Simplified Chinese and Korean choices apply the next time the app starts.
+Simplified Chinese, Korean and Czech choices apply the next time the app starts.
 The running UI and Plex request language
 remain unchanged until then; playback is not interrupted. The contribution action displays this
 guide's URL and QR code for opening on another device.

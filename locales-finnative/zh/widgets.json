@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "你的 Jellyfin 服务器无法切换字幕。",
   "widgets.player.refused_audio": "你的 Jellyfin 服务器无法切换音频。",
   "widgets.player.refused_quality": "你的 Jellyfin 服务器无法更改视频画质。",
-  "widgets.player.refused_change": "你的 Jellyfin 服务器无法应用此更改。"
+  "widgets.player.refused_change": "你的 Jellyfin 服务器无法应用此更改。",
+  "widgets.player.refused_video_transcoding_off": "你的 Jellyfin 服务器已禁用视频转码。",
+  "widgets.player.refused_video_transcoding_limit": "你的 Jellyfin 服务器已达到视频转码上限。",
+  "widgets.menu.quality_transcoding_off_note": "Jellyfin 服务器已禁用视频转码。 仅支持原版和自动画质。",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Jellyfin 服务器已禁用视频转码。 所选字幕无法显示。",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Jellyfin 服务器已禁用视频转码。 此节目所选字幕无法显示。",
+  "widgets.reason.stream_limit": "你的 Jellyfin 服务器已在播放允许的最大流数",
+  "widgets.reason.video_transcoding_limit": "你的 Jellyfin 服务器已在转码允许的最大视频数",
+  "widgets.reason.video_transcoding_off": "此视频需要转码才能在此播放，但你的 Jellyfin 服务器已禁用视频转码",
+  "widgets.reason.video_transcoding_off_help": "服务器所有者可在 Jellyfin 控制台中为你的用户允许视频转码，或尝试原版画质或其他版本。"
 }

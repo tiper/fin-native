@@ -278,5 +278,14 @@
   "widgets.player.refused_subtitles": "Il server Plex non ha potuto cambiare i sottotitoli.",
   "widgets.player.refused_audio": "Il server Plex non ha potuto cambiare l’audio.",
   "widgets.player.refused_quality": "Il server Plex non ha potuto cambiare la qualità video.",
-  "widgets.player.refused_change": "Il server Plex non ha potuto applicare questa modifica."
+  "widgets.player.refused_change": "Il server Plex non ha potuto applicare questa modifica.",
+  "widgets.player.refused_video_transcoding_off": "La transcodifica video è disattivata sul server Plex.",
+  "widgets.player.refused_video_transcoding_limit": "Limite di transcodifica video raggiunto sul server Plex.",
+  "widgets.menu.quality_transcoding_off_note": "La transcodifica video è disattivata sul server Plex, quindi possono essere riprodotti solo Originale e Automatico.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "La transcodifica video è disattivata sul server Plex, quindi i sottotitoli scelti non possono essere mostrati.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "La transcodifica video è disattivata sul server Plex, quindi i sottotitoli scelti per questa serie non possono essere mostrati.",
+  "widgets.reason.stream_limit": "Il server Plex sta già riproducendo il numero massimo di flussi consentiti",
+  "widgets.reason.video_transcoding_limit": "Il server Plex sta già transcodificando il numero massimo di video consentiti",
+  "widgets.reason.video_transcoding_off": "Questo video richiede la transcodifica, ma è disattivata sul server Plex",
+  "widgets.reason.video_transcoding_off_help": "Il proprietario può attivarla in Impostazioni Plex → Transcoder, oppure prova Originale o un’altra versione."
 }

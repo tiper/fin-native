@@ -1,0 +1,8 @@
+{
+  "watchlist.page.title": "Oblíbené",
+  "watchlist.filter.type_all": "Filmy, seriály a kolekce",
+  "watchlist.empty.list": "Zatím žádné oblíbené",
+  "watchlist.empty.list_body": "Tady se zobrazí filmy, seriály a kolekce, které přidáte do oblíbených na kterémkoli zařízení.",
+  "watchlist.empty.filtered_body": "Změňte řazení a filtry, abyste zobrazili zbytek oblíbených.",
+  "watchlist.empty.unreachable": "Oblíbené nejsou dostupné"
+}

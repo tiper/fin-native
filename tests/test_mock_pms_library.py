@@ -1666,6 +1666,84 @@ class Enhancement266(unittest.TestCase):
         self.assertIs(json.loads(body)["refuse_conversions"], False)
         self.assertEqual(get(pms, remux)["generalDecisionCode"], 1000)
 
+    def test_video_remux_only_and_transcode_limit_refuse_video_reencodes_with_4010(self):
+        rk = ENHANCEMENT_AC3_2CH_RK
+        base = f"/video/:/transcode/universal/decision?path=%2Flibrary%2Fmetadata%2F{rk}"
+        direct = base + "&hasMDE=1&directPlay=1&directStreamAudio=0"
+        copy_remux = base + "&directPlay=0&directStream=1&directStreamAudio=1"
+        reencodes = (
+            ("directStream=0", base + "&directPlay=0&directStream=0&directStreamAudio=1"),
+            ("subtitles=burn", base + "&directPlay=0&directStream=1&subtitles=burn"),
+            ("videoResolution", base + "&directPlay=0&directStream=1&videoResolution=1280x720"),
+            ("maxVideoBitrate", base + "&directPlay=0&directStream=1&maxVideoBitrate=4000"),
+        )
+        want_text = (
+            "Cannot convert this item. The server has reached its configured limit "
+            "for maximum simultaneous video transcodes."
+        )
+
+        pms = MockPms(Library())
+        self.assertNotIn("transcoderVideoRemuxOnly", get(pms, "/"))
+        self.assertNotIn("transcoderVideoRemuxOnly", get(pms, "/identity"))
+        for label, path in reencodes:
+            self.assertEqual(get(pms, path)["generalDecisionCode"], 1000, f"off: {label}")
+
+        # `--video-remux-only`: flag on GET / only (never /identity), copy remux stays 1000,
+        # every video re-encode shape answers 2000/4010 with PMS's exact text.
+        status, _, body = pms.handle("POST", "/_mock/config", json.dumps({"video_remux_only": True}).encode())
+        self.assertEqual(status, 200)
+        self.assertIs(json.loads(body)["video_remux_only"], True)
+        self.assertIs(get(pms, "/")["transcoderVideoRemuxOnly"], True)
+        self.assertNotIn("transcoderVideoRemuxOnly", get(pms, "/identity"))
+        self.assertEqual(get(pms, direct)["generalDecisionCode"], 1000)
+        self.assertEqual(get(pms, copy_remux)["generalDecisionCode"], 1000)
+        for label, path in reencodes:
+            with self.subTest(mode="video_remux_only", shape=label):
+                refused = get(pms, path)
+                self.assertEqual(refused["generalDecisionCode"], 2000)
+                self.assertEqual(refused["transcodeDecisionCode"], 4010)
+                self.assertEqual(refused["transcodeDecisionText"], want_text)
+                self.assertEqual(refused["Metadata"], [])
+
+        # `--video-transcode-limit`: identical 2000/4010 refusal without the GET / root flag.
+        status, _, body = pms.handle(
+            "POST", "/_mock/config",
+            json.dumps({"video_remux_only": False, "video_transcode_limit": True}).encode(),
+        )
+        self.assertEqual(status, 200)
+        cfg = json.loads(body)
+        self.assertIs(cfg["video_remux_only"], False)
+        self.assertIs(cfg["video_transcode_limit"], True)
+        self.assertNotIn("transcoderVideoRemuxOnly", get(pms, "/"))
+        self.assertNotIn("transcoderVideoRemuxOnly", get(pms, "/identity"))
+        self.assertEqual(get(pms, direct)["generalDecisionCode"], 1000)
+        self.assertEqual(get(pms, copy_remux)["generalDecisionCode"], 1000)
+        for label, path in reencodes:
+            with self.subTest(mode="video_transcode_limit", shape=label):
+                refused = get(pms, path)
+                self.assertEqual(refused["generalDecisionCode"], 2000)
+                self.assertEqual(refused["transcodeDecisionCode"], 4010)
+                self.assertEqual(refused["transcodeDecisionText"], want_text)
+                self.assertEqual(refused["Metadata"], [])
+
+        # Turning both off restores 1000 for all shapes.
+        status, _, _ = pms.handle("POST", "/_mock/config", json.dumps({"video_transcode_limit": False}).encode())
+        self.assertEqual(status, 200)
+        for label, path in reencodes:
+            self.assertEqual(get(pms, path)["generalDecisionCode"], 1000, f"restored: {label}")
+
+        # `serve(..., video_remux_only=True)` wires the flag over real HTTP as well.
+        srv, _ = serve(0, video_remux_only=True)
+        try:
+            base_url = f"http://127.0.0.1:{srv.server_address[1]}"
+            with urllib.request.urlopen(base_url + "/", timeout=5) as resp:
+                self.assertIs(json.load(resp)["MediaContainer"]["transcoderVideoRemuxOnly"], True)
+            with urllib.request.urlopen(base_url + "/identity", timeout=5) as resp:
+                self.assertNotIn("transcoderVideoRemuxOnly", json.load(resp)["MediaContainer"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     @staticmethod
     def _requests(pms):
         status, ctype, body = pms.handle("GET", "/_mock/requests")
@@ -1679,6 +1757,7 @@ class Enhancement266(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {
             "refuse_enhancements": True, "ignore_enhancements": False, "refuse_conversions": False,
+            "video_remux_only": False, "video_transcode_limit": False,
             "plex_pass": True, "viewer_intro_skip": True, "viewer_credits_skip": True,
             "allow_media_deletion": False, "refuse_media_deletion": False, "fail_media_deletion": False})
         self.assertIs(pms.refuse_enhancements, True)

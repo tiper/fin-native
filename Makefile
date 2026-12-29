@@ -974,11 +974,11 @@ RUST_LIB    = rust-modules/$(RUST_TDIR)/$(RUST_TARGET)/$(ARM_PROFILE)/libplyn_st
 endif
 
 # Every ordinary C translation unit ships except `src/gpdebug.c` (an opt-in allocator guard) and, when
-# no Feed backend is built (`PLAYBACK_HAS_FEED` empty: `PLAYBACK_BACKENDS=uri|none`), `src/starfish.c`
-# and `src/kadp_feed.c`, whose only callers are the Feed's.
+# no Feed backend is built (`PLAYBACK_HAS_FEED` empty: `PLAYBACK_BACKENDS=uri|none`), `src/starfish.c`,
+# `src/kadp_feed.c` and `src/lgao_feed.c`, whose only callers are the Feed's.
 # ass.c, ass_fonts.c and ass_text.c belong to the privately bundled renderer, never the application
 # ELF (ci/test_renderer_sources.py holds this list to ci/build-libass.py's).
-SRCS = $(filter-out src/gpdebug.c src/ass.c src/ass_fonts.c src/ass_text.c $(if $(PLAYBACK_HAS_FEED),,src/starfish.c src/kadp_feed.c),$(wildcard src/*.c)) src/compat/getauxval.c
+SRCS = $(filter-out src/gpdebug.c src/ass.c src/ass_fonts.c src/ass_text.c $(if $(PLAYBACK_HAS_FEED),,src/starfish.c src/kadp_feed.c src/lgao_feed.c),$(wildcard src/*.c)) src/compat/getauxval.c
 OBJS = $(SRCS:.c=.o)
 
 all: pkg/plxnative pkg/plxnative-storage
@@ -1198,7 +1198,9 @@ SMP_CALLBACK_HOOK = _ZN17StarfishMediaAPIs20callbackFunctionHookEixPKc
 # builds only so high-bitrate eARC passthrough can substitute carrier bursts without exporting libc
 # ioctl; disarmed calls tail-forward to libkadaptor.so.2 resolved via RTLD_NEXT / RTLD_NOLOAD.
 KADP_FEED_HOOK = KADP_AUDIO_FeedRenderer
-SMP_INTERPOSER_LDFLAG = $(if $(PLAYBACK_HAS_FEED),-Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(SMP_CALLBACK_HOOK) -Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(KADP_FEED_HOOK),)
+# lgaudiosink calls libaabase through preemptible slots; src/lgao_feed.c takes them (#1832).
+LGAO_FEED_LDFLAG = $(foreach hook,module_appsrc_push_data module_appsrc_push_event,-Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(hook))
+SMP_INTERPOSER_LDFLAG = $(if $(PLAYBACK_HAS_FEED),-Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(SMP_CALLBACK_HOOK) -Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(KADP_FEED_HOOK) $(LGAO_FEED_LDFLAG),)
 # The second symbol the executable exports: src/exit.c defines libc's `exit`, and this export makes
 # the `exit` of every shared library bind to it (PLX-NATIVE-1P shows one made on SDL's SDLTimer
 # thread), so the process ends through plx_exit_record (src/crashtrace.c), which ends it with the
@@ -2206,6 +2208,9 @@ check-python-harness:
 #    fail. The probe paths are the driver's and so fixed: the test takes a flock on /tmp so that two
 #    runs at once (ci/test_check_collisions.py makes some on purpose) take turns instead of deleting
 #    each other's probe files.
+# 6. The `lgaudiosink` hooks (src/lgao_feed.c), LINUX ONLY: ci/lgao-feed-test.c includes the source with
+#    libaabase faked and checks what is forwarded, replaced and released. `-no-pie`, because the
+#    carrier names buffers by 32-bit address.
 .PHONY: check-c-unit
 check-c-unit:
 	@set -e; d=$$(mktemp -d "$${TMPDIR:-/tmp}/plx-c-unit.XXXXXX"); trap 'rm -rf "'"$$d"'"' EXIT; \
@@ -2223,8 +2228,9 @@ check-c-unit:
 	  "$$d/access-interposed" "$$d/libaccesscaller.so" interposed; \
 	  cc -O1 -Wall -Wextra -Werror -o "$$d/access-control" ci/access-interpose-test.c -ldl; \
 	  "$$d/access-control" "$$d/libaccesscaller.so" control; \
+	  cc -O1 -Wall -Wextra -Werror -Isrc -no-pie -o "$$d/lgao-feed" ci/lgao-feed-test.c -lpthread && "$$d/lgao-feed"; \
 	else \
-	  echo "check-c-unit: exit-interpose and access-interpose tests skipped on $$(uname -s): only Linux binds a shared object's exit() and access() to the executable's (CI runs them)"; \
+	  echo "check-c-unit: exit-interpose, access-interpose and lgao-feed tests skipped on $$(uname -s): only Linux binds a shared object's exit() and access() to the executable's, and lgao-feed needs a fixed-address link (CI runs them)"; \
 	fi
 
 check-python-rest:

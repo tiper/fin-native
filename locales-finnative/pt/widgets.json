@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "O seu servidor Jellyfin não conseguiu mudar as legendas.",
   "widgets.player.refused_audio": "O seu servidor Jellyfin não conseguiu mudar o áudio.",
   "widgets.player.refused_quality": "O seu servidor Jellyfin não conseguiu mudar a qualidade do vídeo.",
-  "widgets.player.refused_change": "O seu servidor Jellyfin não conseguiu aplicar esta alteração."
+  "widgets.player.refused_change": "O seu servidor Jellyfin não conseguiu aplicar esta alteração.",
+  "widgets.player.refused_video_transcoding_off": "A transcodificação de vídeo está desativada no seu servidor Jellyfin.",
+  "widgets.player.refused_video_transcoding_limit": "Limite de transcodificação de vídeo atingido no seu servidor Jellyfin.",
+  "widgets.menu.quality_transcoding_off_note": "A transcodificação de vídeo está desativada no seu servidor Jellyfin, pelo que só Original e Automático podem ser reproduzidos.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "A transcodificação de vídeo está desativada no seu servidor Jellyfin, pelo que as legendas escolhidas não podem ser mostradas.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "A transcodificação de vídeo está desativada no seu servidor Jellyfin, pelo que as legendas escolhidas para esta série não podem ser mostradas.",
+  "widgets.reason.stream_limit": "O seu servidor Jellyfin já está a reproduzir o máximo de transmissões permitidas",
+  "widgets.reason.video_transcoding_limit": "O seu servidor Jellyfin já está a transcodificar o máximo de vídeos permitidos",
+  "widgets.reason.video_transcoding_off": "Este vídeo precisa de transcodificação, mas esta está desativada no servidor Jellyfin",
+  "widgets.reason.video_transcoding_off_help": "O proprietário pode permiti-la para o seu utilizador no Painel do Jellyfin, ou experimente Original ou outra versão."
 }

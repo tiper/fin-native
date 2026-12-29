@@ -227,3 +227,50 @@ fn enhancement_fallback_keeps_route_on_2007_and_retries_on_2000_or_audio_copy() 
     assert_eq!(enhancement_fallback(Some(&audio_copy), audio), Fallback::Retry);
 }
 
+#[test]
+fn decision_codes_cause_classifies_stream_limit_and_video_transcoding_refusals() {
+    // 2007 takes precedence over 4010 and over video_remux_only (account cap != server cap).
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_STREAM_LIMIT), transcode: None }.cause(None),
+        RefusalCause::StreamLimit
+    );
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_STREAM_LIMIT), transcode: None }.cause(Some(false)),
+        RefusalCause::StreamLimit
+    );
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_STREAM_LIMIT), transcode: Some(DECISION_VIDEO_TRANSCODE_LIMIT) }
+            .cause(Some(true)),
+        RefusalCause::StreamLimit
+    );
+    // 4010 splits by cached server video_remux_only tristate; unknown stays Unexplained so a cold
+    // boot race before GET / finishes never mislabels a disabled server as a simultaneous limit.
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_UNPLAYABLE), transcode: Some(DECISION_VIDEO_TRANSCODE_LIMIT) }
+            .cause(Some(true)),
+        RefusalCause::VideoTranscodingOff
+    );
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_UNPLAYABLE), transcode: Some(DECISION_VIDEO_TRANSCODE_LIMIT) }
+            .cause(Some(false)),
+        RefusalCause::VideoTranscodingLimit
+    );
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_UNPLAYABLE), transcode: Some(DECISION_VIDEO_TRANSCODE_LIMIT) }
+            .cause(None),
+        RefusalCause::Unexplained
+    );
+    // Other codes / absent codes stay Unexplained.
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_UNPLAYABLE), transcode: Some(4007) }.cause(Some(true)),
+        RefusalCause::Unexplained
+    );
+    assert_eq!(
+        DecisionCodes { general: Some(DECISION_UNPLAYABLE), transcode: None }.cause(Some(true)),
+        RefusalCause::Unexplained
+    );
+    assert_eq!(DecisionCodes::default().cause(Some(true)), RefusalCause::Unexplained);
+    assert_eq!(DecisionCodes::default().cause(Some(false)), RefusalCause::Unexplained);
+    assert_eq!(DecisionCodes::default().cause(None), RefusalCause::Unexplained);
+}
+

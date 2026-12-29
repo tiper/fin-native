@@ -843,7 +843,8 @@ pub fn takes_colour(track: i32) -> Option<bool> {
 }
 
 /// Interpolate the sparse native clock only while it is advancing. Limit extrapolation to
-/// one normal callback interval plus jitter; a stalled decoder must not animate indefinitely.
+/// one normal callback interval plus jitter (`gap_ms`, `player::position_report_gap_ms`); a stalled
+/// decoder must not animate indefinitely.
 #[derive(Default)]
 pub struct Clock {
     anchor: Option<(i64, u32)>,
@@ -851,25 +852,27 @@ pub struct Clock {
     running: bool,
 }
 impl Clock {
-    pub fn sample(&mut self, position_ns: i64, tick_ms: u32, running: bool) -> i64 {
+    pub fn sample(&mut self, position_ns: i64, tick_ms: u32, running: bool, gap_ms: u32) -> i64 {
         let position_ms = position_ns / 1_000_000;
         let continuous = self.running
             && running
             && self
                 .anchor
-                .is_some_and(|(p, _)| position_ms >= p && position_ms.saturating_sub(p) <= 500);
+                .is_some_and(|(p, _)| position_ms >= p && position_ms.saturating_sub(p) <= i64::from(gap_ms) * 2);
         let changed = self.anchor.is_none_or(|(p, _)| p != position_ms);
+        // A pause or a resume between two reports keeps the estimate already drawn: the picture is there.
+        let ahead = if changed { 0 } else { (self.last_ms - position_ms).clamp(0, i64::from(gap_ms)) };
         if changed || running != self.running {
-            self.anchor = Some((position_ms, tick_ms));
+            self.anchor = Some((position_ms, tick_ms.wrapping_sub(ahead as u32)));
         }
         self.running = running;
         let (_, at) = self.anchor.unwrap();
         let projected = position_ms.saturating_add(if running {
-            tick_ms.wrapping_sub(at).min(250) as i64
+            i64::from(tick_ms.wrapping_sub(at).min(gap_ms))
         } else {
-            0
+            ahead
         });
-        // Never extrapolate across a discontinuity or a pause. Ordinary callback jitter may
+        // Never extrapolate across a discontinuity, nor on through a pause. Ordinary callback jitter may
         // put the fresh anchor just behind the prior estimate; hold rather than rewind a fade.
         self.last_ms = if continuous {
             projected.max(self.last_ms)
@@ -1601,22 +1604,52 @@ mod tests {
     #[test]
     fn callback_jitter_never_rewinds_on_the_following_tick() {
         let mut c = Clock::default();
-        assert_eq!(c.sample(1_000_000_000, 0, true), 1000);
-        assert_eq!(c.sample(1_000_000_000, 250, true), 1250);
-        assert_eq!(c.sample(1_200_000_000, 250, true), 1250);
-        assert_eq!(c.sample(1_200_000_000, 266, true), 1250);
-        assert_eq!(c.sample(1_200_000_000, 316, true), 1266);
+        assert_eq!(c.sample(1_000_000_000, 0, true, 250), 1000);
+        assert_eq!(c.sample(1_000_000_000, 250, true, 250), 1250);
+        assert_eq!(c.sample(1_200_000_000, 250, true, 250), 1250);
+        assert_eq!(c.sample(1_200_000_000, 266, true, 250), 1250);
+        assert_eq!(c.sample(1_200_000_000, 316, true, 250), 1266);
     }
     #[test]
     fn interpolation_advances_between_callbacks_and_stops_when_paused_or_stalled() {
         let mut c = Clock::default();
-        assert_eq!(c.sample(1_000_000_000, 0, true), 1000);
-        assert_eq!(c.sample(1_000_000_000, 80, true), 1080);
-        assert_eq!(c.sample(1_000_000_000, 900, true), 1250);
-        assert_eq!(c.sample(1_000_000_000, 1000, false), 1000);
-        assert_eq!(c.sample(1_000_000_000, 2000, false), 1000);
-        assert_eq!(c.sample(20_000_000_000, 2100, true), 20000);
-        assert_eq!(c.sample(2_000_000_000, 2200, true), 2000);
+        assert_eq!(c.sample(1_000_000_000, 0, true, 250), 1000);
+        assert_eq!(c.sample(1_000_000_000, 80, true, 250), 1080);
+        assert_eq!(c.sample(1_000_000_000, 900, true, 250), 1250);
+        assert_eq!(c.sample(1_000_000_000, 1000, false, 250), 1250, "a pause holds the picture's estimate");
+        assert_eq!(c.sample(1_000_000_000, 2000, false, 250), 1250);
+        assert_eq!(c.sample(20_000_000_000, 2100, true, 250), 20000);
+        assert_eq!(c.sample(2_000_000_000, 2200, true, 250), 2000);
+    }
+
+    /// The LG service reports nothing while paused: the subtitle stays with the frozen picture, runs on from
+    /// there on resume, and a report or a seek during the pause still wins.
+    #[test]
+    fn a_pause_between_two_reports_neither_rewinds_nor_restarts_the_clock() {
+        let mut c = Clock::default();
+        assert_eq!(c.sample(10_000_000_000, 0, true, 1_250), 10_000);
+        assert_eq!(c.sample(10_000_000_000, 900, true, 1_250), 10_900);
+        assert_eq!(c.sample(10_000_000_000, 916, false, 1_250), 10_900);
+        assert_eq!(c.sample(10_000_000_000, 60_000, false, 1_250), 10_900);
+        assert_eq!(c.sample(10_000_000_000, 60_016, true, 1_250), 10_900, "resume");
+        assert_eq!(c.sample(10_000_000_000, 60_116, true, 1_250), 11_000);
+        assert_eq!(c.sample(10_000_000_000, 70_000, true, 1_250), 11_250, "still one report interval at most");
+        assert_eq!(c.sample(10_000_000_000, 70_016, false, 1_250), 11_250);
+        assert_eq!(c.sample(4_000_000_000, 70_032, false, 1_250), 4_000, "a seek while paused");
+        assert_eq!(c.sample(4_000_000_000, 70_048, true, 1_250), 4_000);
+    }
+
+    /// A clock reported once a second (the LG media service) runs through to the next report without
+    /// stepping back, and still stops when the reports do.
+    #[test]
+    fn a_once_a_second_clock_runs_through_to_its_next_report() {
+        let mut c = Clock::default();
+        assert_eq!(c.sample(1_000_000_000, 0, true, 1_250), 1000);
+        assert_eq!(c.sample(1_000_000_000, 900, true, 1_250), 1900);
+        assert_eq!(c.sample(1_990_000_000, 1000, true, 1_250), 2000 - 10);
+        assert_eq!(c.sample(1_990_000_000, 1020, true, 1_250), 2010);
+        assert_eq!(c.sample(1_990_000_000, 9_000, true, 1_250), 3240, "a stall stops it");
+        assert_eq!(c.sample(1_990_000_000, 9_100, false, 1_250), 3240, "and a pause holds it there");
     }
 
     // ---- Source.origin and TrackHeader::{Authored, Text(dialect)} (plan §1.5) ----

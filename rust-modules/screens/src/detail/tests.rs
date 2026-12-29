@@ -207,6 +207,9 @@ pub(super) fn bare_held(sid: ServerId, rk: &str) -> DetailScreen {
         season_metrics: season::Metrics::new(),
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
+        opener_art: String::new(),
+        title_only: Default::default(),
+        backdrop_phase: Default::default(),
         selected: {
             let pms_state = plx_data::pms::PmsState::default();
             plx_data::pms::movie(&pms_state, plx_data::pms::index_of_rk(&pms_state, sid, rk).max(0) as usize)
@@ -6426,4 +6429,42 @@ fn the_play_pill_reads_disabled_when_no_playback_driver_is_composed() {
     }
     assert_eq!(inks[1], Some(plx_ui::theme::INK_DISABLED), "no driver: the disabled ink");
     assert!(inks[0].is_some() && inks[0] != inks[1], "a driver composed: the ordinary ink");
+}
+
+#[test]
+fn a_movie_outside_home_uses_the_opener_until_its_own_metadata_arrives() {
+    let mut page = DetailScreen::new(EntryId(7), ServerId::UNSET, "movie".into(),
+        plx_data::pms::HubsSnapshot::empty_for_test().view());
+    page.opener_art = "/movie/art".into();
+    assert_eq!(page.art_identity(None), (ServerId::UNSET, "/movie/art"));
+    let item = Detail { sid: ServerId::UNSET, art: "/movie/art/new".into(), ..Default::default() };
+    assert_eq!(page.art_identity(Some(&item)), (ServerId::UNSET, "/movie/art/new"));
+}
+
+#[test]
+fn the_episode_opener_uses_its_own_still_before_metadata() {
+    let mut page = DetailScreen::new(EntryId(7), ServerId::UNSET, "ep".into(),
+        plx_data::pms::HubsSnapshot::empty_for_test().view());
+    page.selected = Some(plx_data::pms::PmsMovie {
+        kind: 3, rk: "ep".into(), still: "/ep/still".into(), art: "/show/art".into(),
+        ..Default::default()
+    });
+    assert_eq!(page.art_identity(None).1, "/ep/still");
+}
+
+#[test]
+fn covered_detail_dissolves_art_after_a_missing_capture() {
+    let guard = plx_base::testlock::serial();
+    let page = bare(&guard, ServerId::UNSET, "late");
+    plx_ui::card_motion::begin_frame(300);
+    assert_eq!(page.backdrop_arrival(true), 1.0);
+    assert_eq!(page.backdrop_arrival(false), 0.0);
+    // The snapshot is frozen until the page is painted live again.
+    plx_ui::card_motion::begin_frame(900);
+    assert_eq!(page.backdrop_arrival(true), 0.0);
+    plx_ui::card_motion::begin_frame(940);
+    let partial = page.backdrop_arrival(true);
+    assert!(partial > 0.0 && partial < 1.0);
+    plx_ui::card_motion::begin_frame(1300);
+    assert_eq!(page.backdrop_arrival(true), 1.0);
 }

@@ -920,7 +920,7 @@ the poster worker (`card_art::compose`), never a live logo. The footer's one-lin
 `still_footer::footer_geometry`, the one place its widths are decided (a started episode: `S2 E4 · 38m left` and a bar; an unstarted one: `S2 E1 · New episode` and no bar, the tag kept while the whole text fits). The stills row's heading stands `RowStyle::heading_rise` (`theme::STILL_HEADING_RISE`) above a poster shelf's, joined with the focus lift by `card_row::heading_lift_of`, which `Shelf::heading_lift()` reports to Home and Recommended alike. `Art::Still` supplies the label ground;
 `widgets::still_overlay` draws its labels afterward (a `StillFooter::Shelf` still also its full-bleed resume bar; a
 `StillFooter::Continue` still its one footer line, bar included: on the deck that line stands BELOW the art with no scrim,
-`still_footer::Place::Below`, 8 px under the tile; the Detail strip's stays in the art, `Place::InArt`). Both the artwork and
+`still_footer::Place::Below`, 8 px under the tile, fading in place via `still_footer::FooterFade` so it stays shown on Home's hero page or while the deck row holds focus and hides elsewhere without shifting layout; the Detail strip's stays in the art, `Place::InArt`). Both the artwork and
 its ground participate in backdrop discovery, including texture changes and UV cropping.
 
 - **No card draws an amber ▶.** Nobody read it as "playback starts", and what OK does is now said by the

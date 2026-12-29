@@ -274,5 +274,14 @@
   "widgets.player.refused_subtitles": "A Plex-szerver nem tudta átváltani a feliratot.",
   "widgets.player.refused_audio": "A Plex-szerver nem tudta átváltani a hangot.",
   "widgets.player.refused_quality": "A Plex-szerver nem tudta módosítani a videó minőségét.",
-  "widgets.player.refused_change": "A Plex-szerver nem tudta alkalmazni ezt a módosítást."
+  "widgets.player.refused_change": "A Plex-szerver nem tudta alkalmazni ezt a módosítást.",
+  "widgets.player.refused_video_transcoding_off": "A videótranszkódolás le van tiltva a Plex-szervereden.",
+  "widgets.player.refused_video_transcoding_limit": "A Plex-szerver elérte a videótranszkódolási korlátot.",
+  "widgets.menu.quality_transcoding_off_note": "A videótranszkódolás le van tiltva a Plex-szervereden, így csak az Eredeti és az Automatikus játszható le.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "A videótranszkódolás le van tiltva a Plex-szervereden, így a választott feliratok nem jeleníthetők meg.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "A videótranszkódolás le van tiltva a Plex-szervereden, így a sorozathoz választott feliratok nem jeleníthetők meg.",
+  "widgets.reason.stream_limit": "A Plex-szervered már a megengedett legtöbb adatfolyamot játssza le",
+  "widgets.reason.video_transcoding_limit": "A Plex-szervered már a megengedett legtöbb videót transzkódolja",
+  "widgets.reason.video_transcoding_off": "Ehhez a videóhoz transzkódolás kell, de az le van tiltva a Plex-szervereden",
+  "widgets.reason.video_transcoding_off_help": "A tulajdonos a Plex Beállítások → Átkódoló menüben engedélyezheti, vagy próbáld az Eredeti minőséget vagy másik verziót."
 }

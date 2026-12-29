@@ -6,7 +6,9 @@ went. If you read one section of this file before touching text entry, make it �
 
 **Scope: the user's own servers, and nothing else.** Every result comes from a PMS the account can
 reach. Plex Discover and the "Movies & Shows on Plex" catalog are deliberately absent from the
-results, and the Watchlist is its own strip destination rather than a search scope — see §6.
+results, and the Watchlist is its own strip destination rather than a search scope — see §6. The data
+layer now also asks Plex's catalog for a settled query (§2, "The catalog lane"), and no screen draws
+that lane yet.
 
 ---
 
@@ -261,6 +263,43 @@ setting's (`registry/captions.rs`) and the handle is credited after its details 
 Under posters → Nothing, which draws no details line, there is no annotation either; a still or a
 headshot keeps its own block and its annotation under every setting.
 
+### The catalog lane (discussion #1659): data only, nothing draws it yet
+
+The "On Plex" shelf the discussion asks for, after the servers' shelves, starts as a lane of the
+Search store. `GET {discover}/library/search?query=…&searchTypes=movies,tv&searchProviders=discover&limit=20`
+is `AccountClient::catalog_search` in `rust-modules/plex/src/plex/watchlist.rs`, read through the
+Watchlist's gated transport, so its consent path is the Watchlist's: the dev-build read gate, the
+approved origins, the account headers, and the runner's lease check before the request. Probed live
+on 2026-12-28:
+
+| measured | consequence |
+|---|---|
+| One `SearchResults` group (`id` `external`, "More Ways To Watch"), its `SearchResult[]` of `{score, Metadata}` in relevance order, fuzzy foreign-language matches included ("Mord in den Dünen") | the client flattens `SearchResult[*].Metadata` in wire order and keeps movies and shows once each, in Plex's order; nothing re-ranks them |
+| `limit` counts in total with a floor of 10 (5 answers 10, 30 answers 30), and `X-Plex-Container-Start`/`-Size` are ignored | one request per query: `search::catalog::CATALOG_LIMIT` is 20, registered in `ci/list-caps.ini` as an open reach cap, because the service does not page |
+| `thumb` and `art` are absolute URLs on `image.tmdb.org`, `metadata-static.plex.tv` and `m.media-amazon.com` | the shelf names an art server (`CatalogShelf::art`, the first live server, in roster order, that answered the query) whose photo transcoder renders them, as a person's headshot is rendered |
+| the service needs no token, and `%2C` and a literal comma both work | the request carries the account token anyway, as every call of that transport does |
+
+The lane (`rust-modules/data/src/search/catalog.rs`) asks once per query generation: when the query
+has settled (`terms` passes and the debounce is over) and the Bridge handed the step a plex.tv
+account (`SearchInput::account`, captured with the session in `StoreSessionCapture`; none in a
+recording or a replay), the pump emits one `StoreJob::SearchCatalog` beside the sources' requests.
+Its body asks plex.tv, then asks every live server which of the hits it holds with the Watchlist's
+own guid match (`watchlist::match_on`, over the `GuidLookup` trait), and keeps the rest
+(`hits_of`). That is the dedupe: a title a server holds is already on that server's shelf, and it is
+found by guid, not by title. A hit every server answered absent is `NotOnAnyServer`; one a server
+was silent about is `Unknown`. The answer lands in its own mailbox on the adapter, monotone on the
+generation, and is taken only for the query on screen; a keystroke, a roster or favourites move and
+a reset clear the shelf. The lane is one registered machine (`CatalogLane` in `ci/machines.ini`):
+its one reducer takes the pump, the landing, the refusal and the supersede, and the published shelf
+lives in its `Shown` state. A job the query has moved past stops: before its plex.tv read and before
+each server's guid lookup (which can wait out a connect timeout) it reads the store's generation off
+the adapter (`SearchAdapter::catalog_gen`, moved by every supersede; a reset retires the old
+adapter), and a stale one answers a failed read the lane drops. **The lane never moves anything else**: `State`, "No results" and the
+server shelves neither wait for it nor change for it, and a failed read leaves no shelf and is not
+asked again for that query (a runner refusal is, after the store's `RETRY_FRAMES`). Its publication
+is `SearchSnapshot::catalog`, which `same_publication` compares. The mock's Discover stand-in
+answers the search (`tests/mock_pms.py`; `POST /_mock/discover {"search": "fail"}` fails it).
+
 ---
 
 ## 3. Text entry — the television's own keyboard
@@ -479,8 +518,8 @@ feature with its own client, its own store and its own failure modes — not a w
 The Watchlist did ship, but as a destination of its own: the bookmark tab before the Search pill,
 backed by `plex::watchlist`, `WatchlistStore` and the Watchlist page, with the Discover-only
 `CatalogScreen` for titles no server holds (`docs/watchlist.md`). It reads the account's list, not a
-search; typing a query still searches servers only, and a catalog title never appears among the
-results.
+search. A settled query now also asks Plex's catalog in the data layer (§2, "The catalog lane"), but
+no screen draws that lane yet, so a catalog title still never appears among the results.
 
 What this screen closes, and what it does not, is written up in `docs/parity-gaps.md` under the
 search entries.

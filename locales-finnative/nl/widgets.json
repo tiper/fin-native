@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "Je Jellyfin-server kon de ondertitels niet wijzigen.",
   "widgets.player.refused_audio": "Je Jellyfin-server kon de audio niet wijzigen.",
   "widgets.player.refused_quality": "Je Jellyfin-server kon de videokwaliteit niet wijzigen.",
-  "widgets.player.refused_change": "Je Jellyfin-server kon die wijziging niet toepassen."
+  "widgets.player.refused_change": "Je Jellyfin-server kon die wijziging niet toepassen.",
+  "widgets.player.refused_video_transcoding_off": "Videotranscodering is uitgeschakeld op je Jellyfin-server.",
+  "widgets.player.refused_video_transcoding_limit": "Limiet voor videotranscodering op je Jellyfin-server bereikt.",
+  "widgets.menu.quality_transcoding_off_note": "Videotranscodering is uitgeschakeld op je Jellyfin-server, dus alleen Origineel en Auto kunnen worden afgespeeld.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Videotranscodering is uitgeschakeld op je Jellyfin-server, dus de gekozen ondertitels kunnen niet worden getoond.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Videotranscodering is uitgeschakeld op je Jellyfin-server, dus de voor deze serie gekozen ondertitels kunnen niet worden getoond.",
+  "widgets.reason.stream_limit": "Je Jellyfin-server speelt al het maximale aantal toegestane streams af",
+  "widgets.reason.video_transcoding_limit": "Je Jellyfin-server transcodeert al het maximale aantal toegestane video’s",
+  "widgets.reason.video_transcoding_off": "Deze video vereist transcodering, maar dat is uitgeschakeld op je Jellyfin-server",
+  "widgets.reason.video_transcoding_off_help": "De eigenaar kan dit voor je gebruiker toestaan in het Jellyfin-dashboard, of probeer Origineel of een andere versie."
 }

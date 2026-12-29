@@ -114,6 +114,48 @@ impl Place {
     }
 }
 
+/// Alpha floor below which a faded footer draws nothing at all.
+pub const FOOTER_ALPHA_EPS: f32 = 0.005;
+
+/// **The visibility fade of a Continue Watching deck's below-art footers** (0 hidden, 1 shown),
+/// stepped on the shared appear spring ([`crate::popover::K_APPEAR`]) as decorative motion (no
+/// layout shifts — the row keeps its pitch so the shelf below never jumps). Shared by Home and
+/// Recommended so both landscape Continue Watching decks follow the exact same fade curve and rest
+/// landing.
+#[derive(Clone, Copy)]
+pub struct FooterFade {
+    alpha: crate::Spring,
+}
+
+impl FooterFade {
+    /// Settled at `visible` (1.0 when shown, 0.0 when hidden), with no motion.
+    pub const fn at(visible: bool) -> Self {
+        Self { alpha: crate::Spring::at(if visible { 1.0 } else { 0.0 }) }
+    }
+
+    /// Snap immediately to `visible` (used on restore jumps so a returning page never flashes).
+    pub fn jump(&mut self, visible: bool) {
+        let target = if visible { 1.0 } else { 0.0 };
+        plx_machine::motion::report::decorative(|| self.alpha.jump(target));
+    }
+
+    /// Step the fade toward `visible` by `dt` seconds and land cleanly on exact 0.0 / 1.0.
+    pub fn step(&mut self, visible: bool, dt: f32) {
+        let target = if visible { 1.0 } else { 0.0 };
+        if self.alpha.pos != target || self.alpha.vel != 0.0 {
+            plx_machine::motion::report::decorative(|| {
+                self.alpha.step(target, crate::popover::K_APPEAR, dt);
+                self.alpha.land(target, dt);
+            });
+        }
+    }
+
+    /// The current opacity in `0.0..=1.0`.
+    pub fn alpha(&self) -> f32 {
+        self.alpha.pos.clamp(0.0, 1.0)
+    }
+}
+
 /// What OK does on a Continue Watching card, as the cue that promises it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
@@ -680,7 +722,7 @@ mod tests {
         let _g = plx_base::testlock::serial();
         let card = Rect::new(0.0, 0.0, 420.0, 236.0);
         let m = crate::fixture::FixtureMeasure;
-        let footer = crate::widgets::StillFooter::Continue { cue: Cue::Info, pop: 0.0 };
+        let footer = crate::widgets::StillFooter::Continue { cue: Cue::Info, pop: 0.0, alpha: 1.0 };
         let words = |facts: TileFacts<'_>| {
             crate::draw_census::capture_runs(|| {
                 crate::widgets::still_overlay(Painter::recording(), &facts, card, 12.0, footer, &m)
@@ -722,7 +764,7 @@ mod tests {
         let runs = |facts: TileFacts<'_>, footer: crate::widgets::StillFooter| {
             crate::draw_census::capture_runs(|| crate::widgets::still_overlay(Painter::recording(), &facts, card, 12.0, footer, &m))
         };
-        let cont = crate::widgets::StillFooter::Continue { cue: Cue::Info, pop: 0.0 };
+        let cont = crate::widgets::StillFooter::Continue { cue: Cue::Info, pop: 0.0, alpha: 1.0 };
         let started = TileFacts {
             show_title: "Severance",
             season_index: 2,
@@ -754,6 +796,96 @@ mod tests {
         // a film names itself by its own title
         let film = TileFacts { title: "Heat", deck: Some(DeckArt::default()), ..Default::default() };
         assert_eq!(runs(film, cont).iter().filter(|run| run.text == "Heat").count(), 1);
+    }
+
+    /// **Fading a Continue Watching footer hides the entire below-art line (text, cue and progress
+    /// bar) while leaving the art's own in-art type title at full strength.**
+    #[test]
+    fn fading_a_continue_watching_footer_hides_below_art_line_and_keeps_in_art_title() {
+        use crate::tile::{DeckArt, Resume, TileFacts};
+        let _g = plx_base::testlock::serial();
+        let card = Rect::new(100.0, 50.0, 420.0, 236.0);
+        let m = crate::fixture::FixtureMeasure;
+        let started = TileFacts {
+            show_title: "Severance",
+            season_index: 2,
+            ep_index: 4,
+            resume: Some(Resume { frac: 0.4, left_ms: 38 * 60_000 }),
+            deck: Some(DeckArt::default()),
+            ..Default::default()
+        };
+        let covered = TileFacts { deck: Some(DeckArt { cover: "/plx/cover/x", card: "" }), ..started };
+
+        let hidden = crate::widgets::StillFooter::Continue { cue: Cue::Play, pop: 1.0, alpha: 0.0 };
+        let bare_runs = crate::draw_census::capture_runs(|| {
+            crate::widgets::still_overlay(Painter::recording(), &started, card, 12.0, hidden, &m)
+        });
+        assert_eq!(bare_runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["Severance"],
+            "the in-art type title stays when the footer hides");
+        assert!((bare_runs[0].ink[3] - theme::TEXT_PRIMARY[3]).abs() < EPS, "in-art title stays at full alpha");
+
+        let covered_runs = crate::draw_census::capture_runs(|| {
+            crate::widgets::still_overlay(Painter::recording(), &covered, card, 12.0, hidden, &m)
+        });
+        assert!(covered_runs.is_empty(), "hidden footer draws no text on a covered deck card: {covered_runs:?}");
+
+        let covered_icons = crate::draw_census::capture_icons(|| {
+            crate::widgets::still_overlay(Painter::recording(), &covered, card, 12.0, hidden, &m)
+        });
+        assert!(covered_icons.is_empty(), "hidden footer draws no cue icon: {covered_icons:?}");
+
+        let covered_bars: Vec<_> = crate::draw_census::capture_inks(|| {
+            crate::widgets::still_overlay(Painter::recording(), &covered, card, 12.0, hidden, &m)
+        })
+        .into_iter()
+        .filter(|(tag, r, _)| *tag == 2 && r.y > card.y + card.h)
+        .collect();
+        assert!(covered_bars.is_empty(), "hidden footer draws no progress bar below the tile: {covered_bars:?}");
+
+        let full = crate::widgets::StillFooter::Continue { cue: Cue::Play, pop: 0.0, alpha: 1.0 };
+        let half = crate::widgets::StillFooter::Continue { cue: Cue::Play, pop: 0.0, alpha: 0.5 };
+        let full_runs = crate::draw_census::capture_runs(|| {
+            crate::widgets::still_overlay(Painter::recording(), &covered, card, 12.0, full, &m)
+        });
+        let half_runs = crate::draw_census::capture_runs(|| {
+            crate::widgets::still_overlay(Painter::recording(), &covered, card, 12.0, half, &m)
+        });
+        assert_eq!(full_runs.len(), half_runs.len());
+        for (a, b) in full_runs.iter().zip(half_runs.iter()) {
+            assert!((b.ink[3] - a.ink[3] * 0.5).abs() < EPS, "footer alpha scales ink linearly: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn footer_fade_springs_to_exact_rest_as_decorative_motion() {
+        use plx_machine::motion::report::{frame_begin, page_layout_moving, page_moving, reset_for_test};
+        let _g = plx_base::testlock::serial();
+        reset_for_test();
+        let mut fade = FooterFade::at(true);
+        assert_eq!(fade.alpha(), 1.0);
+
+        let dt = 1.0 / 60.0;
+        frame_begin(dt);
+        fade.step(true, dt);
+        assert!(!page_moving(), "already settled at 1.0 reports no motion");
+
+        frame_begin(dt);
+        fade.step(false, dt);
+        assert!(page_moving(), "starting fade out wakes the present gate");
+        assert!(!page_layout_moving(), "footer fade is decorative and never marks layout moving");
+        assert!(fade.alpha() < 1.0 && fade.alpha() > 0.0, "mid-fade alpha: {}", fade.alpha());
+
+        for _ in 0..90 {
+            frame_begin(dt);
+            fade.step(false, dt);
+        }
+        assert_eq!(fade.alpha(), 0.0, "fade out lands on exact 0.0");
+        frame_begin(dt);
+        fade.step(false, dt);
+        assert!(!page_moving(), "settled at 0.0 lets the gate sleep");
+
+        fade.jump(true);
+        assert_eq!(fade.alpha(), 1.0, "jump snaps immediately to 1.0");
     }
 
     #[test]

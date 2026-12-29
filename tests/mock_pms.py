@@ -244,6 +244,17 @@ direct-play probe (`directPlay=1`) is answered as ever. It is how the app's last
 audio decode after every conversion was refused, S4) is reached on a television; flippable live
 through `POST /_mock/config` (`{"refuse_conversions": true}`).
 
+`--video-remux-only` models PMS *Settings → Transcoder → Disable video stream transcoding*
+(`TranscoderCanOnlyRemuxVideo=1`, `docs/pms-api.md` §6b): `GET /` (never `/identity`) includes
+`transcoderVideoRemuxOnly: true`, and any library `/decision` with `directPlay=0` that asks for a
+video re-encode (`directStream=0`, `subtitles=burn`, `videoResolution`, or `maxVideoBitrate`)
+answers `generalDecisionCode=2000` / `transcodeDecisionCode=4010` with PMS's simultaneous-limit
+text, while a plain copy remux (`directPlay=0&directStream=1&directStreamAudio=1`, no caps) still
+answers `1000`. `--video-transcode-limit` returns the identical `2000`/`4010` refusal on video
+re-encodes WITHOUT setting `transcoderVideoRemuxOnly` on `GET /` (modelling a busy simultaneous
+video-transcode cap). Both are flippable live via `POST /_mock/config`
+(`{"video_remux_only": true, "video_transcode_limit": false}`).
+
 Five fixed fixture movies (own section id 3, so ordinary section/rail counts and hashes over
 sections 1/2 are untouched, but each is reachable directly at its ratingKey) exercise the offering
 and fallback rules:
@@ -2663,6 +2674,15 @@ class DiscoverFixture:
     Two catalog titles (15, 16) are NOT listed, so a bookmark press on a catalog page can add them.
     `POST /_mock/discover {"list": "empty"|"movies_only"|"default"}` resets the list (the Watchlist
     capture recipe, tests/scenarios/watchlist_captures.json): empty, the movies among the 14, or all 14.
+
+    It also answers Plex's catalog search, the Search screen's catalog lane (discussion #1659):
+    `GET /library/search?searchProviders=discover&query=...&searchTypes=movies,tv&limit=N`, ONLY when
+    `searchProviders=discover` is asked for (a PMS's own `/library/search`, the typed lanes' read,
+    falls through to the PMS route). It matches over the fixture catalog with `search_matcher`, so
+    the titles this mock PMS holds (1-7) come back too and the app must drop them by guid, in the
+    fixture's order, in the wire shape probed live on 2026-12-28 (one `SearchResults` group, its
+    `SearchResult[]` of `{score, Metadata}`, absolute `thumb` URLs, `limit` counted in total with a
+    floor of 10, no paging). `POST /_mock/discover {"search": "fail"}` makes it answer 503.
     """
 
     # (kind, title, year, date, released, held_by_pms). A future date is far enough out to stay
@@ -2708,6 +2728,7 @@ class DiscoverFixture:
         self.order = [(c["hex"], self.BASE_ADDED_AT - n * 86_400)
                       for n, c in enumerate(self.catalog[:self.LISTED])]
         self.guid_lookup_fails = False
+        self.search_fails = False  # `{"search": "fail"}`: the catalog search answers 503
         self.pms_fails = False  # `{"pms": "fail"}`: the PMS side answers 503 (the server-offline capture)
         # `--cw-art-fixture`: where the mock's own art is reachable from the app (`serve` sets it), the
         # host of the absolute `coverArt` URLs a title's `Image[]` carries.
@@ -2754,11 +2775,42 @@ class DiscoverFixture:
                                     librarySectionID="watchlist", librarySectionTitle="Watchlist",
                                     Metadata=page)
 
+    # What a `searchTypes` entry asks the catalog search for.
+    SEARCH_TYPES = {"movies": "movie", "tv": "show"}
+
+    def _catalog_search(self, q):
+        """The catalog search's answer for `q` (see the class doc): every fixture title of an asked
+        kind whose title `search_matcher` finds, in fixture order, cut at `limit` with the
+        service's floor of 10 (a missing or unreadable `limit` reads as that floor, an assumption:
+        the real default was not measured)."""
+        kinds = {self.SEARCH_TYPES[t] for t in q.get("searchTypes", "").split(",") if t in self.SEARCH_TYPES}
+        lim = q.get("limit", "")
+        limit = max(10, int(lim)) if lim.isdigit() else 10
+        hits = search_matcher(q.get("query", ""))
+        with self.lock:
+            found = [c for c in self.catalog if c["kind"] in kinds and hits(c["title"])][:limit]
+        rows = []
+        for n, c in enumerate(found):
+            e = self._entry(c)
+            e.update({"thumb": f"{self.art_base}/library/metadata/{c['hex']}/thumb/1",
+                      "slug": c["titleSort"].replace(" ", "-"), "source": "provider://tv.plex.provider.metadata"})
+            rows.append({"score": round(0.99 - n * 0.01, 2), "Metadata": e})
+        return self._container(size=len(rows), identifier="tv.plex.provider.discover", suggestedTerms=[],
+                               SearchResults=[{"id": "external", "title": "More Ways To Watch",
+                                               "size": len(rows), "SearchResult": rows}])
+
     def handle(self, method, p, q, headers, lib):
         """`(status, content_type, bytes)` for a Discover path, or None when `p` is not one."""
         segs = [s for s in p.split("/") if s]
         j = lambda obj, status=200: (status, "application/json", json.dumps(obj).encode())
         hexid = lambda s: len(s) == 24 and all(ch in "0123456789abcdef" for ch in s.lower())
+        if p == "/library/search" and q.get("searchProviders") == "discover":
+            # Plex's catalog search; without the provider this is the PMS's own route, below.
+            if method != "GET":
+                return j({"error": "method not allowed"}, 405)
+            if self.search_fails:
+                return j({"error": "unavailable"}, 503)
+            return j(self._catalog_search(q))
         if (len(segs) == 4 and segs[:3] == ["library", "sections", "watchlist"]
                 and segs[3] in ("all", "released")):
             if method != "GET":
@@ -2945,13 +2997,16 @@ class DiscoverFixture:
             self.order = [(c["hex"], self.BASE_ADDED_AT - n * 86_400) for n, c in enumerate(base)]
 
     def configure(self, patch, lib=None):
-        """`POST /_mock/discover`: `{"guid_lookup": "fail"|"ok"}` and/or
-        `{"list": "default"|"empty"|"movies_only"|"first_movie_off"}` (the list reset; the capture recipe)."""
-        keys = {"guid_lookup", "list", "guids", "pms", "episode_shows"}
+        """`POST /_mock/discover`: `{"guid_lookup": "fail"|"ok"}`, `{"search": "fail"|"ok"}` (the catalog
+        search) and/or `{"list": "default"|"empty"|"movies_only"|"first_movie_off"}` (the list reset; the
+        capture recipe)."""
+        keys = {"guid_lookup", "list", "guids", "pms", "episode_shows", "search"}
         if not isinstance(patch, dict) or not patch or set(patch) - keys:
-            return 400, {"error": "need {guid_lookup: fail|ok}, {list: default|empty|movies_only|first_movie_off} and/or {guids: all} and/or {episode_shows: catalog}"}
+            return 400, {"error": "need {guid_lookup: fail|ok}, {search: fail|ok}, {list: default|empty|movies_only|first_movie_off} and/or {guids: all} and/or {episode_shows: catalog}"}
         if "pms" in patch and patch["pms"] not in ("fail", "ok"):
             return 400, {"error": "pms is fail or ok"}
+        if "search" in patch and patch["search"] not in ("fail", "ok"):
+            return 400, {"error": "search is fail or ok"}
         if "guids" in patch and patch["guids"] != "all":
             return 400, {"error": "guids is all"}
         if "episode_shows" in patch and patch["episode_shows"] != "catalog":
@@ -2962,6 +3017,8 @@ class DiscoverFixture:
             return 400, {"error": "list is default, empty, movies_only or first_movie_off"}
         if "pms" in patch:
             self.pms_fails = patch["pms"] == "fail"
+        if "search" in patch:
+            self.search_fails = patch["search"] == "fail"
         if "guid_lookup" in patch:
             self.guid_lookup_fails = patch["guid_lookup"] == "fail"
         if "list" in patch:
@@ -3484,6 +3541,11 @@ class MockPms:
         # `--refuse-conversions`: every /decision asking the server to convert (`directPlay=0`) is
         # refused with generalDecisionCode=2000; a direct-play probe is unaffected.
         self.refuse_conversions = False
+        # `--video-remux-only` / `--video-transcode-limit` (`docs/pms-api.md` §6b): refuse library
+        # `/decision` video re-encodes with 2000/4010 while allowing copy remuxes; only
+        # `video_remux_only` advertises `transcoderVideoRemuxOnly: true` on `GET /`.
+        self.video_remux_only = False
+        self.video_transcode_limit = False
         # `--transcode-fixture PATH`: serve this file (Range/206 supported) for every
         # /video/:/transcode/universal/start* request instead of the plain 404.
         self.transcode_fixture = None
@@ -3909,7 +3971,7 @@ class MockPms:
                 return j({"error": "invalid JSON body"}, 400)
             if not isinstance(patch, dict):
                 return j({"error": "body must be a JSON object"}, 400)
-            allowed = {"refuse_enhancements", "ignore_enhancements", "refuse_conversions", "plex_pass", "viewer_intro_skip", "viewer_credits_skip", "allow_media_deletion", "refuse_media_deletion", "fail_media_deletion"}
+            allowed = {"refuse_enhancements", "ignore_enhancements", "refuse_conversions", "video_remux_only", "video_transcode_limit", "plex_pass", "viewer_intro_skip", "viewer_credits_skip", "allow_media_deletion", "refuse_media_deletion", "fail_media_deletion"}
             unknown = set(patch) - allowed
             if unknown:
                 return j({"error": f"unknown config key(s): {sorted(unknown)}"}, 400)
@@ -4040,10 +4102,11 @@ class MockPms:
             return j(rows)
         catalog = isinstance(lib, CatalogLibrary)
         if p == "/" or p == "/identity":
+            extra = {"transcoderVideoRemuxOnly": True} if (p == "/" and self.video_remux_only) else {}
             return j(self.container(machineIdentifier=lib.machine, friendlyName=lib.friendly,
                                     version="1.41.0.0000-synthetic",
                                     myPlexSubscription=self.plex_pass, allowMediaDeletion=self.allow_media_deletion,
-                                    platform="Linux", myPlex=True))
+                                    platform="Linux", myPlex=True, **extra))
         if method == "DELETE" and len(segs) == 3 and segs[:2] == ["library", "metadata"]:
             if not self.allow_media_deletion or self.refuse_media_deletion:
                 return j({"error": "deletion not permitted"}, 403)
@@ -4441,6 +4504,24 @@ class MockPms:
                     transcodeDecisionCode=4020,
                     transcodeDecisionText="Server declined the conversion.",
                     mdeDecisionCode=2000, Metadata=[]))
+            # `--video-remux-only` / `--video-transcode-limit` (`docs/pms-api.md` §6b): refuse
+            # library `/decision` requests that ask to re-encode the video with PMS's 2000/4010
+            # pair, while letting plain copy remuxes (`directPlay=0&directStream=1`, no caps/burn)
+            # succeed with 1000.
+            if (self.video_remux_only or self.video_transcode_limit) and q.get("directPlay") == "0":
+                asks_video_transcode = (
+                    q.get("directStream") == "0"
+                    or q.get("subtitles") == "burn"
+                    or bool(q.get("videoResolution"))
+                    or bool(q.get("maxVideoBitrate"))
+                )
+                if asks_video_transcode:
+                    return j(self.container(
+                        generalDecisionCode=2000,
+                        generalDecisionText="Neither direct play nor conversion is available.",
+                        transcodeDecisionCode=4010,
+                        transcodeDecisionText="Cannot convert this item. The server has reached its configured limit for maximum simultaneous video transcodes.",
+                        mdeDecisionCode=2000, Metadata=[]))
             # #266: a LIVE boostDialog=1 or normalizeLoudness=1 — a `0` or absent param is
             # byte-identical to the branches below, untouched. Measured against PMS 1.43.4 with
             # Plex Pass (design plan M1/M2): whether the request shape was the remux one
@@ -4847,7 +4928,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           plaintext_only_lan=False, advertise_ip=None, advertise_port=None, insecure_fail_mode="handshake",
           authorize_after=None, plex_pass=True, loudness_analysis=True,
           refuse_enhancements=False, ignore_enhancements=False, transcode_fixture=None,
-          refuse_conversions=False, cut_part_after=None, part_range_answers_200=False,
+          refuse_conversions=False, video_remux_only=False, video_transcode_limit=False,
+          cut_part_after=None, part_range_answers_200=False,
           home_hubs=0, home_seasons=False, section_hubs=0, section_hubs_linked=0, decision_delay_ms=0,
           home_users=1, second_account=False, link=(), link_faults=(), shows=6, seasons=2, episodes=6,
           resume_fixture=False, media_next_episode=False, next_episode_remux=False,
@@ -4942,6 +5024,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
     pms.refuse_enhancements = refuse_enhancements
     pms.ignore_enhancements = ignore_enhancements
     pms.refuse_conversions = refuse_conversions
+    pms.video_remux_only = video_remux_only
+    pms.video_transcode_limit = video_transcode_limit
     pms.transcode_fixture = pathlib.Path(transcode_fixture) if transcode_fixture else None
     pms.cut_part_after = cut_part_after
     pms.part_range_answers_200 = part_range_answers_200
@@ -5927,6 +6011,14 @@ def main():
                     help="S4: every /decision that asks the server to convert (directPlay=0) gets the "
                          "server-refusal shape (generalDecisionCode=2000); the direct-play probe is "
                          "answered as ever; also flippable live via POST /_mock/config")
+    ap.add_argument("--video-remux-only", action="store_true",
+                    help="model PMS 'Disable video stream transcoding': emit transcoderVideoRemuxOnly=true "
+                         "on GET / only and answer video-re-encode /decision requests with 2000/4010 while "
+                         "allowing plain copy remuxes; also flippable live via POST /_mock/config")
+    ap.add_argument("--video-transcode-limit", action="store_true",
+                    help="model a busy simultaneous video-transcode cap: answer video-re-encode /decision "
+                         "requests with 2000/4010 without emitting transcoderVideoRemuxOnly on GET /; "
+                         "also flippable live via POST /_mock/config")
     ap.add_argument("--ignore-enhancements", action="store_true",
                     help="#266: a live boostDialog=1/normalizeLoudness=1 is accepted but the "
                          "audio decision stays \"copy\" — an old server that does not act on the "
@@ -6080,6 +6172,8 @@ def main():
                          refuse_enhancements=a.refuse_enhancements,
                          ignore_enhancements=a.ignore_enhancements,
                          refuse_conversions=a.refuse_conversions,
+                         video_remux_only=a.video_remux_only,
+                         video_transcode_limit=a.video_transcode_limit,
                          transcode_fixture=a.transcode_fixture,
                          cut_part_after=a.cut_part_after,
                          part_range_answers_200=a.part_range_answers_200, home_hubs=a.home_hubs,

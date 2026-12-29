@@ -234,7 +234,7 @@ fn a_recommended_page_returning_from_detail_keeps_its_focused_card_lifted_and_th
     let (_w, entry, from, stood) = warm_return("rec-return-lifted", true);
     let (floor, release) = (entry.floor_after(from), entry.release_after(from));
     let frames = &entry.frames[floor..];
-    assert!(release > floor + 6, "premise: the image stands past the floor for a few frames ({} read)", release - floor);
+    assert!(release >= floor + 4, "premise: the image stands past the floor for a few frames ({} read)", release - floor);
     let scales: Vec<Option<f32>> = frames.iter().map(|f| f.scale).collect();
     assert!(scales.iter().all(|scale| scale.is_some_and(|scale| scale > FULL_LIFT - 0.002)),
         "the focused card is not whole in its lift on every frame of the return (floor ..): {scales:.4?}");

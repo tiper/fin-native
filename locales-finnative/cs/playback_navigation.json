@@ -1,0 +1,4 @@
+{
+  "settings.playback.dolby_vision.copy": "Automaticky použije Dolby Vision, pokud ho TV podporuje. Vypnuto přehraje vrstvu HDR10. Soubory bez vrstvy HDR10 převede server Jellyfin a nemusí se přehrát.",
+  "settings.playback.remote_control.copy": "Umožní aplikacím Jellyfin na vašem serveru najít tuto TV a ovládat přehrávání. Vypnutím zakážete vyhledávání a vzdálené příkazy."
+}

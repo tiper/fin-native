@@ -128,6 +128,9 @@ pub struct SubtitleRoute {
     /// A subtitle chosen ahead of playback (remembered for the show, or explicitly picked on Detail)
     /// could not be shown on this copy remux: one inert note closes the first group.
     pub withheld: Option<plx_media::route::SubtitleWithheld>,
+    /// Whether video transcoding is disabled on the playing item's Plex server
+    /// (`plx_media::route::cur_video_remux_only`). Refines the withheld-subtitle note copy.
+    pub transcoding_off: bool,
 }
 
 /// **The context a page's rows are built for**: what every page reads, the checked audio and subtitle.
@@ -312,11 +315,18 @@ pub fn subtitles_page(cx: &TrackCx<'_>, model: &SubModel, route: Option<&Subtitl
             }
         });
         let withheld = route.and_then(|r| r.withheld);
-        let out = match (at, withheld) {
-            (0, Some(plx_media::route::SubtitleWithheld::Remembered)) => {
+        let transcoding_off = route.is_some_and(|r| r.transcoding_off);
+        let out = match (at, withheld, transcoding_off) {
+            (0, Some(plx_media::route::SubtitleWithheld::Remembered), true) => {
+                out.note(msg::widgets_tracks_sub_remembered_transcoding_off_note())
+            }
+            (0, Some(plx_media::route::SubtitleWithheld::Remembered), false) => {
                 out.note(msg::widgets_tracks_sub_remembered_note())
             }
-            (0, Some(plx_media::route::SubtitleWithheld::Preselected)) => {
+            (0, Some(plx_media::route::SubtitleWithheld::Preselected), true) => {
+                out.note(msg::widgets_tracks_sub_selected_transcoding_off_note())
+            }
+            (0, Some(plx_media::route::SubtitleWithheld::Preselected), false) => {
                 out.note(msg::widgets_tracks_sub_selected_note())
             }
             _ => out,

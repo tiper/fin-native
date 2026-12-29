@@ -41,5 +41,6 @@ pub use flight::{
     take_ready_recovery_flight, ReadyFlight, RecoveryLanding, RecoveryVerdict, SeekVerdict,
 };
 pub use plan::*;
+pub(crate) use plan::{DECISION_STREAM_LIMIT, DECISION_UNPLAYABLE, DECISION_VIDEO_TRANSCODE_LIMIT};
 pub use prefs::*;
 pub use track_memory::{forced_only_language, forced_only_pick, memo_of_audio, memo_of_subtitle, subtitle_pick_changed, SubMode, TrackContext};

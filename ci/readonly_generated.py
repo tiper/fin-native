@@ -13,7 +13,7 @@ import re
 from readonly_dependencies import _local_sha, _sha, _json, _manifest_paths, _configs, _workspace_hashes, WORKSPACE_HASHING
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'platform-generated-enums.json'
-CERTIFICATE_SHA256 = '23e9a144cc53d0de07ce9b52665416174de7e83e42b2ced177d2dae4f2c4f381'
+CERTIFICATE_SHA256 = 'ed07e57fd14ac909e064307485abeef4530ba6ce0c13f9fedfc15715949493b2'
 SOURCES = ['os/Cargo.toml', 'os/src/lib.rs', 'os/src/i18n/mod.rs',
            'os/build.rs', 'os/build_support/catalog.rs', 'build_support/install_identities.rs',
            'machine/src/lib.rs', 'machine/src/machine.rs']
@@ -43,8 +43,9 @@ I18N_SOURCES = ['40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f4
                 'e2bf6873ecd8f95814780d6aadded307565d2be6b158d458fb9f240df9e2e5f7',
                 'bfc9f05064533a745820ef658179be513a3f9366097fbbe3034f2aec9a76c31e',
                 '89293a2ece7b5d609e9e5fe603d0de9b4f3813ae886b2758e9c9eb4ec7efd03e',
+                '21a17df5ce1a0fb49259f2c94d21cefec06971660f22d3da370b3f8bf407ee86',
                 # FinNative: only CONTRIBUTE_URL names the fork.
-                'be82801ac1069d6a14b28fe24858f52521a961f0e2068d97f87a1b5f8bc1e865']
+                '8ae3f8197fe891bab957a04a1e78520580d4bc938df96fcd7dfbc9eccfcb90a6']
 
 def source_hashes(root):
     sources = {p: _local_sha((root / p).read_bytes()) for p in SOURCES}
@@ -86,7 +87,8 @@ def produce_certificate(root):
                        'UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations',
                        'Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged',
                        'Simplified Chinese: catalog rows and month-name tables, plus the HUD measure\'s CJK fallback; generated enum template and include namespace unchanged',
-                       'Korean: catalog rows and month-name tables, plus the Kore script tag; generated enum template and include namespace unchanged'],
+                       'Korean: catalog rows and month-name tables, plus the Kore script tag; generated enum template and include namespace unchanged',
+                       'Czech: catalog row and month-name tables; generated enum template and include namespace unchanged'],
             'assumptions': __doc__.splitlines()}
 
 

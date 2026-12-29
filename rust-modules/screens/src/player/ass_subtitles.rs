@@ -60,6 +60,7 @@ impl AssSubtitles {
             position_ns,
             now,
             plx_media::player::is_playing(ps),
+            plx_media::player::position_report_gap_ms(ps),
         );
         let clock = clock.saturating_sub(plx_media::player::subtitle_offset_ms());
         let (viewport, (coded_w, coded_h)) = frame_geometry(

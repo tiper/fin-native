@@ -962,23 +962,21 @@ pub(crate) fn drain_uri_track_fallbacks(ps: &mut plx_media::route::PlaybackSessi
 
 /// Whether a URI subtitle pick must re-resolve instead of committing through the live driver.
 /// Off names no native track and is carried when the driver supports `subtitle_off`. An external
-/// sidecar also names no native track and is carried when the driver delivers captions and
-/// supports `subtitle_off` (turning embedded cues Off while `player::sidecar` draws the file).
+/// sidecar (`(key, codec)`) also names no native track and is carried when the app can draw it and the
+/// driver supports `subtitle_off` (turning embedded cues Off while `player::sidecar` draws the file).
 fn uri_subtitle_needs_sync(
     ps: &plx_media::route::PlaybackSession,
     pa: &plx_media::player::adapter::PlayerAdapter,
     render_ordinal: i32,
     stream_id: i64,
-    sidecar_key: Option<&str>,
+    sidecar_file: Option<(&str, &str)>,
 ) -> bool {
-    let off = stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
+    let off = stream_id == 0 && sidecar_file.is_none() && pa.uri_supports_subtitle_off();
     let sidecar = stream_id > 0
-        && sidecar_key.is_some_and(|key| !key.is_empty())
-        && pa.uri_delivers_captions()
-        && pa.uri_supports_subtitle_off();
+        && sidecar_file.is_some_and(|(key, codec)| !key.is_empty() && pa.uri_carries_sidecar(codec));
     !(off || sidecar)
         && (render_ordinal < 0
-            || sidecar_key.is_some()
+            || sidecar_file.is_some()
             || pa.uri_maps_track(ps, plx_playback_contract::TrackKind::Subtitle, stream_id)
                 == Some(false))
 }
@@ -1042,7 +1040,8 @@ pub(crate) fn commit_track(
         // (`route::commit_subtitle_and_sidecar`): the sidecar policy lives beside the track memory's.
         TrackCommit::Subtitle { render_ordinal, stream_id, sidecar_key, sidecar_codec, memo } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
-                if uri_subtitle_needs_sync(ps, pa, render_ordinal, stream_id, sidecar_key.as_deref())
+                if uri_subtitle_needs_sync(ps, pa, render_ordinal, stream_id,
+                        sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str())))
                     || !pa.commit_subtitle_track(ps, render_ordinal, stream_id,
                         sidecar_key.clone(), sidecar_codec.clone(), memo.clone()) {
                     let mode = if stream_id == 0 { plx_media::route::SubMode::Off }
@@ -1157,7 +1156,7 @@ pub(crate) fn commit_track_pair(
                 pa,
                 *render_ordinal,
                 *stream_id,
-                sidecar_key.as_deref(),
+                sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str())),
             );
             if audio_needs_sync || sub_needs_sync {
                 return reconfigure_uri_tracks_pair(
@@ -2947,6 +2946,26 @@ mod uri_subtitle_off_tests {
         assert!(plx_media::player::sidecar::selected(), "sidecar is selected after Off settles");
         assert!(!plx_media::route::play_pending(), "still nothing re-resolved");
 
+        plx_media::player::reset_subtitle();
+        plx_media::route::reset_player_control_for_test(&ps);
+    }
+
+    /// webOS: the driver hands over no captions, and the app draws an external text file all the same.
+    #[test]
+    fn a_text_sidecar_on_a_uri_driver_without_captions_is_picked_without_re_resolving() {
+        let _serial = plx_base::testlock::serial();
+        plx_media::player::reset_subtitle();
+        let (mut ps, mut pa, handle, _) = plx_media::player::adapter::open_fake_uri_for_test(CAPTIONING, vec![]);
+        assert!(!pa.uri_delivers_captions());
+        let file = |codec| Some(("/library/streams/88", codec));
+        assert!(!super::uri_subtitle_needs_sync(&ps, &pa, -1, 88, file("srt")));
+        assert!(super::uri_subtitle_needs_sync(&ps, &pa, -1, 88, file("vobsub")), "a picture file re-resolves");
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(super::commit_track(&mut ps, &mut pa, &mut meta, TrackCommit::Subtitle { render_ordinal: -1,
+            stream_id: 88, sidecar_key: Some("/library/streams/88".into()), sidecar_codec: "srt".into(), memo: None }));
+        assert!(handle.dispatched().iter().any(|(_, _, operation)| *operation == Operation::SelectTrack {
+            kind: TrackKind::Subtitle, choice: TrackChoice::Off }));
+        assert!(!plx_media::route::play_pending(), "nothing was re-resolved");
         plx_media::player::reset_subtitle();
         plx_media::route::reset_player_control_for_test(&ps);
     }

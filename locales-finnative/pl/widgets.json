@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "Twój serwer Jellyfin nie mógł przełączyć napisów.",
   "widgets.player.refused_audio": "Twój serwer Jellyfin nie mógł przełączyć dźwięku.",
   "widgets.player.refused_quality": "Twój serwer Jellyfin nie mógł zmienić jakości wideo.",
-  "widgets.player.refused_change": "Twój serwer Jellyfin nie mógł zastosować tej zmiany."
+  "widgets.player.refused_change": "Twój serwer Jellyfin nie mógł zastosować tej zmiany.",
+  "widgets.player.refused_video_transcoding_off": "Transkodowanie wideo jest wyłączone na serwerze Jellyfin.",
+  "widgets.player.refused_video_transcoding_limit": "Osiągnięto limit transkodowania wideo na serwerze Jellyfin.",
+  "widgets.menu.quality_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Jellyfin, więc działają tylko Oryginalna i Auto.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Jellyfin, więc wybranych napisów nie można wyświetlić.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Jellyfin, więc napisów wybranych dla tego serialu nie można wyświetlić.",
+  "widgets.reason.stream_limit": "Twój serwer Jellyfin odtwarza już maksymalną dozwoloną liczbę strumieni",
+  "widgets.reason.video_transcoding_limit": "Twój serwer Jellyfin transkoduje już maksymalną dozwoloną liczbę filmów",
+  "widgets.reason.video_transcoding_off": "Ten materiał wymaga transkodowania wideo, które jest wyłączone na serwerze Jellyfin",
+  "widgets.reason.video_transcoding_off_help": "Właściciel może je włączyć dla Twojego użytkownika w Panelu Jellyfin, albo wypróbuj jakość Oryginalna lub inną wersję."
 }

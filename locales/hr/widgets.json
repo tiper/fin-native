@@ -278,5 +278,14 @@
   "widgets.player.refused_subtitles": "Plex poslužitelj nije mogao promijeniti titlove.",
   "widgets.player.refused_audio": "Plex poslužitelj nije mogao promijeniti zvuk.",
   "widgets.player.refused_quality": "Plex poslužitelj nije mogao promijeniti kvalitetu videa.",
-  "widgets.player.refused_change": "Plex poslužitelj nije mogao primijeniti tu promjenu."
+  "widgets.player.refused_change": "Plex poslužitelj nije mogao primijeniti tu promjenu.",
+  "widgets.player.refused_video_transcoding_off": "Transkodiranje videa onemogućeno je na vašem Plex poslužitelju.",
+  "widgets.player.refused_video_transcoding_limit": "Dosegnuto je ograničenje transkodiranja videa na Plex poslužitelju.",
+  "widgets.menu.quality_transcoding_off_note": "Transkodiranje videa onemogućeno je na vašem Plex poslužitelju, pa rade samo Izvorno i Automatski.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Transkodiranje videa onemogućeno je na vašem Plex poslužitelju, pa se odabrani titlovi ne mogu prikazati.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Transkodiranje videa onemogućeno je na vašem Plex poslužitelju, pa se titlovi odabrani za ovu seriju ne mogu prikazati.",
+  "widgets.reason.stream_limit": "Vaš Plex poslužitelj već reproducira najveći dopušteni broj tokova",
+  "widgets.reason.video_transcoding_limit": "Vaš Plex poslužitelj već transkodira najveći dopušteni broj videozapisa",
+  "widgets.reason.video_transcoding_off": "Ovaj videozapis zahtijeva transkodiranje, koje je onemogućeno na vašem Plex poslužitelju",
+  "widgets.reason.video_transcoding_off_help": "Vlasnik poslužitelja može ga uključiti u Postavke Plexa → Transkoder, ili pokušajte Izvorno ili drugu verziju."
 }

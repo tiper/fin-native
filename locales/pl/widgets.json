@@ -282,5 +282,14 @@
   "widgets.player.refused_subtitles": "Twój serwer Plex nie mógł przełączyć napisów.",
   "widgets.player.refused_audio": "Twój serwer Plex nie mógł przełączyć dźwięku.",
   "widgets.player.refused_quality": "Twój serwer Plex nie mógł zmienić jakości wideo.",
-  "widgets.player.refused_change": "Twój serwer Plex nie mógł zastosować tej zmiany."
+  "widgets.player.refused_change": "Twój serwer Plex nie mógł zastosować tej zmiany.",
+  "widgets.player.refused_video_transcoding_off": "Transkodowanie wideo jest wyłączone na serwerze Plex.",
+  "widgets.player.refused_video_transcoding_limit": "Osiągnięto limit transkodowania wideo na serwerze Plex.",
+  "widgets.menu.quality_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Plex, więc działają tylko Oryginalna i Auto.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Plex, więc wybranych napisów nie można wyświetlić.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Transkodowanie wideo jest wyłączone na serwerze Plex, więc napisów wybranych dla tego serialu nie można wyświetlić.",
+  "widgets.reason.stream_limit": "Twój serwer Plex odtwarza już maksymalną dozwoloną liczbę strumieni",
+  "widgets.reason.video_transcoding_limit": "Twój serwer Plex transkoduje już maksymalną dozwoloną liczbę filmów",
+  "widgets.reason.video_transcoding_off": "Ten materiał wymaga transkodowania wideo, które jest wyłączone na serwerze Plex",
+  "widgets.reason.video_transcoding_off_help": "Właściciel może je włączyć w Ustawienia Plex → Transkoder, albo wypróbuj jakość Oryginalna lub inną wersję."
 }

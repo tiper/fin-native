@@ -249,10 +249,13 @@ class PlaybackBackendSelection(ScratchTree):
                 has_feed = backend in ("both", "feed")
                 self.assertEqual("src/starfish.c" in cfg["native"].split(), has_feed)
                 self.assertEqual("src/kadp_feed.c" in cfg["native"].split(), has_feed)
+                self.assertEqual("src/lgao_feed.c" in cfg["native"].split(), has_feed)
                 self.assertEqual("-lplayerAPIs" in cfg["libraries"].split(), has_feed)
                 self.assertEqual("-lpf-1.0" in cfg["libraries"].split(), has_feed)
                 self.assertEqual(bool(cfg["interposer"]), has_feed)
                 self.assertEqual("KADP_AUDIO_FeedRenderer" in cfg["interposer"], has_feed)
+                self.assertEqual("module_appsrc_push_data" in cfg["interposer"], has_feed)
+                self.assertEqual("module_appsrc_push_event" in cfg["interposer"], has_feed)
                 self.assertNotIn("ioctl", cfg["interposer"])
         self.assertEqual(len(targets), 4, "backend configurations must not share a staticlib cache")
 

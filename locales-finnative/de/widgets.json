@@ -16,5 +16,14 @@
   "widgets.player.refused_subtitles": "Dein Jellyfin-Server konnte die Untertitel nicht wechseln.",
   "widgets.player.refused_audio": "Dein Jellyfin-Server konnte das Audio nicht wechseln.",
   "widgets.player.refused_quality": "Dein Jellyfin-Server konnte die Videoqualität nicht ändern.",
-  "widgets.player.refused_change": "Dein Jellyfin-Server konnte diese Änderung nicht anwenden."
+  "widgets.player.refused_change": "Dein Jellyfin-Server konnte diese Änderung nicht anwenden.",
+  "widgets.player.refused_video_transcoding_off": "Videotranskodierung ist auf deinem Jellyfin-Server deaktiviert.",
+  "widgets.player.refused_video_transcoding_limit": "Limit für Videotranskodierung auf deinem Jellyfin-Server erreicht.",
+  "widgets.menu.quality_transcoding_off_note": "Videotranskodierung ist auf deinem Jellyfin-Server deaktiviert, daher funktionieren nur Original und Automatisch.",
+  "widgets.tracks.sub_selected_transcoding_off_note": "Videotranskodierung ist auf deinem Jellyfin-Server deaktiviert, daher können die gewählten Untertitel nicht angezeigt werden.",
+  "widgets.tracks.sub_remembered_transcoding_off_note": "Videotranskodierung ist auf deinem Jellyfin-Server deaktiviert, daher können die für diese Serie gewählten Untertitel nicht angezeigt werden.",
+  "widgets.reason.stream_limit": "Dein Jellyfin-Server spielt bereits die maximale Anzahl an Streams ab",
+  "widgets.reason.video_transcoding_limit": "Dein Jellyfin-Server transkodiert bereits die maximale Anzahl an Videos",
+  "widgets.reason.video_transcoding_off": "Dieses Video erfordert Transkodierung, die auf deinem Jellyfin-Server deaktiviert ist",
+  "widgets.reason.video_transcoding_off_help": "Der Serverbesitzer kann sie für deinen Benutzer im Jellyfin-Dashboard erlauben, oder versuche Original oder eine andere Version."
 }

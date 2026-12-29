@@ -2637,7 +2637,7 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   it; `make softfloat-probe` fetches it), `/tmp/plxnative-subside` (content = the 0-based position of an embedded subtitle stream; read
   at each playback start, no relaunch: while a plain remux plays with no subtitle selected, a side
   reader demuxes the Part's subtitle packets over a fresh-session range read and the client
-  renderer draws that track; logs `subside: open|anchor|reopen|failed|stop …`, never a URL, token
+  renderer draws that track; logs `subside: open|anchor|reopen|not needed|failed|stop …`, never a URL, token
   or session; `plx_play_feed::side_reader`, `media::player::subside`, `ff_subside.rs`),
   `/tmp/plxnative-uriprobe[=load|late|none|drive]` (the webOS 5+ URI-mode probe, issue #1064: the
   next Play hands its stream URL to `com.webos.media` over the platform bus instead of building an
@@ -2693,7 +2693,7 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   without `owprelay`, so a developer build never reaches the public relays, the page's Create room and
   Join room included; the outcomes, events and state are logged as `watchparty:` lines, and
   [owp-session.md](owp-session.md) has the recipe),
-  `/tmp/plxnative-failtest[=verdict|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
+  `/tmp/plxnative-failtest[=verdict|limit_2007|limit_4010|transcoding_off|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
   variant of the full-screen **failure read-out** — the one screen that cannot be reached on
   purpose, since it needs a server that refuses, and the one most meant to be LOOKED at: it is
   shaped to survive a phone photograph in an issue thread. Live-read, so arming it mid-playback

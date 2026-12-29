@@ -258,6 +258,7 @@ fn the_subtitle_mode_readouts_are_pinned_in_every_language() {
         ("sq", "Audio në gjuhë tjetër"),
         ("zh", "音频非字幕语言时"),
         ("ko", "오디오가 자막 언어와 다를 때"),
+        ("cs", "Když se jazyk zvuku a titulků liší"),
     ];
     for (tag, _) in WANT {
         assert!(SHIPPED.iter().any(|p| p.tag() == *tag), "{tag} is pinned but no longer shipped");

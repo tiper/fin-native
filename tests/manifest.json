@@ -853,6 +853,20 @@
       "comment": "The inverse of every other fps scene: it asserts the app STOPS presenting. A settled Home grid must fall to at most fps_ceiling swaps/sec (ui::idle's KEEPALIVE_MS backstop is 2s, i.e. 0.5/s, so 3 leaves room for a late poster landing without letting a regression through). `loop_floor` still applies to loop=, which counts LOOP iterations, not presents: the loop must stay alive and responsive at >=30Hz while presenting nothing. A regression that re-armed the 60Hz repaint would blow the ceiling; one that wedged the loop would blow the loop_floor. warmup_s is 16, longer than the others, because the grid keeps presenting until the last poster has landed and its reveal spring has settled, and because Home's \"Hold OK for options\" hint (`ui::hold_hint`) is a legitimate animation on a resting tile: it dwells 1.5 s after the page settles, fades in, stands 6 s and fades out, so its whole life ends about 9-11 s after the page settles and the warmup must clear it (the hint has already retired itself by then; its fade beats above 3 fps would otherwise blow the ceiling). Do NOT pin the clock (`stillclock`) here: that would mask a perpetual-animator regression, which is what this scene exists to catch."
     },
     {
+      "name": "home-deck-fade-idle",
+      "tier": "ui",
+      "route": "home",
+      "loop_floor": 30,
+      "fps_ceiling": 3,
+      "run_secs": 30,
+      "warmup_s": 16,
+      "mock": {},
+      "triggers": {
+        "plxnative-grid": "1,0"
+      },
+      "comment": "Home resting on row 1 (`plxnative-grid=1,0`, the shelf below Continue Watching): leaves both the hero and the Continue Watching deck so `still_footer::FooterFade` fades the deck's below-art footers out to 0, then asserts the settled page stops presenting (`fps_ceiling` 3, matching `home-idle`). `home-fold` / `home-grid` grade the animated motion half; this guards the settled fade-out half. NOT YET MEASURED on the television; the ceiling is `home-idle`'s."
+    },
+    {
       "name": "home-hint",
       "tier": "ui",
       "route": "home",
@@ -1050,6 +1064,24 @@
         "section_hubs": 3
       },
       "fps_floor": 30
+    },
+    {
+      "name": "library-recommended-idle",
+      "tier": "ui",
+      "route": "library",
+      "loop_floor": 30,
+      "fps_ceiling": 5,
+      "run_secs": 30,
+      "warmup_s": 16,
+      "mock": {
+        "section_hubs": 3
+      },
+      "triggers": {
+        "plxnative-library": "1",
+        "plxnative-libtype": "recommended",
+        "plxnative-libshelf": "1,0"
+      },
+      "comment": "The Recommended half of `home-deck-fade-idle` / `library-idle`: opens the TV Shows library (`plxnative-library=1`, whose row 0 Continue Watching hub is the landscape stills deck `Row::still_deck`), opens Recommended (`plxnative-libtype=recommended`), leaves the deck row by seating shelf 1 col 0 (`plxnative-libshelf=1,0`) so `still_footer::FooterFade` fades the deck's below-art footers out, and asserts the settled page stops presenting (`fps_ceiling` 5). `library-recommended` grades the animated motion half (`fps_floor` 30). NOT YET MEASURED on the television; the ceiling is `watchlist-idle`'s."
     },
     {
       "name": "library-switch",
@@ -3026,8 +3058,8 @@
       "name": "audio_enhancement_draws_server_selected_subtitle",
       "item": "movie_h264_ac3_1080p",
       "kind": "movie",
-      "title": "movie · h264/ac3 · 1080p · server-selected embedded subtitle — the enhancement keeps it, drawn by the app beside the enhanced remux (issue #266, #474)",
-      "comment": "The enhancement keeps a SERVER-selected embedded subtitle on screen from the first frame. This was `audio_enhancement_burns_server_selected_subtitle` (issue #266 M7, #309), which expected a forced re-encode carrying `subtitleStreamID=<id>&subtitles=burn`. Since #474 the route only burns where the app cannot read the track itself: on a LOCAL link with a Part of known bitrate at most `SIDE_MAX_PART_KBPS` (30000 kbps; `route::decision::side_reader_inputs_admit`) the cold start sees the pick as one the app draws (`route/plan.rs`'s `side_draws` -> `SubtitleEffect::Sidecar`), `enhancement_availability` answers `Offered(Remux)`, the stream is the ordinary enhanced remux with `subtitleStreamID=0&subtitles=none`, and `player::subside` reads the track from the Part beside it and draws it, so Style and Timing reach it. Host-pinned by `cold_start_keeps_intended_audio_and_draws_the_subtitle`. The v0.9.0 TV run (live PMS, Guest, local link) produced exactly that and failed the old burn assertions on it. `presenter: \"client\"` STATES that assumption about the item and the link, as a seek's `mode` does: an item over the bound, or a remote link, takes the burn, which `presenter: \"burn\"` grades (`op_audio_enhancement_burn`). `movie_h264_ac3_1080p` ships 4 embedded SRT tracks in `tests/fixtures/make_fixtures.py` at a bitrate far under the bound. `expect.codec` is the source's own `h264`: the remux copies the video. `audio_enhancements_boot: \"loudness\"` forces the preference ON at boot (`dev::scenarios::arm_audio_enhancements`; reset by the per-case `plxnative-audioenh` trigger), so the only operation is `play`. The grader wants a cue the app drew, so the case starts where `subtitle_text_srt` (same shape) does, at 843 s: the first minute of a real film can hold no dialogue (the v0.9.0 run's reader opened and anchored but met no cue in 57 s), while the synthetic fixture cues every 10 s throughout.",
+      "title": "movie · h264/ac3 · 1080p · server-selected embedded subtitle — the enhancement keeps it, drawn by the app over the enhanced remux (issue #266, #474, #1817)",
+      "comment": "The enhancement keeps a SERVER-selected embedded subtitle on screen from the first frame. This was `audio_enhancement_burns_server_selected_subtitle` (issue #266 M7, #309), which expected a forced re-encode carrying `subtitleStreamID=<id>&subtitles=burn`. Since #474 the route only burns where the app cannot read the track itself: on a LOCAL link with a Part of known bitrate at most `SIDE_MAX_PART_KBPS` (30000 kbps; `route::decision::side_reader_inputs_admit`) the cold start sees the pick as one the app draws (`route/plan.rs`'s `side_draws` -> `SubtitleEffect::Sidecar`), `enhancement_availability` answers `Offered(Remux)`, the stream is the ordinary enhanced remux and the app draws the track, so Style and Timing reach it. Since #1817 the remux is asked to carry the track (`subtitleStreamID=<id>&subtitles=embedded`) and the side reader stands down (`subside: not needed`); `player::subside` reads it from the Part (`subside: open`) only when the stream comes without it. Either passes. Host-pinned by `cold_start_keeps_intended_audio_and_draws_the_subtitle`. The v0.9.0 TV run (live PMS, Guest, local link) produced the side-reader shape and failed the old burn assertions on it. `presenter: \"client\"` STATES that assumption about the item and the link, as a seek's `mode` does: an item over the bound, or a remote link, takes the burn, which `presenter: \"burn\"` grades (`op_audio_enhancement_burn`). `movie_h264_ac3_1080p` ships 4 embedded SRT tracks in `tests/fixtures/make_fixtures.py` at a bitrate far under the bound. `expect.codec` is the source's own `h264`: the remux copies the video. `audio_enhancements_boot: \"loudness\"` forces the preference ON at boot (`dev::scenarios::arm_audio_enhancements`; reset by the per-case `plxnative-audioenh` trigger), so the only operation is `play`. The grader wants a cue the app drew, so the case starts where `subtitle_text_srt` (same shape) does, at 843 s: the first minute of a real film can hold no dialogue (the v0.9.0 run's reader opened and anchored but met no cue in 57 s), while the synthetic fixture cues every 10 s throughout.",
       "covers": [
         "audio-enhancement-subtitle-gate",
         "audio-enhancement-side-reader"
@@ -3063,8 +3095,8 @@
       "name": "audio_enhancement_draws_embedded_subtitle",
       "item": "episode_hevc_4k_hdr10_eac3",
       "kind": "episode",
-      "title": "episode · hevc 4K HDR10 / e-ac3 · embedded subtitle picked mid-play — the enhancement stays, the app draws the track beside the remux (issue #266, #474)",
-      "comment": "An embedded subtitle picked MID-PLAY under the enhancement stays on screen, and the enhancement stays applied. This was `audio_enhancement_burns_embedded_subtitle` (issue #266 M7), which expected the pick to reroute the enhanced remux into a forced re-encode with `subtitles=burn` and a second `enhancement: applied` line. Since #474 the pick of a track the app can read (a local link, a Part of known bitrate at most 30000 kbps; `route::decision::side_subs_allowed`) is `SubtitleEffect::Sidecar` to `enhancement_step`, so nothing is rebuilt: the selection is PUT (`select streams: .. sub=<id>`), `player::subside` opens the track from the Part and draws it over the untouched enhanced remux. Host-pinned by `embedded_pick_on_a_live_remux_queues_no_retranscode`. The v0.9.0 TV run produced exactly that. Boots with Normalize Loudness forced ON (`audio_enhancements_boot: \"loudness\"`) against a candidate with no subtitle yet, so the cold start is the ordinary enhanced remux; the `subtitle` op then picks the first track on the Subtitles tab. `enhanced: \"client\"` STATES which presenter this item and link get; an item the reader cannot take (over the bound, a remote link) reroutes to the burn that `enhanced: \"burn\"` grades. **Not runnable against the public synthetic fixture alone**: `episode_hevc_4k_hdr10_eac3` in `tests/fixtures/make_fixtures.py` carries no embedded subtitle track, so the picked track depends on a contributor's private `tests/manifest.local.json` mapping this shape to a real library item that has one.",
+      "title": "episode · hevc 4K HDR10 / e-ac3 · embedded subtitle picked mid-play — the enhancement stays, the app draws the track over the remux, rebuilt once to carry it (issue #266, #474, #1817)",
+      "comment": "An embedded subtitle picked MID-PLAY under the enhancement stays on screen, and the enhancement stays applied. This was `audio_enhancement_burns_embedded_subtitle` (issue #266 M7), which expected the pick to reroute the enhanced remux into a forced re-encode with `subtitles=burn` and a second `enhancement: applied` line. Since #474 the pick of a track the app can read (a local link, a Part of known bitrate at most 30000 kbps; `route::decision::side_subs_allowed`) is `SubtitleEffect::Sidecar` to `enhancement_step`, so nothing is burned. Since #1817 the pick rebuilds the enhanced remux exactly once: the selection is PUT (`select streams: .. sub=<id>`), a second `enhancement: applied` line follows, and the new stream is asked to carry the track (`subtitleStreamID=<id>&subtitles=embedded`), so the side reader stands down (`subside: not needed`). A track the server leaves out is read from the Part by `player::subside` (`subside: open`). Host-pinned by `embedded_pick_on_a_live_remux_rebuilds_it_to_carry_the_track`. Boots with Normalize Loudness forced ON (`audio_enhancements_boot: \"loudness\"`) against a candidate with no subtitle yet, so the cold start is the ordinary enhanced remux; the `subtitle` op then picks the first track on the Subtitles tab. `enhanced: \"client\"` STATES which presenter this item and link get; an item the reader cannot take (over the bound, a remote link) reroutes to the burn that `enhanced: \"burn\"` grades. **Not runnable against the public synthetic fixture alone**: `episode_hevc_4k_hdr10_eac3` in `tests/fixtures/make_fixtures.py` carries no embedded subtitle track, so the picked track depends on a contributor's private `tests/manifest.local.json` mapping this shape to a real library item that has one.",
       "covers": [
         "audio-enhancement-side-reader",
         "audio-enhancement-subtitle-pick"

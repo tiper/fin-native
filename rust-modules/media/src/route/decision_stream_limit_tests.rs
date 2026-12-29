@@ -501,7 +501,7 @@ fn mid_play_claim_2007_skips_legacy_decision_and_reverts_put() {
     assert_eq!(ps.cur_audio, Some(a5), "rejected 2007 reverts selection to previous track");
     assert_eq!(
         route_notice(&ps).map(|n| n.kind),
-        Some(RouteNoticeKind::AudioRefused(RetranscodeRefusal::StreamLimit)),
+        Some(RouteNoticeKind::AudioRefused(RefusalCause::StreamLimit)),
         "refused 2007 audio switch must publish a typed stream-limit notice for the player HUD"
     );
 

@@ -406,6 +406,20 @@ fn portuguese_month_day_captions_use_de_only_in_the_long_width() {
 }
 
 #[test]
+fn czech_month_day_captions_use_an_ordinal_day_and_genitive_month() {
+    let captions = month_captions(Preference::Cs);
+    let medium = ["led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro"];
+    let long = [
+        "ledna", "února", "března", "dubna", "května", "června", "července", "srpna", "září", "října",
+        "listopadu", "prosince",
+    ];
+    for (i, (short, full)) in captions.iter().enumerate() {
+        assert_eq!(short, &format!("12. {}", medium[i]));
+        assert_eq!(full, &format!("12. {}", long[i]));
+    }
+}
+
+#[test]
 fn german_month_day_captions_write_the_day_as_an_ordinal() {
     let captions = month_captions(Preference::De);
     for (i, (medium, long)) in captions.iter().enumerate() {

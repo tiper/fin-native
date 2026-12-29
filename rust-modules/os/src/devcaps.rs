@@ -173,13 +173,15 @@ pub const APP_DECODED: &[AppDecoded] = &[
 pub struct ReceiverAdmission {
     /// Admit 48 kHz DTS (up to 8 channels) for Feed Auto direct play as IEC 61937 DTS 5.1 core.
     pub dts_core: bool,
-    /// Admit DTS-HD/DTS:X (48/96/192 kHz, up to 8 channels) and TrueHD (up to 8 channels) for
-    /// Feed Auto direct play over eARC via `KADP_AUDIO_FeedRenderer` carrier substitution.
+    /// Admit TrueHD (up to 8 channels) for Feed Auto direct play over eARC via carrier substitution
+    /// (`KADP_AUDIO_FeedRenderer` on `liblxa`, `module_appsrc_push_data` on `lgaudiosink`).
     pub hbr: bool,
+    /// Admit DTS-HD/DTS:X (48/96/192 kHz, up to 8 channels) on the same carrier. Never without `hbr`.
+    pub hbr_dts: bool,
 }
 
 impl ReceiverAdmission {
-    pub const NONE: Self = Self { dts_core: false, hbr: false };
+    pub const NONE: Self = Self { dts_core: false, hbr: false, hbr_dts: false };
 }
 
 /// Which lossy [`APP_DECODED`] rows a [`Caps`] value may decode in the app.
@@ -928,16 +930,15 @@ impl Caps {
             return false;
         }
         let id = audio_codec_id(codec);
-        if self.receiver.hbr {
-            if id == "truehd" {
-                return true;
-            }
-            if id == "dts"
-                && dts_extension
-                && matches!(sample_rate, 48_000 | 96_000 | 192_000)
-            {
-                return true;
-            }
+        if self.receiver.hbr && id == "truehd" {
+            return true;
+        }
+        if self.receiver.hbr_dts
+            && id == "dts"
+            && dts_extension
+            && matches!(sample_rate, 48_000 | 96_000 | 192_000)
+        {
+            return true;
         }
         self.receiver.dts_core
             && id == "dts"
@@ -1095,6 +1096,29 @@ impl Caps {
     /// been seen playing a 7.1 DTS-HD MA as its core through it, so the row bounds the layout.
     pub fn audio_layout_supports(&self, codec: &str, channels: i64) -> bool {
         self.supports_channels(codec, channels, false)
+    }
+
+    /// Whether the set's own player MAY carry a Profile 7 MKV to the picture as Dolby Vision. LG's Matroska
+    /// demuxer shows one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces it with one that
+    /// can, but the viewer can switch that part off and its marker is outside the app's jail. So this is only
+    /// a reason to try: the URI engine holds the play to what the service then reports.
+    pub fn player_may_carry_dv_p7(&self) -> bool {
+        self.dv_matroska && self.table_truehd_channels().is_some()
+    }
+
+    /// The set's OWN player decodes this TrueHD track from a file it reads whole (the URI backend's
+    /// original): the table has a `TRUEHD` row, which LG's tables lack and `dts_restore_plus` adds with
+    /// the decoder (see [`Caps::dts_restored`]), and the row holds the track's width. TrueHD stays out of
+    /// [`Caps::audio`] on every set, because the app's own feed has no such path (#1832).
+    pub fn player_decodes_truehd(&self, codec: &str, channels: i64) -> bool {
+        audio_codec_id(codec) == "truehd"
+            && self.table_truehd_channels().is_some_and(|limit| channels <= i64::from(limit))
+    }
+
+    /// The width of the device table's own `TRUEHD` row. [`Caps::with_app_lossy_for`] writes a `truehd`
+    /// width for the app's decoder, which says nothing about the set's.
+    fn table_truehd_channels(&self) -> Option<u32> {
+        self.audio_channels.get("truehd").copied().filter(|_| !self.app_lossy_in_force.contains("truehd"))
     }
 
     fn supports_channels(&self, codec: &str, channels: i64, dts_fed_as_core: bool) -> bool {
@@ -1368,7 +1392,7 @@ pub fn audio_codec_id(codec: &str) -> Cow<'_, str> {
         return Cow::Owned(audio_codec_id(&codec.to_ascii_lowercase()).into_owned());
     }
     match codec {
-        "dca" | "dtshd" | "dtsma" => Cow::Borrowed("dts"),
+        "dca" | "dca-ma" | "dca_ma" | "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dts:x" | "dtsx" => Cow::Borrowed("dts"),
         "ec-3" => Cow::Borrowed("eac3"),
         // Every LPCM flavour the bundled FFmpeg decodes is one codec to the planner: PMS names the
         // media's `pcm` and the stream's `pcm_s16le`, `pcm_s24le`, … The flavour is the demuxer's
@@ -3569,7 +3593,17 @@ mod tests {
       "name" : "TRUEHD",
       "channels" : 8"#,
         );
-        assert!(parse(&truehd_table).unwrap().dts_restored);
+        let truehd = parse(&truehd_table).unwrap();
+        assert!(truehd.dts_restored);
+        // The row speaks for the set's own player only: the app's feed list does not gain the codec.
+        assert!(truehd.player_decodes_truehd("TrueHD", 8) && !truehd.audio_has("truehd"));
+        assert!(!truehd.player_decodes_truehd("truehd", 10), "wider than the row");
+        assert!(!truehd.player_decodes_truehd("eac3", 6), "another codec");
+        assert!(!parse(REAL).unwrap().player_decodes_truehd("truehd", 8), "a stock table has no row");
+        // `appdecodelossy` writes its own `truehd` width: that is the app's decoder, not the set's.
+        let in_app = parse(REAL).unwrap().with_app_lossy();
+        assert!(in_app.audio_channels.contains_key("truehd") && !in_app.player_decodes_truehd("truehd", 8));
+        assert!(!Caps { dv_matroska: true, ..in_app }.player_may_carry_dv_p7());
 
         let files = Files {
             read: |path| match path {
@@ -3749,7 +3783,7 @@ rank=0\n";
 
         let core = base
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false, hbr_dts: false });
         assert_eq!(core.audio, base.audio, "Caps::audio must not be mutated");
         assert_eq!(core.audio_channels, base.audio_channels, "Caps::audio_channels must not be mutated");
         assert_eq!(core.app_lossy_in_force, base.app_lossy_in_force);
@@ -3764,7 +3798,7 @@ rank=0\n";
 
         let hbr = base
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: false, hbr: true });
+            .with_receiver_admission(ReceiverAdmission { dts_core: false, hbr: true, hbr_dts: true });
         assert_eq!(hbr.audio, base.audio, "Caps::audio must not be mutated");
         assert!(hbr.receiver_takes("truehd", 8, 48_000, false));
         assert!(hbr.receiver_takes("truehd", 6, 96_000, false));
@@ -3775,9 +3809,19 @@ rank=0\n";
         assert!(hbr.receiver_takes("dtsma", 8, 48_000, true));
         assert_eq!(audio_codec_id("dtshd"), "dts");
         assert_eq!(audio_codec_id("DTSMA"), "dts");
+        for alias in ["dca-ma", "dca_ma", "DCA-MA", "dts-hd", "dts_hd", "dts-ma", "dts_ma", "dts:x", "dtsx"] {
+            assert_eq!(audio_codec_id(alias), "dts", "alias {alias:?} must map to dts");
+        }
         assert!(!hbr.receiver_takes("dca", 8, 96_000, false), "96 kHz plain DTS without EXSS stays refused");
         assert!(!hbr.receiver_takes("dca", 6, 48_000, false), "plain 48 kHz DTS is not admitted when dts_core is off (#1784)");
         assert!(!hbr.receiver_takes("ac3", 6, 48_000, false));
+
+        let truehd_only = base
+            .clone()
+            .with_receiver_admission(ReceiverAdmission { dts_core: false, hbr: true, hbr_dts: false });
+        assert!(truehd_only.receiver_takes("truehd", 8, 48_000, false));
+        assert!(!truehd_only.receiver_takes("dtshd", 8, 48_000, true));
+        assert!(!truehd_only.receiver_takes("dts", 6, 48_000, false));
 
         let stripped = hbr.without_receiver_admission();
         assert_eq!(stripped, base);

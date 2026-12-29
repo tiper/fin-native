@@ -9218,3 +9218,68 @@ fn groups_positions_match_settled_top_by_for_mixed_row_kinds() {
         }
     }
 }
+
+/// **The Continue Watching row's below-art footer shows on the hero page and while Continue
+/// Watching itself holds focus, fades out once focus moves to another shelf off the hero, stays
+/// up under a modal cover, and snaps immediately on restore.**
+#[test]
+fn continue_watching_footer_hides_off_hero_when_another_row_is_focused() {
+    use plx_ui::cards::{CardSource, Tile};
+    let _guard = plx_base::testlock::serial();
+    let (_state, snapshot, mut s) = scroll_home();
+    let view = snapshot.view();
+    let hero = FocusKey { entry: s.entry, elem: HERO_PLAY_ELEM };
+    let still = card_key(&s, 0, 0);
+    let poster = card_key(&s, 1, 0);
+
+    // Hero page: Continue Watching peeks under the billboard with its footers visible.
+    tick_n(&mut s, view, Some(hero), 0, 10);
+    assert_eq!(s.probe_deck_footer_alpha(), 1.0, "footer visible on the hero page");
+
+    // Moving Down onto Continue Watching stays on the hero page and keeps footers visible.
+    moved(&mut s, view, Some(hero), still, By::Dir);
+    tick_n(&mut s, view, Some(still), 10, 20);
+    assert_eq!(s.probe_deck_footer_alpha(), 1.0, "footer visible while Continue Watching is focused");
+
+    // Moving Down to the shelf below dives off the hero and fades the deck's footers smoothly out.
+    moved(&mut s, view, Some(still), poster, By::Dir);
+    tick_n(&mut s, view, Some(poster), 30, 1);
+    let mid = s.probe_deck_footer_alpha();
+    assert!(mid > 0.0 && mid < 1.0, "footer fades out smoothly when leaving Continue Watching: {mid}");
+    tick_n(&mut s, view, Some(poster), 31, 90);
+    assert_eq!(s.probe_deck_footer_alpha(), 0.0, "footer settles at 0.0 when focused on row 1");
+
+    // Drawing the Continue Watching card overlay while hidden emits no below-art footer text or bars.
+    let tile = Tile { rect: Rect::new(0.0, 0.0, 420.0, 236.0), scale: 1.0, radius: 12.0, focused: false, pop: 0.0 };
+    let m = plx_ui::fixture::FixtureMeasure;
+    let src = s.cards(view, 0);
+    let hidden_runs = plx_ui::draw_census::capture_runs(|| CardSource::<TestHost>::overlay(&src, Painter::recording(), 0, &tile, &m));
+    assert!(hidden_runs.iter().all(|r| r.at.y < tile.rect.y + tile.rect.h), "no below-art footer text when hidden: {hidden_runs:?}");
+    let hidden_bars: Vec<_> = plx_ui::draw_census::capture_inks(|| CardSource::<TestHost>::overlay(&src, Painter::recording(), 0, &tile, &m))
+        .into_iter()
+        .filter(|(tag, r, _)| *tag == 2 && r.y > tile.rect.y + tile.rect.h)
+        .collect();
+    assert!(hidden_bars.is_empty(), "no below-art progress bar when hidden: {hidden_bars:?}");
+
+    // Moving Up back to Continue Watching (now on the grid page, snap=1) fades the footers back in.
+    moved(&mut s, view, Some(poster), still, By::Dir);
+    tick_n(&mut s, view, Some(still), 121, 1);
+    let rising = s.probe_deck_footer_alpha();
+    assert!(rising > 0.0 && rising < 1.0, "footer fades back in on return to Continue Watching: {rising}");
+    tick_n(&mut s, view, Some(still), 122, 90);
+    assert_eq!(s.probe_deck_footer_alpha(), 1.0, "footer settles at 1.0 on Continue Watching");
+    assert!(s.snap.pos > 0.99, "still on the grid page");
+
+    // Covering Home with a modal while Continue Watching is focused (engine focus leaves Home)
+    // holds the footer visible instead of fading it out behind the modal.
+    step(&mut s, view, Some(still), &ScreenEvent::Cover);
+    let modal_focus = FocusKey { entry: EntryId(999), elem: 1 };
+    tick_n(&mut s, view, Some(modal_focus), 212, 30);
+    assert_eq!(s.probe_deck_footer_alpha(), 1.0, "covered Home keeps Continue Watching footer up");
+    step(&mut s, view, Some(still), &ScreenEvent::Uncover);
+
+    // Restoring directly onto row 1 jumps the footer immediately to 0.0 without flashing.
+    s.restore_reveal = true;
+    moved(&mut s, view, None, poster, By::Restore);
+    assert_eq!(s.probe_deck_footer_alpha(), 0.0, "restore onto row 1 snaps footer straight to 0.0");
+}

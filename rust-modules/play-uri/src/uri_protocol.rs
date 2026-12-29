@@ -359,6 +359,8 @@ pub struct Message {
     pub(crate) error_text: Option<String>,
     pub(crate) current_time: Option<i64>,
     pub(crate) dims: Option<(u32, u32)>,
+    /// `videoInfo.hdrType`, the service's name for the picture's range (`DolbyVision`, `HDR10`, `none`).
+    pub(crate) hdr_type: Option<String>,
     pub(crate) dropped: Option<u64>,
     /// Supported explicit events only; `seen` is the diagnostic projection.
     pub(crate) normalized: Vec<Ev>,
@@ -506,6 +508,11 @@ pub fn parse_event(payload: &str) -> Message {
     message.current_time = object.get("currentTime").and_then(current_time_of);
     message.video_info = object.get("videoInfo").and_then(VideoFacts::decode);
     message.ls2_video = object.get("videoInfo").and_then(Ls2VideoInfo::decode);
+    message.hdr_type = object.get("videoInfo").and_then(|info| info.get("hdrType"))
+        .and_then(Value::as_str)
+        // One bare word, as the service spells it, so it can also be logged as it is.
+        .filter(|name| name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .map(str::to_owned);
     if let Some(source) = object.get("sourceInfo").filter(|value| value.is_object()) {
         if let (Some(id), Some(video)) = (source.get("context").and_then(Value::as_str), source.get("video").and_then(VideoFacts::decode)) {
             message.acb_source = Some(AcbSource {media_id: id.into(), video, text: source.to_string(), derived: false});

@@ -7,7 +7,7 @@ use crate::stores::{StoreId, StoreJob};
 use crate::stores::watchlist::{WatchlistCmd, WatchlistStore};
 use crate::watchlist::ledger::Intent;
 use crate::watchlist::model::Reach;
-use crate::watchlist::{decode_hex, WatchlistIo};
+use crate::watchlist::{decode_hex, GuidLookup, WatchlistIo};
 use plx_machine::job::{Job, Port};
 use plx_machine::machine::{Addr, MachineId, RequestId};
 use plx_plex::plex::watchlist::{WatchItem, WatchPage};
@@ -494,9 +494,6 @@ impl WatchlistIo for Wl {
     fn write(&self, _: &WatchlistAuth, _: &str, _: Intent) -> Result<(), WatchlistError> {
         Ok(())
     }
-    fn find(&self, _: ServerId, _: GuidKind, _: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
-        Ok(Vec::new())
-    }
     fn roster_gen(&self) -> u32 {
         1
     }
@@ -505,6 +502,11 @@ impl WatchlistIo for Wl {
     }
     fn today(&self) -> Option<String> {
         None
+    }
+}
+impl GuidLookup for Wl {
+    fn find(&self, _: ServerId, _: GuidKind, _: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
+        Ok(Vec::new())
     }
 }
 

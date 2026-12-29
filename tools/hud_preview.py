@@ -37,6 +37,7 @@ LONG_TITLES = {
     "sq": "Kapitulli jashtëzakonisht i gjatë në të cilin dragoi i fundit kthehet përmes maleve të ngrira",
     "zh": "在这异常漫长的一章中，最后一条龙穿越冰封的群山归来",
     "ko": "마지막 용이 얼어붙은 산맥을 넘어 마침내 돌아오는, 유난히도 길고 긴 이야기를 담은 챕터",
+    "cs": "Neobyčejně dlouhá kapitola, v níž se poslední drak vrací přes zamrzlé hory",
 }
 
 

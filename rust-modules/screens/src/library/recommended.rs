@@ -95,6 +95,9 @@ pub(super) struct Row {
     /// on the tile, nothing under the stills: `registry::captions::NOTHING_UNDER_STILLS`), so its
     /// band is 0. Derived from the publication; not canon.
     still_deck: bool,
+    /// Opacity fade of a landscape Continue Watching deck's below-art footers (shown while focus
+    /// rests on this row, hidden once focus moves elsewhere): paint state, not canon.
+    footer_fade: plx_ui::still_footer::FooterFade,
     pub(super) cards: ui_cards::Shelf,
     /// What the row's keys were registered from, to tell a publication that changed the row from
     /// one that did not ([`Basis`]). Derived; not canon.
@@ -103,6 +106,10 @@ pub(super) struct Row {
 
 impl Row {
     fn heading_elem(&self) -> Option<u32> { self.heading.map(|(_, elem)| elem) }
+
+    fn holds_focus(&self, entry: EntryId, focus: Option<FocusKey<u32>>) -> bool {
+        focus.is_some_and(|key| key.entry == entry && (self.elems.contains(&key.elem) || self.heading_elem() == Some(key.elem)))
+    }
 
     fn control_keys(&self) -> impl Iterator<Item = u32> {
         std::iter::once(self.group.0).chain(self.heading.into_iter().flat_map(|(group, elem)| [group.0, elem]))
@@ -527,12 +534,15 @@ impl RecommendedScreen {
                     continue;
                 }
                 seats.rebuilt(from);
-                let cards = from.and_then(|at| seats.take(at)).map(|old| {
-                    departed_controls.extend(old.control_keys());
-                    departed.extend(old.elems);
-                    old.cards
-                });
-                rows.push(self.build_row(section, shelf, index, epoch, query, cards));
+                let (cards, footer_fade) = match from.and_then(|at| seats.take(at)) {
+                    Some(old) => {
+                        departed_controls.extend(old.control_keys());
+                        departed.extend(old.elems);
+                        (Some(old.cards), Some(old.footer_fade))
+                    }
+                    None => (None, None),
+                };
+                rows.push(self.build_row(section, shelf, index, epoch, query, cards, footer_fade, cx.focus.current));
             }
         }
         for (_, old) in seats.finish().unclaimed {
@@ -576,28 +586,36 @@ impl RecommendedScreen {
 
     /// The row for `shelf` at `index`: its group, its keys and its linked heading registered, over
     /// the card section of the row it was (`cards`) or a new one at the scroll the page last left it.
+    #[allow(clippy::too_many_arguments)]
     fn build_row(&mut self, section: &LibrarySectionIdentity, shelf: &HubShelf, index: usize, epoch: Option<u32>,
-        query: u32, cards: Option<ui_cards::Shelf>) -> Row {
+        query: u32, cards: Option<ui_cards::Shelf>, footer_fade: Option<plx_ui::still_footer::FooterFade>,
+        focus: Option<FocusKey<u32>>) -> Row {
         let group = self.seat_group(section, shelf, index);
         // A row the store gave its cards up to is its card count in placeholder slots, so it
         // keeps its length, its scroll and its focusability.
-        let elems = (0..shelf.slots()).map(|col| {
+        let elems: Vec<u32> = (0..shelf.slots()).map(|col| {
             let identity = match shelf.items.get(col).filter(|item| !item.rk.is_empty()) {
                 Some(item) => LibraryIdentity::Shelf { section: section.clone(), hub: shelf.id.clone(), sid: item.sid, rk: item.rk.clone() },
                 None => LibraryIdentity::ShelfSlot { section: section.clone(), hub: shelf.id.clone(), publication: query, slot: col as u32 },
             };
             self.keys.register(identity, group, col)
         }).collect();
+        let still_deck = is_still_deck(shelf);
         let cards = cards.unwrap_or_else(|| {
-            let mut cards = hub_cards(self.entry, shelf.landscape, is_still_deck(shelf));
+            let mut cards = hub_cards(self.entry, shelf.landscape, still_deck);
             let saved = self.viewports.iter().find(|view| Some(view.epoch) == epoch && view.section == *section)
                 .and_then(|view| view.shelves.iter().find(|(id, _)| *id == shelf.id));
             if let Some((_, x)) = saved { cards.restore_scroll(*x, shelf.slots()); }
             cards
         });
         let heading = self.seat_heading(section, shelf, index);
+        let footer_fade = footer_fade.unwrap_or_else(|| {
+            let on_row = focus.is_some_and(|key| key.entry == self.entry
+                && (elems.contains(&key.elem) || heading.is_some_and(|(_, elem)| elem == key.elem)));
+            plx_ui::still_footer::FooterFade::at(!still_deck || on_row || (self.initial && index == 0))
+        });
         Row { id: shelf.id.clone(), group, heading, elems, landscape: shelf.landscape, deck: shelf.is_continue && !shelf.landscape,
-            still_deck: is_still_deck(shelf), cards, basis: Basis::of(shelf, query) }
+            still_deck, footer_fade, cards, basis: Basis::of(shelf, query) }
     }
 
     /// A kept row that stands at another index now: its group and heading keys remember the index
@@ -806,6 +824,12 @@ impl RecommendedScreen {
         (self.fade.alpha(), scale)
     }
 
+    /// The landscape Continue Watching deck's below-art footer opacity for row `row`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn probe_deck_footer_alpha(&self, row: usize) -> Option<f32> {
+        self.shelves.get(row).map(|shelf| shelf.footer_fade.alpha())
+    }
+
     fn from_deck<H: LibraryLike>(&self, elem: u32, cx: &Cx<'_, H>) -> bool {
         self.shelves.iter().position(|row| row.elems.contains(&elem))
             .and_then(|row| H::section_hubs(cx).shelves().get(row)).is_some_and(|row| row.is_continue)
@@ -857,7 +881,7 @@ impl RecommendedScreen {
             let shelf = hubs.shelves().get(index);
             let at = focus.and_then(|elem| row.elems.iter().position(|key| *key == elem));
             let paging = at.is_some_and(|col| col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= row.elems.len());
-            let src = HubSrc { policy: self.caption_policy, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press };
+            let src = HubSrc { policy: self.caption_policy, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press, footer_alpha: row.footer_fade.alpha() };
             row.cards.dormant(unseen);
             let want = row.cards.on(ev, cx, &src, fx);
             if !ticking && at.is_none() { row.cards.reset_page_requests(); }
@@ -924,6 +948,7 @@ impl RecommendedScreen {
     /// Bring a focused card (or heading) into view: the row's reveal scroll.
     fn reveal_focus<H: LibraryLike>(&mut self, key: FocusKey<u32>, by: By, cx: &Cx<'_, H>) {
         self.relayout(Some(key));
+        let restoring = by == By::Restore && self.restore_scroll.is_some();
         let want = self.shelves.iter().position(|row| row.elems.contains(&key.elem) || row.heading_elem() == Some(key.elem))
             .map(|index| reveal(&self.target_run, index));
         if let Some(want) = want {
@@ -940,6 +965,13 @@ impl RecommendedScreen {
             self.scroll_target = top;
         } else if key.elem >= plx_ui::dispatch::STRIP_BASE {
             self.scroll_target = 0.0;
+        }
+        if restoring {
+            for row in &mut self.shelves {
+                if row.still_deck {
+                    row.footer_fade.jump(row.holds_focus(self.entry, Some(key)));
+                }
+            }
         }
         self.relayout(Some(key));
     }
@@ -1071,6 +1103,14 @@ impl RecommendedScreen {
                     // A row at exact rest is a fixed point of its tick, so a page of hundreds of
                     // them costs a lookup each, not a spring step.
                     self.shelves_on(ev, cx, fx);
+                    if !self.initial {
+                        for row in &mut self.shelves {
+                            if row.still_deck {
+                                let visible = row.holds_focus(self.entry, focused);
+                                row.footer_fade.step(visible, dt);
+                            }
+                        }
+                    }
                     self.scroll.step(self.scroll_target, K_SCROLL, dt);
                     self.relayout(focused);
                     let hint = self.hint_input(cx);
@@ -1177,7 +1217,7 @@ impl RecommendedScreen {
     /// Row `index`'s content, read off the published hub (borrows only).
     pub(super) fn hub_src<'a, 'v: 'a, H: LibraryLike>(&'a self, index: usize, cx: &Cx<'v, H>) -> HubSrc<'a> {
         let row = &self.shelves[index];
-        HubSrc { policy: self.caption_policy, elems: &row.elems, shelf: H::section_hubs(cx).shelves().get(index), paging: false, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() }
+        HubSrc { policy: self.caption_policy, elems: &row.elems, shelf: H::section_hubs(cx).shelves().get(index), paging: false, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>(), footer_alpha: row.footer_fade.alpha() }
     }
 
     /// The card `elem` of row `index` as drawn now: the component's placement (pop and press
@@ -1515,7 +1555,7 @@ impl LogicalState for RecommendedScreen {
         c.seq(self.shelves.len());
         for row in &self.shelves {
             // `basis` is what the keys were registered from: derived from the publication, not canon.
-            let Row { id, group, heading, elems, landscape, deck: _, still_deck: _, cards, basis: _ } = row;
+            let Row { id, group, heading, elems, landscape, deck: _, still_deck: _, footer_fade: _, cards, basis: _ } = row;
             c.str(id).u32(group.0);
             c.option(*heading, |c, (group, elem)| { c.u32(group.0).u32(elem); });
             c.bool(*landscape).seq(elems.len());
@@ -1536,6 +1576,7 @@ impl LogicalState for RecommendedScreen {
 pub(super) struct HubSrc<'a> {
     pub(super) policy: plx_ui::caption_policy::CaptionPolicy,
     pub(super) deck_press: plx_plex::plex::session::DeckPress,
+    pub(super) footer_alpha: f32,
     pub(super) elems: &'a [u32],
     /// `None` while the page still names a hub the store has not published (a frame between a
     /// store change and the next `sync`): its cards draw nothing.
@@ -1607,7 +1648,7 @@ impl<H: plx_machine::machine::Host<Elem = u32>> CardSource<H> for HubSrc<'_> {
     fn overlay(&self, p: plx_ui::Painter, i: usize, tile: &Tile, measure: &dyn plx_machine::machine::Measure) {
         let (Some(shelf), Some(facts)) = (self.shelf, self.facts(i)) else { return };
         if is_still_deck(shelf) {
-            tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press);
+            tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press, self.footer_alpha);
         } else if shelf.landscape {
             plx_ui::widgets::still_overlay(p, &facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Shelf, measure);
         }
