@@ -25,7 +25,7 @@ fn a_play_is_worded_by_what_its_own_resolve_learned() {
 #[test]
 #[cfg(feature = "devtriggers")]
 fn a_saved_rung_plays_as_original_where_video_is_only_copied() {
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    let _copied = plx_plex::plex::AltAnswer::video_only_copied();
     let (plan, requests) = cold_audio_resolve("saved-rung", 2, MDE_DIRECTPLAY, vec![], vec![], "ac3", |env, _| {
         env.quality = Quality::P720;
         assert!(settle_quality(&plx_base::task::OffFrame::for_test(), env));
@@ -50,7 +50,7 @@ fn a_refusal_the_owner_can_lift_offers_to_try_again() {
     };
     super::super::test_support::apply_plan(&mut ps, refused(Some(true)), "rk-1");
     assert!(!failure_for_test(&ps).refusal_may_lift(), "Plex answers the same");
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    let _copied = plx_plex::plex::AltAnswer::video_only_copied();
     super::super::test_support::apply_plan(&mut ps, refused(None), "rk-1");
     assert!(!failure_for_test(&ps).refusal_may_lift(), "offered by what the play learned, as it is worded");
     super::super::test_support::apply_plan(&mut ps, refused(Some(true)), "rk-1");
@@ -76,7 +76,7 @@ fn the_preview_does_not_promise_a_rung_where_video_is_only_copied() {
     let undecodable = plx_data::metadata::Detail { vcodec: "vc1".into(), ..movie.clone() };
     let preview = |d| playback_preview_with_capability_for_test(d, plx_os::devcaps::dv::DvCapability::Supported);
     assert_eq!((preview(&movie), preview(&undecodable)), (Some(Preview::Converts), Some(Preview::Converts)), "Plex converts both");
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    let _copied = plx_plex::plex::AltAnswer::video_only_copied();
     assert_eq!(preview(&movie), Some(Preview::DirectPlay));
     assert_eq!(preview(&undecodable), None, "refused, so nothing is promised");
     restore_quality(Quality::Original);
@@ -112,7 +112,7 @@ fn a_play_settles_its_quality_once() {
         (settle_quality(&off, &mut env), env.quality)
     };
     assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (false, Quality::P720), "Plex makes the rung");
-    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    let _copied = plx_plex::plex::AltAnswer::video_only_copied();
     assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (true, Quality::Original));
     assert_eq!(settled(Quality::Auto, DirectPlayMode::Auto), (false, Quality::Auto));
     assert_eq!(settled(Quality::P720, DirectPlayMode::Forced), (false, Quality::P720));

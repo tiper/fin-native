@@ -41,10 +41,6 @@ macro_rules! alt_some {
 
 /// Whether an alternative backend answers instead of Plex.
 pub fn alt_installed() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if VIDEO_ONLY_COPIED.get() {
-        return true;
-    }
     #[cfg(feature = "alt-backend")]
     if backend::active().is_some() {
         return true;
@@ -95,6 +91,16 @@ pub fn video_only_copied() -> bool {
     }
     crate::alt!(b => b.video_transcoding_off());
     false
+}
+
+/// Whether each play asks anew if the server may convert video, so that one it refused can pass when
+/// tried again. A Plex server says so once, for the server.
+pub fn video_policy_asked_each_play() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if VIDEO_ONLY_COPIED.get() {
+        return true;
+    }
+    alt_installed()
 }
 
 /// Bring [`video_only_copied`] up to date before a play is planned from it. A request at most, so
@@ -213,44 +219,30 @@ thread_local! {
     static VIDEO_ONLY_COPIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// [`conversion_carries_subtitles`] answers `true` on this thread while it lives, for a test of what
-/// the route does on such a server.
+/// An alternative backend's answer, `true` on this thread while it lives, for a test of what the
+/// route does on such a server.
 #[cfg(any(test, feature = "test-support"))]
-pub struct CarriesSubtitles(());
+pub struct AltAnswer(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
 
 #[cfg(any(test, feature = "test-support"))]
-impl CarriesSubtitles {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        CARRIES_SUBTITLES.set(true);
-        Self(())
+impl AltAnswer {
+    /// [`conversion_carries_subtitles`].
+    pub fn carries_subtitles() -> Self {
+        Self::hold(&CARRIES_SUBTITLES)
+    }
+    /// [`video_only_copied`].
+    pub fn video_only_copied() -> Self {
+        Self::hold(&VIDEO_ONLY_COPIED)
+    }
+    fn hold(answer: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Self {
+        answer.set(true);
+        Self(answer)
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl Drop for CarriesSubtitles {
+impl Drop for AltAnswer {
     fn drop(&mut self) {
-        CARRIES_SUBTITLES.set(false);
-    }
-}
-
-/// [`video_only_copied`] answers `true` on this thread while it lives, for a test of what
-/// the route does on such a server, which is never Plex ([`alt_installed`]).
-#[cfg(any(test, feature = "test-support"))]
-pub struct VideoOnlyCopied(());
-
-#[cfg(any(test, feature = "test-support"))]
-impl VideoOnlyCopied {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        VIDEO_ONLY_COPIED.set(true);
-        Self(())
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Drop for VideoOnlyCopied {
-    fn drop(&mut self) {
-        VIDEO_ONLY_COPIED.set(false);
+        self.0.set(false);
     }
 }

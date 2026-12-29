@@ -23,10 +23,9 @@ use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, Transcode
 /// What the device takes, read once per request from its capability table.
 #[derive(Clone, Copy)]
 pub struct Device<'a> {
-    /// Its capability table, which bounds the frame it decodes in a codec.
+    /// Its capability table: the video codecs it decodes, which a server may copy, and each one's
+    /// largest frame.
     pub caps: &'a plx_os::devcaps::Caps,
-    /// Video codecs the device decodes, which a server may copy.
-    pub video_copy: &'a [&'a str],
     /// The audio codec the server encodes to.
     pub audio_target: &'a str,
     /// Whether the device decodes this audio codec at this channel count.
@@ -44,7 +43,7 @@ pub struct Device<'a> {
 impl Device<'_> {
     fn decodes_video(&self, codec: &str, width: i64, height: i64) -> bool {
         let (w, h) = self.caps.raster_bound(codec);
-        self.video_copy.contains(&codec) && width <= i64::from(w) && height <= i64::from(h)
+        plx_plex::plex::direct_play_video_codecs(self.caps).contains(&codec) && width <= i64::from(w) && height <= i64::from(h)
     }
 }
 
@@ -117,8 +116,8 @@ pub fn playback_refusal(error_code: &str) -> MediaContainer {
     }
 }
 
-/// The server may not encode a stream this request needs encoded (this TV cannot play it as it is, or
-/// a subtitle is to be burned into it), so it would send it as it is anyway. A refused video encode carries the player's code for it (4010), which words it for the viewer.
+/// The refusal of a request that needs `kind` encoded where the server may only copy it. For video it
+/// carries the player's code (4010), which words it for the viewer.
 pub fn copy_refusal(kind: &str, codec: &str) -> MediaContainer {
     MediaContainer {
         transcode_decision_code: (kind == "video").then_some(4010),
@@ -371,7 +370,7 @@ pub(crate) mod tests {
             ..plx_os::devcaps::Caps::assumed()
         });
         static OK: fn(&str, i64, i64) -> bool = |c, ch, _| matches!(c, "ac3" | "eac3" | "aac") && ch <= 6;
-        Device { caps: &CAPS, video_copy: &["h264", "hevc"], audio_target: "ac3", audio_ok: &OK, force_video_encode: false, force_audio_encode: false, encoders: Encoders::ALL }
+        Device { caps: &CAPS, audio_target: "ac3", audio_ok: &OK, force_video_encode: false, force_audio_encode: false, encoders: Encoders::ALL }
     }
 
     fn codecs(p: &Plan) -> Vec<(i64, String, String)> {
@@ -435,8 +434,9 @@ pub(crate) mod tests {
     /// transcode video, so it copied the AV1 source. The decision names the copy the stream carries.
     #[test]
     fn a_server_that_may_not_encode_video_copies_it() {
+        let caps = plx_os::devcaps::Caps { av1: true, ..plx_os::devcaps::Caps::assumed() };
         let dev = Device {
-            video_copy: &["h264", "hevc", "av1"],
+            caps: &caps,
             force_audio_encode: true,
             encoders: Encoders { video: false, audio: true },
             ..device()
@@ -591,7 +591,6 @@ pub(crate) mod tests {
     #[test]
     fn a_copied_dts_track_is_named_the_way_the_server_names_it() {
         let dev = Device {
-            video_copy: &["h264"],
             audio_target: "ac3",
             audio_ok: &|c, _, _| c == "dca",
             ..device()

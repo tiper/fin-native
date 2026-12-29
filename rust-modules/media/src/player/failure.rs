@@ -232,7 +232,7 @@ pub fn observe_failure(ps: &mut crate::route::PlaybackSession, trigger: FailureT
 
 /// The derivation, called by [`observe_failure`] alone (and by the tests that need a value without a frame).
 fn derive_failure(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>, attempt: i64) -> PlaybackFailure {
-    let refusal_may_lift = plx_plex::plex::alt_installed()
+    let refusal_may_lift = plx_plex::plex::video_policy_asked_each_play()
         && crate::route::server_refusal_codes(ps).is_some_and(|c| c.cause(crate::route::cur_video_remux_only_state(ps)) == crate::route::RefusalCause::VideoTranscodingOff);
     PlaybackFailure {
         attempt,

@@ -295,7 +295,6 @@ impl JfBackend {
         let audio = transcode::carried_audio(&m, spec);
         let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
         let (video_encode, audio_encode) = server.as_ref().map_or((false, false), |v| v.encodes_for_audio(audio));
-        let video_copy = plx_plex::plex::direct_play_video_codecs(spec.caps);
         // A server session's copy may reach the TV's own player whole: judged as a session, never
         // by the direct-play ask, which admits a DTS-HD wider than the row for its core (#1537).
         let audio_ok = |codec: &str, channels: i64, rate: i64| plx_plex::plex::is_session_audio_track_with(spec.caps, codec, channels, rate);
@@ -303,7 +302,7 @@ impl JfBackend {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
             encoders,
-            ..copy_device(spec.caps, &video_copy, &audio_ok)
+            ..copy_device(spec.caps, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
         p.server_url = server.filter(|v| v.is_for_audio(audio)).and_then(|v| transcode::server_url(&p, &v));
@@ -563,11 +562,9 @@ fn dp_audio(caps: &plx_os::devcaps::Caps) -> impl Fn(&str, i64, i64) -> bool + '
 
 /// This device as [`transcode`] reads it: what it copies and decodes, the codec a server encodes
 /// its audio to, nothing forced and every encode allowed.
-fn copy_device<'a>(caps: &'a plx_os::devcaps::Caps, video_copy: &'a [&'a str], audio_ok: &'a dyn Fn(&str, i64, i64) -> bool)
-    -> transcode::Device<'a> {
+fn copy_device<'a>(caps: &'a plx_os::devcaps::Caps, audio_ok: &'a dyn Fn(&str, i64, i64) -> bool) -> transcode::Device<'a> {
     transcode::Device {
         caps,
-        video_copy,
         audio_target: audio_encode_target(caps),
         audio_ok,
         force_video_encode: false,
@@ -1113,8 +1110,8 @@ impl Backend for Shared {
         c.note_theme(&mut m);
         // Which versions the server will convert, so their plain-text subtitles come as files.
         let caps = plx_os::devcaps::caps();
-        let (video_copy, audio_ok) = (plx_plex::plex::direct_play_video_codecs(&caps), dp_audio(&caps));
-        let dev = copy_device(&caps, &video_copy, &audio_ok);
+        let audio_ok = dp_audio(&caps);
+        let dev = copy_device(&caps, &audio_ok);
         translate::key_extracted_subtitles(&mut m, |md| transcode::plays_as_is(md, &dev));
         Some(m)
     }
@@ -1250,9 +1247,15 @@ impl Backend for Shared {
         chosen.selected = true;
         let source = source_of(chosen);
         let profile = playback_info::device_profile(&this_device(caps));
-        // The policy is asked for beside the verdict, since neither needs the other.
-        let ask = || c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), Some(translate::subtitle_index(subtitle)), &profile);
-        let (asked, encoders) = if forced { (None, Encoders::ALL) } else { super::client::both(|| Some(ask()), || c.encoders()) };
+        let (asked, encoders) = if forced {
+            (None, Encoders::ALL)
+        } else {
+            // The policy is asked for beside the verdict, since neither needs the other.
+            super::client::both(
+                || Some(c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), Some(translate::subtitle_index(subtitle)), &profile)),
+                || c.encoders(),
+            )
+        };
         self.0.remember_verdict(None);
         let verdict = match asked {
             None => None,

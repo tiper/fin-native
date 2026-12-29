@@ -82,8 +82,9 @@ pub(in crate::route) fn settle_quality(off: &plx_base::task::OffFrame, env: &mut
         return false;
     }
     plx_plex::plex::refresh_video_only_copied(off);
-    let played = starting_quality(env.quality);
-    std::mem::replace(&mut env.quality, played) != played
+    let saved = env.quality;
+    env.quality = starting_quality(saved);
+    env.quality != saved
 }
 
 /// Does the conversion carry an embedded subtitle the app draws? It needs

@@ -6,7 +6,7 @@ use super::*;
 #[test]
 #[cfg(feature = "devtriggers")]
 fn a_remote_preflight_samples_the_remux_that_carries_the_track() {
-    let _carries = plx_plex::plex::CarriesSubtitles::new();
+    let _carries = plx_plex::plex::AltAnswer::carries_subtitles();
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 2 << 20, MKV, "truehd",
@@ -34,7 +34,7 @@ fn a_start_and_a_reresolve_keep_the_remux_that_carries_the_drawn_track() {
     ] {
         for cold in [true, false] {
             let what = format!("{what}, cold start: {cold}");
-            let _carries = plx_plex::plex::CarriesSubtitles::new();
+            let _carries = plx_plex::plex::AltAnswer::carries_subtitles();
             let mut ps = PlaybackSession::IDLE;
             let _g = fresh_registry(&mut ps);
             let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
