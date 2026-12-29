@@ -271,7 +271,8 @@ pub struct Selection {
     /// The standing pick after this one: what the store keeps for a page (`PatchTracks`; the failure
     /// screen's goes to the session, `route::hold_pick_for_retry`) and the next pick is
     /// diffed against. Off is a value of its own, not `subtitle_sid == 0`: an audio-only pick on an
-    /// item whose subtitle was never touched also sends `0`.
+    /// item whose subtitle was never touched keeps `SubPick::Server` so [`Self::put_subtitle`] omits
+    /// `subtitleStreamID` instead of synthesizing an explicit Off (#1908).
     pub pick: PreplayPick,
     /// Only for the half the viewer changed.
     pub audio_memo: Option<AudioMemo>,
@@ -317,9 +318,28 @@ pub fn select(set: TrackSet<'_>, standing: Option<&PreplayPick>, pick: Pick) -> 
     })
 }
 
+impl Selection {
+    /// Wire `subtitleStreamID` for `PUT /library/parts/{id}`: explicit `Off` sends `Some(0)`,
+    /// a chosen or server-selected track sends `Some(id)`, and an untouched `SubPick::Server`
+    /// with no subtitle returns `None` (omits `subtitleStreamID`, #1908).
+    pub fn put_subtitle(&self) -> Option<i64> {
+        match self.pick.sub {
+            SubPick::Off => Some(0),
+            SubPick::Track(id) => (id > 0).then_some(id),
+            SubPick::Server => (self.subtitle_sid > 0).then_some(self.subtitle_sid),
+        }
+    }
+}
+
 /// Write a pick: the in-player user-pick door, session-free ([`plx_media::route::commit_preplay_pick`]).
 pub fn commit(item: &plx_media::route::PreplayItem<'_>, sel: &Selection) -> bool {
-    plx_media::route::commit_preplay_pick(item, sel.audio_sid, sel.subtitle_sid, sel.audio_memo.clone(), sel.subtitle_memo.clone())
+    plx_media::route::commit_preplay_pick(
+        item,
+        sel.audio_sid,
+        sel.put_subtitle(),
+        sel.audio_memo.clone(),
+        sel.subtitle_memo.clone(),
+    )
 }
 
 // ---- the panel's state: pages, slide, carried choice -------------------------------------------
@@ -932,5 +952,38 @@ mod tests {
             (pushed.y + pushed.h - opener.y).abs() <= 64.0 || (pushed.y - (opener.y + opener.h)).abs() <= 64.0,
             "the pushed page touches the opener's edge, it did not jump away: {pushed:?}"
         );
+    }
+
+    #[test]
+    fn put_subtitle_distinguishes_untouched_server_from_explicit_off() {
+        let (audio, subs) = item();
+        let set = TrackSet { part_id: 9001, audio: &audio, subs: &subs };
+
+        // Audio-only pick when no subtitle is selected: untouched -> None (omit subtitleStreamID).
+        let audio_only = select(set, None, Pick::Audio(1)).unwrap();
+        assert_eq!(audio_only.put_subtitle(), None);
+
+        // Explicit Off -> Some(0), and a follow-up audio pick keeps Some(0).
+        let off = select(set, Some(&audio_only.pick), Pick::Subtitle(None)).unwrap();
+        assert_eq!(off.put_subtitle(), Some(0));
+        let audio_after_off = select(set, Some(&off.pick), Pick::Audio(0)).unwrap();
+        assert_eq!(audio_after_off.put_subtitle(), Some(0));
+
+        // Explicit track pick -> Some(id).
+        let track = select(set, Some(&off.pick), Pick::Subtitle(Some(0))).unwrap();
+        assert_eq!(track.put_subtitle(), Some(201));
+
+        // Audio-only pick when the server already selected a subtitle -> keeps Some(id).
+        let mut selected_subs = subs.clone();
+        selected_subs[1].selected = true;
+        let selected_set = TrackSet { part_id: 9001, audio: &audio, subs: &selected_subs };
+        let keep_server_sub = select(selected_set, None, Pick::Audio(1)).unwrap();
+        assert_eq!(keep_server_sub.put_subtitle(), Some(202));
+
+        // Failure-screen audio-only recovery after untouched landing keeps SubPick::Server -> None.
+        let standing = PreplayPick { part_id: 9001, audio_sid: 101, sub: SubPick::Server };
+        let recovery = select(set, Some(&standing), Pick::Audio(1)).unwrap();
+        assert_eq!(recovery.pick.sub, SubPick::Server);
+        assert_eq!(recovery.put_subtitle(), None);
     }
 }

@@ -686,7 +686,7 @@ fn both_halves_of_a_pick_follow_one_gate() {
         env.fresh_play = fresh;
         env.set_preview(preview);
         env.selection_before_retry = retry_selection.then(|| SelectionBeforeRetry {
-            retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, sub_mode: SubMode::Track, memory: Vec::new(),
+            retry_part_id: 9001, audio_sid: 0, sub_sid: 0, subtitle_override: None, subtitle_override_explicit_off: None, sub_mode: SubMode::Track, memory: Vec::new(),
         });
         env
     };

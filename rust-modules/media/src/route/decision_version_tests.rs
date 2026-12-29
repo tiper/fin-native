@@ -239,7 +239,7 @@ fn retry_holding(part_id: i64, audio_sid: i64, sub_sid: i64) -> RetryContext {
         direct_play_mode: DirectPlayMode::Auto,
         resume_ns: 0,
         candidate_purpose: CandidatePurpose::ReopenCurrent,
-        selection: Some(HeldSelection { part_id, audio_sid, sub_sid }),
+        selection: Some(HeldSelection { part_id, audio_sid, sub_sid, sub_explicit_off: sub_sid == 0 }),
         sub_offset_ms: 0,
         suppress_enhancement: false,
         sub_mode: SubMode::Track,

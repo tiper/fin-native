@@ -214,13 +214,11 @@ pub struct TranscodeSpec<'a> {
     pub caps: &'a plx_os::devcaps::Caps,
     /// Source audio stream id to select (0 = server default).
     pub audio_stream_id: i64,
-    /// Subtitle stream id to BURN (0 = none). Burn is Plex's decision for our profile —
-    /// it advertises no soft-sub support (direct-play subs are client-rendered instead).
+    /// Subtitle stream id to BURN (0 = none; emits `subtitles=none` without `subtitleStreamID`
+    /// so PMS suppresses burning any selected or auto-selected subtitle without needing
+    /// `PUT subtitleStreamID=0`). Burn is Plex's decision for our profile — it advertises no
+    /// soft-sub support (direct-play subs are client-rendered instead).
     pub subtitle_stream_id: i64,
-    /// The app draws the selected subtitle itself over this REMUX, so the query says
-    /// `subtitles=none` (the client-rendered mode the MDE handshake already uses) instead of
-    /// leaving PMS on `auto`. Only ever set with `subtitle_stream_id == 0`.
-    pub client_subtitles: bool,
     /// Restart at this exact content boundary, or omit `offset` for a fresh start.
     pub offset: TranscodeOffset,
 }
@@ -304,11 +302,10 @@ pub struct StreamSelection {
     pub part_id: i64,
     /// 0 = keep the server default (the PUT omits audioStreamID).
     pub audio_stream_id: i64,
-    /// `Some(0)` = subtitles OFF (suppresses a default-selected burn), `Some(id)` = select (burn)
-    /// this id, `None` = the PUT omits `subtitleStreamID` and says nothing about subtitles. The
-    /// spec marks the field optional (docs/plex-openapi.json, `PUT /library/parts/{partId}`); every
-    /// start and manual pick sends `Some`, and only an audio-only write-back on a Part with no
-    /// selected subtitle sends `None`, so it cannot create an explicit Off.
+    /// `Some(0)` = explicit subtitles Off, `Some(id)` = select this stream id, `None` = omit
+    /// `subtitleStreamID` so PMS preserves the Part's selection and `autoSelectSubtitle` (#1908).
+    /// Only explicit viewer Off or an applied remembered Off over a Part with a selected subtitle
+    /// and no external streams sends `Some(0)`.
     pub subtitle_stream_id: Option<i64>,
 }
 

@@ -1691,7 +1691,7 @@ fn subtitle_off_while_burning_drops_the_burn_keeps_the_enhancement() {
     let d = decisions(&requests);
     let last = d.last().expect("a decision was made");
     assert_eq!(query_param(last, "normalizeLoudness"), Some("1"), "the enhancement itself survives");
-    assert_eq!(query_param(last, "subtitles"), None, "no burn request once Off: {last}");
+    assert_eq!(query_param(last, "subtitles"), Some("none"), "no burn request once Off: {last}");
     assert!(
         !requests.iter().any(|r| query_param(r, "subtitleStreamID") == Some("77")),
         "must not still ask PMS to burn the stale id: {requests:?}"
@@ -3941,7 +3941,7 @@ fn subtitle_off_on_a_truehd_enhanced_burn_keeps_the_enhancement_as_a_remux() {
     let requests = live.finish();
     let last = decisions(&requests).last().copied().expect("a decision was made").clone();
     assert_eq!(query_param(&last, "normalizeLoudness"), Some("1"), "{last}");
-    assert_eq!(query_param(&last, "subtitles"), None, "{last}");
+    assert_eq!(query_param(&last, "subtitles"), Some("none"), "{last}");
     cleanup(&mut ps);
 }
 
@@ -3962,7 +3962,7 @@ fn subtitle_off_on_a_truehd_plain_burn_returns_to_the_plain_remux_with_the_origi
     let requests = live.finish();
     let last = decisions(&requests).last().copied().expect("a decision was made").clone();
     assert_eq!(query_param(&last, "audioStreamID"), Some("14"), "{last}");
-    assert_eq!(query_param(&last, "subtitles"), None, "{last}");
+    assert_eq!(query_param(&last, "subtitles"), Some("none"), "{last}");
     cleanup(&mut ps);
 }
 
@@ -4092,16 +4092,15 @@ fn transcode_spec_never_names_a_subtitle_on_a_remux() {
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, remux,
     );
     assert_eq!(spec.subtitle_stream_id, 0, "no subtitle id rides a remux");
-    assert!(spec.client_subtitles, "the app draws it, and the query says so");
     let none = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 0, remux,
     );
-    assert!(!none.client_subtitles, "no subtitle, nothing to say");
+    assert_eq!(none.subtitle_stream_id, 0, "no subtitle id rides a remux");
     // Every burn is a `remux: false` contract and keeps its id.
     let burn = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 77, enhanced_remux_contract(NONE, true),
     );
-    assert_eq!((burn.subtitle_stream_id, burn.client_subtitles), (77, false));
+    assert_eq!(burn.subtitle_stream_id, 77);
 }
 
 #[test]
@@ -4682,8 +4681,53 @@ fn embedded_pick_from_a_live_burn_rebuilds_into_the_remux() {
     let d = decisions(&requests);
     let last = d.last().expect("a decision was made");
     assert_eq!(query_param(last, "subtitles"), Some("none"), "{last}");
-    assert_eq!(query_param(last, "subtitleStreamID"), Some("0"), "{last}");
+    assert_eq!(query_param(last, "subtitleStreamID"), None, "{last}");
     cleanup(&mut ps);
+}
+
+/// Issue #1908: a live retranscode (e.g. audio switch) after an untouched landing (`cur_sub_sid == 0`,
+/// `cur_sub_explicit_off == false`) omits `subtitleStreamID` on `PUT /library/parts/{id}` and sends
+/// `subtitles=none` on `/decision`. After an explicit in-player Off, retranscode sends `subtitleStreamID=0`.
+#[test]
+fn live_retranscode_omits_subtitle_stream_id_when_untouched_and_sends_zero_after_explicit_off() {
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let live = Live::start(EnhMode::Honor("ac3"));
+        install(&mut ps, &live, Delivery::Remux(NONE), a1(), Some(candidate(true, a1(), None)), 0);
+        assert!(!ps.cur_sub_explicit_off, "fresh untouched landing is not explicit Off");
+        pick_and_settle(&mut ps, a3());
+        let requests = live.finish();
+        let puts: Vec<&String> = requests.iter().filter(|r| r.starts_with("PUT /library/parts/")).collect();
+        assert!(!puts.is_empty(), "{requests:?}");
+        for p in &puts {
+            assert_eq!(query_param(p, "subtitleStreamID"), None, "untouched retranscode must omit subtitleStreamID: {p}");
+        }
+        for d in decisions(&requests) {
+            assert_eq!(query_param(d, "subtitles"), Some("none"), "{d}");
+            assert_eq!(query_param(d, "subtitleStreamID"), None, "{d}");
+        }
+        cleanup(&mut ps);
+    }
+
+    // Explicit in-player Off followed by an audio-switch retranscode sends subtitleStreamID=0.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let live = Live::start(EnhMode::Honor("ac3"));
+        install(&mut ps, &live, Delivery::Remux(NONE), a1(), Some(candidate(true, a1(), None)), 0);
+        commit_subtitle_selection(&mut ps, -1, 0, false);
+        assert!(ps.cur_sub_explicit_off, "explicit Off must be recorded");
+        pick_and_settle(&mut ps, a3());
+        let requests = live.finish();
+        let puts: Vec<&String> = requests.iter().filter(|r| r.starts_with("PUT /library/parts/")).collect();
+        assert!(!puts.is_empty(), "{requests:?}");
+        assert!(
+            puts.iter().any(|p| query_param(p, "audioStreamID") == Some("13") && query_param(p, "subtitleStreamID") == Some("0")),
+            "retranscode after explicit Off must preserve subtitleStreamID=0: {puts:?}"
+        );
+        cleanup(&mut ps);
+    }
 }
 
 #[test]

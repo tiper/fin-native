@@ -434,7 +434,7 @@ fn a_claim_workers_put_waits_behind_a_queued_restore() {
     lane.wait_for_puts(1);
     assert!(queue_selection(sid, PART, HELD_AUDIO, None, false), "the restore");
     let claim = std::thread::spawn(move || {
-        put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 36_017, HELD_SUB)
+        put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 36_017, Some(HELD_SUB))
     });
     let deadline = std::time::Instant::now() + Duration::from_millis(300);
     while selection_queue().pending.len() < 2 && std::time::Instant::now() < deadline {
@@ -546,7 +546,7 @@ fn a_panicking_send_releases_its_waiters_and_the_next_put_gets_a_fresh_worker() 
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(selection_queue_idle(), "the queue is not stuck behind a dead worker");
-    let put = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, HELD_AUDIO, HELD_SUB);
+    let put = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, HELD_AUDIO, Some(HELD_SUB));
     assert!(put.is_some(), "the next PUT gets a fresh worker and is answered");
     lane.finish();
 }

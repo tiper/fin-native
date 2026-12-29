@@ -1028,7 +1028,7 @@ fn a_queued_put_is_dropped_when_the_slot_is_re_pointed_at_a_new_client() {
 fn a_preplay_pick_puts_both_ids_and_subtitles_off_is_zero() {
     let w = world(part(55002));
     let item = PreplayItem { sid: w.sid, kind: "movie", show_rk: "", part_id: PART };
-    assert!(commit_preplay_pick(&item, 36015, 0, None, Some(SubtitleMemo::Off)));
+    assert!(commit_preplay_pick(&item, 36015, Some(0), None, Some(SubtitleMemo::Off)));
     wait_idle();
     let puts = w.pms.puts();
     assert_eq!(puts.len(), 1, "{puts:?}");
@@ -1037,12 +1037,27 @@ fn a_preplay_pick_puts_both_ids_and_subtitles_off_is_zero() {
     assert_eq!(w.pms.selection(PART), (36015, 0));
 }
 
+/// Issue #1908: an audio-only preplay pick whose subtitle was never touched (`None`) omits
+/// `subtitleStreamID` on the PUT instead of sending `subtitleStreamID=0`.
+#[test]
+fn a_preplay_audio_only_pick_omits_subtitle_stream_id() {
+    let w = world(part(55002));
+    let item = PreplayItem { sid: w.sid, kind: "movie", show_rk: "", part_id: PART };
+    assert!(commit_preplay_pick(&item, 36015, None, None, None));
+    wait_idle();
+    let puts = w.pms.puts();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(param(&puts[0], "audioStreamID"), Some("36015"));
+    assert_eq!(param(&puts[0], "subtitleStreamID"), None, "audio-only pick must omit subtitleStreamID: {puts:?}");
+    assert_eq!(w.pms.selection(PART), (36015, 55002), "existing subtitle selection preserved");
+}
+
 /// A part the picker could not name has nothing to PUT on.
 #[test]
 fn a_preplay_pick_without_a_part_sends_nothing() {
     let w = world(part(55002));
     let item = PreplayItem { sid: w.sid, kind: "movie", show_rk: "", part_id: 0 };
-    assert!(!commit_preplay_pick(&item, 36015, 0, None, None));
+    assert!(!commit_preplay_pick(&item, 36015, None, None, None));
     wait_idle();
     assert!(w.pms.puts().is_empty());
 }
@@ -1070,7 +1085,7 @@ fn a_parked_write_is_dropped_while_the_memory_note_is_up() {
 fn a_preplay_subtitles_off_on_an_episode_puts_off_and_its_memory_rung_draws_none() {
     let w = world(part(55002));
     let item = PreplayItem { sid: w.sid, kind: "episode", show_rk: SHOW, part_id: PART };
-    assert!(commit_preplay_pick(&item, 36014, 0, None, Some(SubtitleMemo::Off)));
+    assert!(commit_preplay_pick(&item, 36014, Some(0), None, Some(SubtitleMemo::Off)));
     wait_idle();
     assert_eq!(w.pms.selection(PART), (36014, 0), "the server holds Off");
     let subs = vec![
@@ -1156,4 +1171,46 @@ fn a_pick_held_on_the_failure_screen_is_the_selection_the_retry_carries() {
     begin_track_selection(&mut ps, Some(retry));
     assert!(ps.held_pick.is_some(), "the request does not clear it: only the landing that consumes it does");
     assert_eq!(held(ps.carried_selection), Some((PART, 22, 12)), "into the pair the new attempt carries");
+}
+
+/// Issue #1908: after an untouched landing (`cur_sub_sid == 0`, `cur_sub_explicit_off == false`),
+/// `failed_pick` must report `SubPick::Server` (not `SubPick::Off`) so an audio-only recovery pick
+/// keeps `sub_explicit_off == false` on the retry; after an explicit Off landing it reports `SubPick::Off`.
+#[test]
+fn failure_screen_audio_recovery_preserves_untouched_vs_explicit_off_on_retry() {
+    use plx_data::metadata::{PreplayPick, SubPick};
+
+    let mut ps = PlaybackSession::default();
+    ps.request = Some(PlaybackRequest {
+        sid: ServerId::UNSET, rk: RK.into(), part: String::new(), vcodec: "h264".into(), acodec: "ac3".into(),
+        title: "Film".into(), ctx: String::new(), preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
+    });
+    ps.source_selection = Some(SourceSelection {
+        server: ServerId::UNSET, part_id: PART, audio_sid: 11, subtitle_sid: 0, audio_contract: Default::default(),
+    });
+    ps.cur_sub_explicit_off = false;
+
+    assert_eq!(
+        memory::failed_pick(&ps),
+        Some(PreplayPick { part_id: PART, audio_sid: 11, sub: SubPick::Server }),
+        "untouched landing must seed SubPick::Server, not SubPick::Off"
+    );
+    memory::hold_pick_for_retry(&mut ps, &PreplayPick { part_id: PART, audio_sid: 22, sub: SubPick::Server });
+    assert_eq!(
+        current_retry_context(&ps, 0).selection.map(|h| (h.audio_sid, h.sub_sid, h.sub_explicit_off)),
+        Some((22, 0, false)),
+        "audio-only recovery after untouched landing must stay untouched"
+    );
+
+    ps.held_pick = None;
+    ps.cur_sub_explicit_off = true;
+    assert_eq!(
+        memory::failed_pick(&ps),
+        Some(PreplayPick { part_id: PART, audio_sid: 11, sub: SubPick::Off }),
+    );
+    memory::hold_pick_for_retry(&mut ps, &PreplayPick { part_id: PART, audio_sid: 22, sub: SubPick::Off });
+    assert_eq!(
+        current_retry_context(&ps, 0).selection.map(|h| (h.audio_sid, h.sub_sid, h.sub_explicit_off)),
+        Some((22, 0, true)),
+    );
 }

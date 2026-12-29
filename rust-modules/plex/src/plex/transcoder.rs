@@ -612,10 +612,11 @@ impl Client {
                 .int("subtitleStreamID", s.subtitle_stream_id)
                 .int("subtitleSize", 100)
                 .str("subtitles", "burn");
-        } else if s.client_subtitles {
-            // UNMEASURED on a transcode leg (docs/pms-api.md M8): the spelling is the MDE
-            // handshake's client-rendered mode (`mde_decision`), not a value first sent here.
-            q = q.int("subtitleStreamID", 0).str("subtitles", "none");
+        } else {
+            // Measured on PMS 1.43.6 (2026-12-29): `subtitles=none` suppresses burning any
+            // server-selected or auto-selected subtitle across remux, re-encode, and HLS, and
+            // keeps video `copy` on `start.mkv` without needing `PUT subtitleStreamID=0`.
+            q = q.str("subtitles", "none");
         }
         q = q
             .str("session", s.encoder_session)
@@ -647,9 +648,8 @@ impl Client {
     ///
     /// `subtitles=none` is the client-rendered mode. Omitting it leaves PMS on `auto`, and
     /// 1.43.4 HTTP 400s `hasMDE`+`directPlay` when the part already has a selected subtitle
-    /// (`invalid subtitle setting 'auto'`). That `None` fail-closes Original into remux and a
-    /// PUT `subtitleStreamID=0` (unless the selected subtitle is a sidecar the app draws, whose
-    /// id the start keeps). `burn` would force a transcode.
+    /// (`invalid subtitle setting 'auto'`). That `None` fail-closes Original into remux.
+    /// `burn` would force a transcode.
     ///
     /// `caps` is the attempt's capability value: the profile the server reads is built from it, so
     /// it is the value the plan that asks this question chose its track from.
@@ -950,7 +950,6 @@ mod tests {
             caps: assumed_caps(),
             audio_stream_id: 0,
             subtitle_stream_id: 0,
-            client_subtitles: false,
             offset: crate::plex::TranscodeOffset::Fresh,
         }
     }
@@ -1172,22 +1171,22 @@ mod tests {
         assert!(!q.contains("directStream=0"), "{q}");
     }
 
-    /// A remux whose subtitle the app draws names none: `subtitleStreamID=0&subtitles=none` (the
-    /// MDE handshake's client-rendered spelling) and never `burn`. A burn keeps its id.
+    /// When not burning (`subtitle_stream_id == 0`), transcode_query always emits `subtitles=none`
+    /// without `subtitleStreamID=0` across remux, re-encode, and HLS; a burn keeps its id and
+    /// `subtitles=burn`.
     #[test]
-    fn a_client_drawn_subtitle_over_a_remux_says_none_and_a_burn_still_burns() {
-        let mut s = spec(true, false);
-        s.client_subtitles = true;
-        let q = a_client().transcode_query(&s);
-        assert!(q.contains("subtitleStreamID=0"), "{q}");
-        assert!(q.contains("subtitles=none"), "{q}");
-        assert!(!q.contains("subtitles=burn"), "{q}");
+    fn transcode_query_omits_subtitle_stream_id_zero_and_sends_subtitles_none_when_not_burning() {
+        for (remux, no_video_copy) in [(true, false), (false, false), (false, true)] {
+            let q = a_client().transcode_query(&spec(remux, no_video_copy));
+            assert!(q.contains("subtitles=none"), "remux={remux} nvc={no_video_copy}: {q}");
+            assert!(!q.contains("subtitleStreamID="), "remux={remux} nvc={no_video_copy}: {q}");
+            assert!(!q.contains("subtitles=burn"), "remux={remux} nvc={no_video_copy}: {q}");
+        }
         let mut b = spec(false, false);
         b.subtitle_stream_id = 77;
         let q = a_client().transcode_query(&b);
         assert!(q.contains("subtitleStreamID=77") && q.contains("subtitles=burn"), "{q}");
-        let q = a_client().transcode_query(&spec(true, false));
-        assert!(!q.contains("subtitleStreamID") && !q.contains("subtitles="), "no subtitle, no params: {q}");
+        assert!(!q.contains("subtitles=none"), "{q}");
     }
 
     /// **The Dolby Vision refusal, and the reason this flag exists.** `route::video_direct_plays`

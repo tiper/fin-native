@@ -43,7 +43,7 @@ impl Lane {
     /// server's `/decision` answer: a refusal lands a plan with a verdict and no URL.
     fn land_the_pick(&mut self, refused: bool) {
         let sid = cur_sid(&self.ps);
-        let sent = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 0, BURN_SUB);
+        let sent = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 0, Some(BURN_SUB));
         assert!(sent.is_some(), "the loopback server took the PUT");
         apply_plan(
             &mut self.ps,
@@ -170,7 +170,7 @@ fn a_retry_after_a_transient_revert_still_plays_the_pick() {
 
     // The retry: the same pick, resolved again over the item the server now describes as held.
     let sid = cur_sid(&lane.ps);
-    let sent = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 0, BURN_SUB);
+    let sent = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 0, Some(BURN_SUB));
     apply_plan(
         &mut lane.ps,
         Plan {
@@ -313,7 +313,9 @@ fn a_refused_resolve_hands_its_put_to_the_landing_and_is_undone() {
     let stream = |id, kind: &str| plx_data::metadata::Stream {
         id, index: 0, lang_code: "eng".into(), codec: kind.into(), channels: 6, selected: true, ..Default::default()
     };
-    env.cached_item = Some(fourk_item_with_subs(sid, vec![stream(AUDIO, "dca")], vec![stream(SELECTED_SUB, "srt")]));
+    let mut item = fourk_item_with_subs(sid, vec![stream(AUDIO, "dca")], vec![stream(SELECTED_SUB, "srt")]);
+    item.sub_choice = plx_data::metadata::SubPick::Off;
+    env.cached_item = Some(item);
     let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-4k", "/library/parts/36013/1/file.mkv", "hevc", "dca", &env);
 
     assert!(matches!(plan.verdict, Some(PlayVerdict::Server(..))), "the server refused the conversion: {:?}", plan.verdict);
