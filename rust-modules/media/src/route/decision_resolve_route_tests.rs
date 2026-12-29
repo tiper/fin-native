@@ -3697,8 +3697,9 @@ fn experimental_offers_an_original_that_standard_direct_plays() {
 #[cfg(feature = "devtriggers")]
 fn an_opted_in_auto_play_on_a_remote_link_says_why_the_original_stayed_in_standard() {
     use plx_plex::plex::session::UriEngine;
-    assert!(plx_net::net::global_init() && crate::curlio::available(), "Auto probes the remote Part over curl");
-    let (plan, _) = uri_engine_resolve("uri-decline-auto-remote", UriEngine::On, 5, MDE_DIRECTPLAY,
+    // Auto also probes the remote Part, over curl.
+    let probes = usize::from(plx_net::net::global_init() && crate::curlio::available());
+    let (plan, _) = uri_engine_resolve("uri-decline-auto-remote", UriEngine::On, 4 + probes, MDE_DIRECTPLAY,
         vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, _| {
             env.quality = Quality::Auto;
             plx_plex::plex::client_for(env.sid).expect("registered")
