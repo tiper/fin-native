@@ -171,10 +171,17 @@ pub(super) fn awaits_carried(ps: &PlaybackSession, stream_id: i64, sub_idx: i32)
     stream_id != 0 && carries(ps, sub_idx < 0) && ps.asked_carried_ordinal != Some(sub_idx)
 }
 
-/// The quality the live play runs at: the picker's, or Original while it runs without the saved rung
-/// ([`settle_quality`]), until the viewer picks another.
-pub(super) fn play_quality(ps: &PlaybackSession) -> Quality {
-    if ps.rung_dropped { Quality::Original } else { quality() }
+/// The quality the live play runs at: the `picked` one, or Original while it runs without the saved
+/// rung ([`settle_quality`]), until the viewer picks another.
+pub(super) fn play_quality(ps: &PlaybackSession, picked: Quality) -> Quality {
+    if ps.rung_dropped { Quality::Original } else { picked }
+}
+
+/// Does a resolve asked for by `origin` go on with the play that dropped its rung, rather than start
+/// one (a fresh play, *Try again*, a quality pick) that settles its own?
+pub(super) fn keeps_dropped_rung(ps: &PlaybackSession, origin: crate::player::report::AttemptOrigin) -> bool {
+    use crate::player::report::AttemptOrigin::{Recovery, Resume, ViewerReconfigure};
+    ps.rung_dropped && matches!(origin, Recovery | Resume | ViewerReconfigure)
 }
 
 // ---- Why the side reader is not reading -------------------------------------------------------
@@ -204,7 +211,7 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     } else if !original_remux_shape(ps) {
         return Some(format!(
             "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
-            play_quality(ps),
+            play_quality(ps, quality()),
             ps.auto_original.is_some(),
             ps.cur_contract.ceiling,
             cur_delivery(ps),

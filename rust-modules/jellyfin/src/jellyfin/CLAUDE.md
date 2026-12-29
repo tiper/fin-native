@@ -81,10 +81,14 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   `transcoderVideoRemuxOnly` off `GET /`. Here it is the signed-in user's `EnableVideoPlaybackTranscoding` policy as last
   answered (`Backend::video_transcoding_off`), whatever server id is asked, and it answers `Some(true)` or `None`.
   `build_stream` reads it again at its end, so a policy the resolve itself learned words that play.
-  Upstream calls it wording only; here it also steers. A play with a quality rung saved asks for the policy first
-  (`route/plan/finnative.rs` `settle_quality`) and runs as Original where no rung can be made, and the session keeps that
-  answer (`play_quality`) whatever the policy becomes meanwhile. The refusal it causes is the one that offers *Try again*
-  (`PlaybackFailure::refusal_may_lift`), since each play asks again, and Detail then promises no conversion.
+  Upstream calls it wording only; here it also steers. A play with a quality rung saved (not a channel, nor under Force
+  Direct Play) brings the policy up to date first (`route/plan/finnative.rs` `settle_quality`): an answer that allows
+  everything is reused for a few minutes (`RECENT_CONFIG`), any other is asked for again. Where no rung can be made it runs
+  as Original, and the session keeps that (`play_quality`) whatever the policy becomes meanwhile. The Audio tab and the
+  remux and subtitle rules read `play_quality`; the More menu's Quality row and `original_is_converted` read the picker, so
+  the row names the saved rung while Original plays. The refusal the policy causes is the one that offers *Try again*
+  (`PlaybackFailure::refusal_may_lift`), and it withholds *Change quality* although a backend could carry a rung. Once the
+  policy is known, Detail promises no converted picture (a converted soundtrack is still named).
 - Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
   Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
   session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted

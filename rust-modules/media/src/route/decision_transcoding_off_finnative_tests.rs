@@ -28,12 +28,12 @@ fn a_saved_rung_plays_as_original_where_video_is_only_copied() {
     let _copied = plx_plex::plex::AltAnswer::video_only_copied();
     let (plan, requests) = cold_audio_resolve("saved-rung", 2, MDE_DIRECTPLAY, vec![], vec![], "ac3", |env, _| {
         env.quality = Quality::P720;
-        assert!(settle_quality(&plx_base::task::OffFrame::for_test(), env));
+        assert!(settle_quality(&plx_base::task::OffFrame::for_test(), env, false));
     });
     assert!(plan.url.contains("/library/parts/"), "{requests:?}");
 }
 
-/// The one refusal the same request can get past, once the owner allows it, and no rung can.
+/// The one server refusal that offers *Try again*, since the owner may have lifted it, and no rung.
 #[test]
 fn a_refusal_the_owner_can_lift_offers_to_try_again() {
     use crate::player::{failure_actions, failure_for_test, FailureAction, LiveOffers};
@@ -94,8 +94,11 @@ fn a_dropped_rung_stays_dropped_for_the_play() {
     assert!(!plx_plex::plex::video_only_copied(), "lifted since");
     assert!(enhancement_quality(&ps) && enhancement_quality(&ps.publication()));
     assert_eq!(facts(&ps).quality, Quality::Original);
+    use crate::player::report::AttemptOrigin;
+    assert!(keeps_dropped_rung(&ps, AttemptOrigin::ViewerReconfigure) && keeps_dropped_rung(&ps, AttemptOrigin::Resume));
+    assert!(!keeps_dropped_rung(&ps, AttemptOrigin::UserRetry) && !keeps_dropped_rung(&ps, AttemptOrigin::Fresh));
     ps.rung_dropped = false;
-    assert_eq!(play_quality(&ps), Quality::P720);
+    assert_eq!(play_quality(&ps, quality()), Quality::P720);
     restore_quality(Quality::Original);
     reset_player_control_for_test(&ps);
 }
@@ -107,13 +110,14 @@ fn a_play_settles_its_quality_once() {
     let _g = plx_base::testlock::serial();
     let off = plx_base::task::OffFrame::for_test();
     let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), plx_plex::plex::ServerId::UNSET, "rk-1");
-    let mut settled = |quality, mode| {
+    let mut settled = |quality, mode, stays_dropped| {
         (env.quality, env.direct_play_mode) = (quality, mode);
-        (settle_quality(&off, &mut env), env.quality)
+        (settle_quality(&off, &mut env, stays_dropped), env.quality)
     };
-    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (false, Quality::P720), "Plex makes the rung");
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto, false), (false, Quality::P720), "Plex makes the rung");
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto, true), (true, Quality::Original), "the same play goes on");
     let _copied = plx_plex::plex::AltAnswer::video_only_copied();
-    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto), (true, Quality::Original));
-    assert_eq!(settled(Quality::Auto, DirectPlayMode::Auto), (false, Quality::Auto));
-    assert_eq!(settled(Quality::P720, DirectPlayMode::Forced), (false, Quality::P720));
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Auto, false), (true, Quality::Original));
+    assert_eq!(settled(Quality::Auto, DirectPlayMode::Auto, false), (false, Quality::Auto));
+    assert_eq!(settled(Quality::P720, DirectPlayMode::Forced, false), (false, Quality::P720));
 }

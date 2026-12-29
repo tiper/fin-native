@@ -104,8 +104,8 @@ pub struct PlaybackFailure {
 }
 
 impl PlaybackFailure {
-    /// The server may not convert video, and the next attempt asks it again: the one refusal the same
-    /// request can get past, which no rung can.
+    /// The server may not convert video, and the next attempt asks it again: the one server refusal
+    /// the read-out offers *Try again* for, and one no rung can get past.
     pub fn refusal_may_lift(&self) -> bool {
         self.refusal_may_lift
     }

@@ -74,16 +74,21 @@ pub(in crate::route) fn promises_unmade_picture(preview: Preview) -> bool {
 }
 
 /// Settle the one quality `env`'s play runs at, before anything is planned from it: with a rung
-/// saved, the server is asked whether it still only copies ([`starting_quality`]). Returns whether
-/// the rung was dropped, which the session keeps (`play_quality`): what the server says later is
-/// the next play's.
-pub(in crate::route) fn settle_quality(off: &plx_base::task::OffFrame, env: &mut ResolveEnv) -> bool {
+/// saved, and a play the server could convert, what it may encode is brought up to date first
+/// ([`starting_quality`]). `stays_dropped`: this resolve goes on with a play that dropped the rung
+/// (`keeps_dropped_rung`). Returns whether the rung is dropped, which the session keeps
+/// (`play_quality`): what the server says later is the next play's.
+pub(in crate::route) fn settle_quality(off: &plx_base::task::OffFrame, env: &mut ResolveEnv, stays_dropped: bool) -> bool {
     if env.live.is_some() || env.direct_play_mode == DirectPlayMode::Forced || env.quality.ceiling().is_none() {
         return false;
     }
-    plx_plex::plex::refresh_video_only_copied(off);
     let saved = env.quality;
-    env.quality = starting_quality(saved);
+    env.quality = if stays_dropped {
+        Quality::Original
+    } else {
+        plx_plex::plex::refresh_video_only_copied(off);
+        starting_quality(saved)
+    };
     env.quality != saved
 }
 

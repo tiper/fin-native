@@ -93,8 +93,8 @@ pub fn video_only_copied() -> bool {
     false
 }
 
-/// Whether each play asks anew if the server may convert video, so that one it refused can pass when
-/// tried again. A Plex server says so once, for the server.
+/// Whether a play asks again when the server was last known not to convert video, so that one it
+/// refused can pass when tried again. A Plex server says so once, for the server.
 pub fn video_policy_asked_each_play() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if VIDEO_ONLY_COPIED.get() {
