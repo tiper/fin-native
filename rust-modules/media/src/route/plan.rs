@@ -2146,6 +2146,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         }
         let Some(client) = client else { return base_plan() };
         let forced = env.direct_play_mode == DirectPlayMode::Forced;
+        let copied_only = plx_plex::plex::video_only_copied();
         let playback_quality = if forced { Quality::Original } else { starting_quality(env.quality) };
         let session = new_sess(rk);
         let new_plan = || Plan { sess: session.clone(), ..base_plan() };
@@ -3326,7 +3327,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // Rule 3's burn, decided where the route is known: only a route that would otherwise have been
             // the remux becomes the burning re-encode. A fixed rung, a relay, HLS or any other re-encode
             // already was one and keeps what it always sent; so does a file with nothing to stand in.
-            let burn_for_audio = commentary_only_stand_in && remux && !plx_plex::plex::video_only_copied();
+            let burn_for_audio = commentary_only_stand_in && remux && !copied_only;
             // Issue #266, decided HERE — after the adaptive override has had its say (HLS is `Other`) and
             // before either branch is taken. The enhancement turns the Original route it decorates into
             // a remux (M1: PMS answers either param with a Part transcode, video copy, audio re-encoded
@@ -3370,8 +3371,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // Where the server may not convert video there is no re-encode to carry it, so the subtitle is
             // dropped (`carried_dropped`) and the viewer told, instead of a burn riding a copy.
             let carried_undrawn = env.sub_sid > 0 && env.sub_drawn.is_some() && !carried_draw;
-            let carried_dropped = carried_undrawn && plx_plex::plex::video_only_copied();
-            let carried_burn = carried_undrawn && !carried_dropped;
+            let carried_dropped = carried_undrawn && copied_only;
+            let carried_burn = carried_undrawn && !copied_only;
             let remux = remux && !force_burn && !burn_for_audio && !carried_burn;
             // The subtitle the app draws over the remux: no burn rides the wire (`client_draws`), but the
             // selection is still the real id (persisted, reported, kept by every rebuild). `carried_draw`

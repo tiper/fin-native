@@ -289,6 +289,7 @@ impl JfBackend {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
+        let raster_bound = raster_of(spec.caps);
         let source = m.media.get(spec.media_index).and_then(source_of);
         let encoders = encoders(&c);
         let held = self.verdict_for(&(item.to_owned(), source)).map(|v| v.under(encoders));
@@ -303,10 +304,7 @@ impl JfBackend {
             force_video_encode: video_encode,
             force_audio_encode: audio_encode,
             encoders,
-            video_copy: &video_copy,
-            raster_bound: &|codec| spec.caps.raster_bound(codec),
-            audio_target: audio_encode_target(spec.caps),
-            audio_ok: &audio_ok,
+            ..copy_device(spec.caps, &video_copy, &audio_ok, &raster_bound)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
         p.server_url = server.filter(|v| v.is_for_audio(audio)).and_then(|v| transcode::server_url(&p, &v));
@@ -562,6 +560,26 @@ fn source_of(media: &plx_plex::plex::Media) -> Option<String> {
 /// The player's direct-play audio check over `caps`, as [`transcode::Device::audio_ok`] reads it.
 fn dp_audio(caps: &plx_os::devcaps::Caps) -> impl Fn(&str, i64, i64) -> bool + '_ {
     move |codec, channels, rate| plx_plex::plex::is_dp_audio_track_with(caps, codec, channels, rate)
+}
+
+/// This device as [`transcode`] reads it: what it copies and decodes, the codec a server encodes
+/// its audio to, nothing forced and every encode allowed.
+fn copy_device<'a>(caps: &plx_os::devcaps::Caps, video_copy: &'a [&'a str], audio_ok: &'a dyn Fn(&str, i64, i64) -> bool,
+    raster_bound: &'a dyn Fn(&str) -> (u32, u32)) -> transcode::Device<'a> {
+    transcode::Device {
+        video_copy,
+        raster_bound,
+        audio_target: audio_encode_target(caps),
+        audio_ok,
+        force_video_encode: false,
+        force_audio_encode: false,
+        encoders: playback_info::Encoders::ALL,
+    }
+}
+
+/// The player's raster limit for a video codec over `caps`, as [`transcode::Device::raster_bound`] reads it.
+fn raster_of(caps: &plx_os::devcaps::Caps) -> impl Fn(&str) -> (u32, u32) + '_ {
+    move |codec| caps.raster_bound(codec)
 }
 
 /// The device as the server's profile describes it: the capability table the player's own
@@ -1102,15 +1120,8 @@ impl Backend for Shared {
         // Which versions the server will convert, so their plain-text subtitles come as files.
         let caps = plx_os::devcaps::caps();
         let (video_copy, audio_ok) = (plx_plex::plex::direct_play_video_codecs(&caps), dp_audio(&caps));
-        let dev = transcode::Device {
-            video_copy: &video_copy,
-            raster_bound: &|codec| caps.raster_bound(codec),
-            audio_target: audio_encode_target(&caps),
-            audio_ok: &audio_ok,
-            force_video_encode: false,
-            force_audio_encode: false,
-            encoders: playback_info::Encoders::ALL,
-        };
+        let raster_bound = raster_of(&caps);
+        let dev = copy_device(&caps, &video_copy, &audio_ok, &raster_bound);
         translate::key_extracted_subtitles(&mut m, |md| transcode::plays_as_is(md, &dev));
         Some(m)
     }
