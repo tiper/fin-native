@@ -1,0 +1,19 @@
+{
+  "library_order.title": "Pořadí knihoven",
+  "library_order.value_server": "Pořadí serveru",
+  "library_order.value_first": "{title} jako první",
+  "library_order.row_detail": "Vyberte pořadí oblíbených knihoven na domovské stránce a v záhlaví knihovny.",
+  "library_order.reset": "Obnovit pořadí",
+  "library_order.state_idle": "Stisknutím OK přesuňte {title} nahoru nebo dolů. V tomto pořadí se oblíbené knihovny zobrazí na domovské stránce a v záhlaví sekce {kind}.",
+  "library_order.state_reset": "Vrátí oblíbené knihovny do pořadí ze serverů.",
+  "library_order.state_moving": "Přesouváte {title}. Nahoru a dolů mění pořadí, OK potvrdí a Zpět vrátí původní pozici.",
+  "library_order.state_unnamed": "{title} zatím nelze přesunout: server se ještě připojuje.",
+  "library_order.state_dropped": "{title} – pořadí na domovské stránce: {home}, v záhlaví sekce {kind}: {header}",
+  "library_order.state_confirm": "Stisknutím OK obnovíte pořadí knihoven ze serverů. Jiným tlačítkem ponecháte vlastní pořadí.",
+  "library_order.state_reset_done": "Oblíbené knihovny jsou zpět v pořadí ze serverů.",
+  "library_order.state_unsaved": "Pořadí se nepodařilo uložit. Zůstane zachováno do restartování aplikace.",
+  "library_order.preview_caption": "{kind} · Záhlaví knihovny",
+  "library_order.preview_more": "Ostatní knihovny najdete pod tlačítkem …",
+  "library_order.state_idle_livetv": "Stisknutím OK přesuňte {title} nahoru nebo dolů. V tomto pořadí se nedávné kanály zobrazí na domovské stránce.",
+  "library_order.state_dropped_livetv": "{title} – pořadí na domovské stránce: {home}"
+}

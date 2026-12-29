@@ -1,0 +1,7 @@
+{
+  "library_header.collections": "Kolekce",
+  "library_header.recommended": "Doporučené",
+  "library_header.sort_filter": "Řazení a filtry",
+  "library_header.filtered_of": "{shown} z {total}",
+  "library_header.show": "Zobrazit"
+}

@@ -232,8 +232,8 @@ impl LocaleContext {
     }
     /// Day and month with no year, for release captions: "12 Mar" / "12 March" in English,
     /// "12 de marzo" in Spanish, "12 mars" / "12 janv." in French, "12 marzo" in Italian,
-    /// "12 de março" in European Portuguese, "12. März" in German, "március 12." in Hungarian, "12 mrt" / "12 maart" in Dutch, "12 mar" / "12 mars" in Albanian, and in Polish, Belarusian and Russian the genitive
-    /// after the day ("12 marca", "12 сакавіка", "12 марта") with the abbreviated form for medium. Hand-written tables, not
+    /// "12 de março" in European Portuguese, "12. März" in German, "március 12." in Hungarian, "12 mrt" / "12 maart" in Dutch, "12 mar" / "12 mars" in Albanian, and in Czech, Polish, Belarusian and Russian the genitive
+    /// after the day ("12. března", "12 marca", "12 сакавіка", "12 марта") with the abbreviated form for medium. Hand-written tables, not
     /// ICU month data, so no name data is compiled in for the shipped languages. The year is
     /// unknown, so 29 February is a valid day; a day the calendar lacks returns `None`.
     pub fn month_day(&self, month: u8, day: u8, width: MonthWidth) -> Option<String> {
@@ -290,6 +290,8 @@ fn month_names(language: Language, width: MonthWidth) -> (&'static [&'static str
         (Language::Be, MonthWidth::Long) => (&BE_GENITIVE, " "),
         (Language::Ru, MonthWidth::Medium) => (&RU_MEDIUM, " "),
         (Language::Ru, MonthWidth::Long) => (&RU_GENITIVE, " "),
+        (Language::Cs, MonthWidth::Medium) => (&CS_MEDIUM, ". "),
+        (Language::Cs, MonthWidth::Long) => (&CS_GENITIVE, ". "),
         (Language::Pl, MonthWidth::Medium) => (&PL_MEDIUM, " "),
         (Language::Pl, MonthWidth::Long) => (&PL_GENITIVE, " "),
         (Language::Fr, MonthWidth::Medium) => (&FR_MEDIUM, " "),
@@ -429,6 +431,14 @@ pub enum MonthWidth {
     Medium,
     Long,
 }
+
+/// Czech uses an ordinal day and the genitive of the full month name ("12. března").
+const CS_MEDIUM: [&str; 12] =
+    ["led", "úno", "bře", "dub", "kvě", "čvn", "čvc", "srp", "zář", "říj", "lis", "pro"];
+const CS_GENITIVE: [&str; 12] = [
+    "ledna", "února", "března", "dubna", "května", "června", "července", "srpna", "září", "října",
+    "listopadu", "prosince",
+];
 
 /// CLDR `pl` format months: abbreviated without dots, full names in the genitive after a day.
 const PL_MEDIUM: [&str; 12] =

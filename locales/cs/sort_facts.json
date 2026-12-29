@@ -1,0 +1,15 @@
+{
+  "sort_facts.title": "Název",
+  "sort_facts.date_added": "Datum přidání",
+  "sort_facts.release_date": "Datum vydání",
+  "sort_facts.rating": "Hodnocení",
+  "sort_facts.audience_rating": "Hodnocení diváků",
+  "sort_facts.last_viewed": "Datum zhlédnutí",
+  "sort_facts.random": "Náhodně",
+  "sort_facts.a_to_z": "A–Z",
+  "sort_facts.z_to_a": "Z–A",
+  "sort_facts.oldest_first": "Od nejstarších",
+  "sort_facts.newest_first": "Od nejnovějších",
+  "sort_facts.lowest_first": "Od nejnižšího",
+  "sort_facts.highest_first": "Od nejvyššího"
+}

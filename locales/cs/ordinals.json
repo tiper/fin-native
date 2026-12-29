@@ -1,0 +1,13 @@
+{
+  "ordinal.first": "1.",
+  "ordinal.second": "2.",
+  "ordinal.third": "3.",
+  "ordinal.fourth": "4.",
+  "ordinal.fifth": "5.",
+  "ordinal.sixth": "6.",
+  "ordinal.seventh": "7.",
+  "ordinal.eighth": "8.",
+  "ordinal.ninth": "9.",
+  "ordinal.tenth": "10.",
+  "ordinal.other": "{n}."
+}

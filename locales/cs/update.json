@@ -1,0 +1,8 @@
+{
+  "update.toast": "Je dostupná verze Plyn {version}.",
+  "update.row": "Nová verze",
+  "update.panel.eyebrow": "AKTUALIZACE K DISPOZICI",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "Aktualizujte Plyn přes Homebrew Channel v TV nebo naskenujte QR kód a stáhněte vydání.",
+  "update.panel.qr_caption": "Stránka vydání"
+}
