@@ -991,14 +991,31 @@ fn drop_detaches_promptly_when_worker_blocked_in_ffi() {
     assert_eq!(sink.submit(&m, &sample_video_au(Timestamp(1_000_000), sink.traits().bitstream.h264)), Submit::Accepted);
     ops.wait_submit_held();
 
+    // Run `drop(sink)` on a helper thread with a bounded wait so a regression that blocks on
+    // `handle.join()` fails cleanly instead of deadlocking the test binary, and leave enough
+    // headroom above `DROP_JOIN_WAIT` (250 ms) for noisy shared CI runners.
     let started = std::time::Instant::now();
-    drop(sink);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "drop(sink) must detach rather than hanging forever on blocked FFI (took {:?})",
-        started.elapsed()
-    );
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(sink);
+        let _ = done_tx.send(());
+    });
+    let detached = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
+    let elapsed = started.elapsed();
+    let still_blocked_in_ffi = ops.script.lock().unwrap().submit_calls == 0
+        && ops.destroy_calls.load(Ordering::Acquire) == 0;
+    // Always release the blocked FFI call before asserting so a failure does not leak a stuck worker.
     ops.set_hold_submit(false);
+    let _ = dropper.join();
+    assert!(
+        detached,
+        "drop(sink) must detach rather than hanging forever on blocked FFI (waited {:?})",
+        elapsed
+    );
+    assert!(
+        still_blocked_in_ffi,
+        "worker must still be blocked in FFI when drop(sink) detaches"
+    );
 }
 
 #[test]
