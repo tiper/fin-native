@@ -827,6 +827,7 @@ pub fn key_extracted_subtitles(m: &mut Metadata, plays: impl Fn(&Media) -> bool)
             let Some(source) = super::transcode::media_source_of(&part.key) else { continue };
             for s in part.stream.iter_mut().filter(|s| extractable(s)) {
                 s.key = paths::subtitle_file(&item, &source, s.index, "srt");
+                s.extracted = true;
             }
         }
     }
@@ -1010,6 +1011,8 @@ mod tests {
         assert_eq!(key(&converted, 3), format!("{base}/3/0/Stream.srt"), "external SRT, as before");
         assert_eq!(key(&converted, 7), "", "ASS stays in the container, with its fonts");
         assert_eq!(key(&converted, 4), "", "PGS has no text to extract");
+        let extracted: Vec<i64> = converted.media[0].part[0].stream.iter().filter(|s| s.extracted).map(|s| s.index).collect();
+        assert_eq!(extracted, [6], "still a track of the file, which the external SRT is not");
     }
 
     #[test]

@@ -1134,7 +1134,7 @@ fn original_subtitle_choice(
 ) -> plx_playback_contract::TrackChoice {
     if source_sub_sid > 0 {
         plx_playback_contract::TrackChoice::Selected(source_sub_sid as u64)
-    } else if playing.is_some_and(|item| item.subs.iter().any(|sub| !sub.external)) {
+    } else if playing.is_some_and(|item| item.subs.iter().any(|sub| sub.in_container())) {
         plx_playback_contract::TrackChoice::Off
     } else {
         plx_playback_contract::TrackChoice::Unspecified
@@ -1149,6 +1149,10 @@ fn original_audio_channels(
         .and_then(|(position, _, _)| usize::try_from(*position).ok().and_then(|i| tracks.get(i)))
         .map_or(0, |track| track.channels)
 }
+
+#[cfg(test)]
+#[path = "plan_extracted_subtitle_finnative_tests.rs"]
+mod extracted_subtitle_finnative_tests; // FinNative
 
 #[cfg(test)]
 mod pms_output_evidence_tests {
