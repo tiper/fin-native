@@ -1,0 +1,22 @@
+name: Stable test build
+
+# Throwaway branch: the stable package of `main`, for a television. Publishes nothing.
+on:
+  push:
+    branches: [test-build-stable-2026-12-30]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-package.yml
+    with:
+      ref: 046d5b6757d60b3cbffb64b5619fbd883ef65972
+      flavor: stable
+      telemetry: none
+      artifact: stable-test-build
+      upload-debug-files: false
+      fwcompat: true
+    secrets:
+      TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
