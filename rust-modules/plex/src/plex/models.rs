@@ -904,6 +904,10 @@ pub struct Stream {
     /// renderer uses this to exclude sidecars from the embedded-subtitle mapping.
     #[serde(default)]
     pub key: String,
+    /// The container's own text track, keyed as the file its server extracts from it: drawn as a
+    /// sidecar, yet still one of the container's tracks. PMS extracts none, so it is never on the wire.
+    #[serde(skip)]
+    pub extracted: bool,
     #[serde(default)]
     pub codec: String,
     /// Video stream only: pixel dimensions as PMS reports them on the stream (present on Live TV

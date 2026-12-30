@@ -971,6 +971,10 @@ pub struct Stream {
     /// cannot reach it; on direct play a TEXT sidecar is fetched and drawn by `player::sidecar`
     /// instead ([`Stream::sidecar_renderable`]), and a transcode burns it.
     pub external: bool,
+    /// An `external` track the container holds too ([`plx_plex::plex::Stream::extracted`]), so
+    /// [`sub_render_ordinal`] counts it among the tracks the demuxer enumerates.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extracted: bool,
     /// PMS `Stream.key` — the sidecar's delivery path (`/library/streams/{id}`). Empty for every
     /// embedded stream, which is exactly how `external` is derived.
     pub key: String,
@@ -2784,6 +2788,7 @@ fn convert_streams(streams: &[plx_plex::plex::Stream]) -> Streams {
             title: s.title.clone(),
             // embedded container streams carry no delivery key; sidecars do
             external: s.stream_type == 3 && !s.key.is_empty(),
+            extracted: s.extracted,
             key: s.key.clone(),
             // the server's current pick for this part (a track chosen on another client)
             selected: s.selected != 0,
@@ -3606,6 +3611,8 @@ pub fn server_selected_sidecar(item: &PlayingItem) -> Option<&Stream> {
 /// Container ordinal of `subs[i]` among the EMBEDDED subtitle streams (all ff.rs enumerates —
 /// sidecars are not in the container), or -1 when `subs[i]` is itself external (nothing to
 /// client-render on direct-play; only a server transcode can burn it).
+/// An [extracted](Stream::extracted) track is drawn from its file, so it has none either, but it is
+/// in the container and counts for the tracks after it.
 pub fn sub_render_ordinal(subs: &[Stream], i: usize) -> i32 {
     let s0 = match subs.get(i) {
         Some(s) if !s.external => s,
@@ -3614,7 +3621,7 @@ pub fn sub_render_ordinal(subs: &[Stream], i: usize) -> i32 {
     let me = (s0.index, i);
     subs.iter()
         .enumerate()
-        .filter(|(j, s)| !s.external && (s.index, *j) < me)
+        .filter(|(j, s)| (!s.external || s.extracted) && (s.index, *j) < me)
         .count() as i32
 }
 
@@ -7237,6 +7244,10 @@ mod trailer_tests {
 #[cfg(test)]
 #[path = "metadata_test_support.rs"]
 mod test_support;
+
+#[cfg(test)]
+#[path = "metadata_extracted_subtitle_finnative_tests.rs"]
+mod extracted_subtitle_finnative_tests; // FinNative
 
 #[cfg(test)]
 #[path = "metadata_dolby_vision_tests.rs"]
