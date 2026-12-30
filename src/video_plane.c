@@ -189,9 +189,10 @@ void vp_destroy_window(void) {
  * `tv::plane::PlaneHandle`, Feed's at the boot and the URI engine's on demand, each created and
  * initialized once and never destroyed); `acb_select` moves `g_acb` between them and only the plane owner calls it, on the
  * grant of a bind, so exactly the bound handle is current. A slot keeps the library's answer to its
- * own `AcbAPI_initialize`, which `acb_initialized` reports for the current handle. */
+ * own `AcbAPI_initialize` (which `acb_initialized` reports for the current handle) and whether its
+ * sink has been pinned to MAIN once (`acb_media_id`). */
 #define ACB_SLOTS 2
-static struct { long handle; int init_rv; } g_slots[ACB_SLOTS];
+static struct { long handle; int init_rv; int sink_pinned; } g_slots[ACB_SLOTS];
 static int g_nslots = 0;
 static long g_acb = 0, g_taskId = 0;
 
@@ -273,6 +274,7 @@ long acb_create(const char *appId, int playerType) {
     }
     g_slots[g_nslots].handle = handle;
     g_slots[g_nslots].init_rv = init_rv;
+    g_slots[g_nslots].sink_pinned = 0;
     g_nslots++;
     g_acb = handle;
     acb.probe_initialize_result = init_rv;
@@ -291,6 +293,12 @@ int acb_select(long handle) {
     }
     return 0;
 }
+static int acb_current_slot(void) {
+    for (int i = 0; i < g_nslots; i++) {
+        if (g_slots[i].handle == g_acb) return i;
+    }
+    return -1;
+}
 /* The URI bind (the production backend and the developer probe, both through play-uri's
  * `acb_bind`) uses its own process-lifetime handle (player type 0, created on demand when its first source is offered, selected by the plane owner)
  * and the same callback as BF. These split the existing bind solely to preserve observed inter-call
@@ -302,12 +310,27 @@ int acb_select(long handle) {
  * its first source is offered, for the URI engine's), which the URI gate reads afterwards. normal acb_create still returns its historical handle result. */
 int acb_initialized(void) { return g_acb && acb.probe_initialize_result == 1; }
 int acb_probe_dass_available(void) { return g_acb && acb.connectDass; }
+/* Pin the sink to MAIN and bind mediaId. On webOS 4.10.2 (49SM9000PLA, libAcbAPI.so.1) each
+ * persistent handle's `AcbAPI_setSinkType(..., SINK_TYPE_MAIN)` returns 1 on its first bind and
+ * 0 on every repeat bind after PLAYSTATE_UNLOADED (observed on both Feed handle 1 and URI handle
+ * 2), while `AcbAPI_setMediaId` returns 1. Keep issuing `setSinkType` before `setMediaId` on
+ * every bind (preserving the native call order Feed has always used across 4.x firmwares), but
+ * require `sink == 1` only until that handle has been pinned once; once pinned, a repeat 0 is
+ * accepted while negative errors and any `setMediaId != 1` still fail closed. */
 int acb_media_id(const char *mediaId) {
     if (!g_acb || !mediaId) return 0;
+    int slot = acb_current_slot();
+    int already_pinned = slot >= 0 && g_slots[slot].sink_pinned;
     int sink = acb.setSinkType(g_acb, SINK_TYPE_MAIN);
+    if (sink == 1 && slot >= 0) g_slots[slot].sink_pinned = 1;
+    int sink_pinned = slot >= 0 && g_slots[slot].sink_pinned;
+    int sink_ok = (sink == 1) || (already_pinned && sink == 0);
     int rv = acb.setMediaId(g_acb, mediaId);
-    if (elogf) { fprintf(elogf, "acb probe mediaId sink_rv=%d rv=%d\n", sink, rv); fflush(elogf); }
-    return sink == 1 && rv == 1;
+    if (elogf) {
+        fprintf(elogf, "acb probe mediaId sink_rv=%d rv=%d sink_pinned=%d\n", sink, rv, sink_pinned);
+        fflush(elogf);
+    }
+    return sink_ok && rv == 1;
 }
 int acb_loaded(void) {
     if (!g_acb) return 0;

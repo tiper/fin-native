@@ -475,3 +475,5 @@ python3 ci/test_tizen_log_stamp.py
 python3 .claude/hooks/agy-hook-bridge-test.py
 # Static stable-release feed generator (`ci/release_latest.py`, staged at plyn.tv/releases/latest.json): semver max selection, prerelease/draft filtering, paginated JSON parsing, and schema v1 payload.
 python3 ci/release_latest.py --selftest
+# Host C regression tests for `src/video_plane.c` (ACB per-handle sink pinning across repeat binds after UNLOADED).
+python3 ci/test_video_plane.py
