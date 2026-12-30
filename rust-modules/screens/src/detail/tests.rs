@@ -208,7 +208,6 @@ pub(super) fn bare_held(sid: ServerId, rk: &str) -> DetailScreen {
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
         opener_art: String::new(),
-        title_only: Default::default(),
         backdrop_phase: Default::default(),
         selected: {
             let pms_state = plx_data::pms::PmsState::default();
@@ -6468,3 +6467,277 @@ fn covered_detail_dissolves_art_after_a_missing_capture() {
     plx_ui::card_motion::begin_frame(1300);
     assert_eq!(page.backdrop_arrival(true), 1.0);
 }
+
+#[test]
+fn a_late_clearlogo_still_replaces_the_text_fallback_after_card_reveal_expires() {
+    use plx_machine::machine::{PosterKey, PresentHandle};
+    use plx_machine::present::Present;
+    use plx_ui::containers::transition::{CardHandoff, CardReadiness};
+    use plx_ui::frame::Budget;
+    use plx_ui::tex::{Decoded, PosterReady, Source, Tex, Uploader, Warm};
+    use std::cell::Cell;
+
+    struct LateLogoSource {
+        key: Cell<Option<PosterKey>>,
+    }
+    impl Source for LateLogoSource {
+        fn probe(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> Option<PosterKey> { None }
+        fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> Warm { Warm::Known }
+        fn logo(&self, _: u16, logo: &str) -> Option<PosterKey> {
+            (!logo.is_empty()).then(|| self.key.get()).flatten()
+        }
+        fn logo_warm(&self, _: u16, _: &str) -> Warm { Warm::Known }
+        fn unresident(&self, _: PosterKey, _: bool) {}
+        fn idle(&self) -> bool { true }
+    }
+    struct StubUploader;
+    impl Uploader for StubUploader {
+        fn upload(&mut self, d: &Decoded) -> Tex { Tex { id: 77, w: d.w, h: d.h } }
+        fn warm(&mut self, _: Tex) {}
+        fn free(&mut self, _: Tex) {}
+    }
+
+    let sid = ServerId::UNSET;
+    let logo_url = "/library/metadata/late-logo/clearLogo/1700000000";
+    let item = Detail {
+        sid,
+        rk: "late-logo".into(),
+        kind: "movie".into(),
+        title: "Dune".into(),
+        logo: Some(logo_url.into()),
+        ..Default::default()
+    };
+    let _guard = install(item.clone());
+    let src: &'static LateLogoSource = Box::leak(Box::new(LateLogoSource { key: Cell::new(None) }));
+    struct TexCleanup(&'static LateLogoSource);
+    impl Drop for TexCleanup {
+        fn drop(&mut self) {
+            self.0.key.set(None);
+            plx_ui::tex::reset_for_test(0);
+        }
+    }
+    let _tex_cleanup = TexCleanup(src);
+    plx_ui::tex::reset_for_test(4 * 1024 * 1024);
+    plx_ui::tex::install(src);
+
+    let screen = bare(&_guard, sid, "late-logo");
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+
+    // Metadata is already loaded, so transition_art reveals immediately without latching a
+    // fallback-only text mode even while the clearLogo is still pending.
+    let mut handoff = CardHandoff::default();
+    let (_, r0) = Screen::transition_art(&screen, &c, true);
+    assert!(r0 == CardReadiness::Ready);
+    handoff.advance(100, r0, true, false);
+    assert!(!handoff.opaque(), "metadata arrival must reveal immediately without stalling for a slow logo");
+
+    let before = plx_ui::draw_census::capture_runs(|| {
+        screen.draw_hero(plx_ui::Painter::recording(), &c, Some(&item), 1.0, None);
+    });
+    assert!(before.iter().any(|r| r.text == "Dune"), "text fallback draws while logo is pending: {before:?}");
+
+    // The clearLogo finishes downloading and uploading after the reveal.
+    let key = PosterKey(1);
+    plx_ui::tex::accept(PosterReady {
+        key,
+        result: Ok(Decoded { rgba: vec![255; 600 * 120 * 4].into(), w: 600, h: 120, backdrop: None, ink: None, top_left_luma: None }),
+    });
+    let mut budget = Budget::default();
+    budget.begin_frame(0);
+    let mut present = Present::new();
+    let mut ph = PresentHandle::of(&mut present);
+    let mut uploader = StubUploader;
+    assert_eq!(plx_ui::tex::prepare(&mut budget, &mut uploader, &mut ph, || 0), 1);
+    src.key.set(Some(key));
+
+    let after = plx_ui::draw_census::capture_runs(|| {
+        screen.draw_hero(plx_ui::Painter::recording(), &c, Some(&item), 1.0, None);
+    });
+    assert!(!after.iter().any(|r| r.text == "Dune"),
+        "once the clearLogo arrives it must replace the text fallback: {after:?}");
+
+    let compact_after = plx_ui::draw_census::capture_runs(|| {
+        screen.draw_compact_title(plx_ui::Painter::recording(), &item, 0.0, &measure);
+    });
+    assert!(!compact_after.iter().any(|r| r.text == "Dune"),
+        "compact title must also draw the resident clearLogo: {compact_after:?}");
+
+    clear();
+}
+
+#[test]
+fn card_readiness_and_transition_art_are_ready_on_metadata_while_kicking_off_art_fetches() {
+    use plx_machine::machine::PosterKey;
+    use plx_ui::containers::transition::CardReadiness;
+    use plx_ui::tex::{Source, Warm};
+    use std::cell::Cell;
+
+    struct PendingArtSource {
+        backdrop_probes: Cell<usize>,
+        logo_probes: Cell<usize>,
+    }
+    impl Source for PendingArtSource {
+        fn probe(&self, _: u16, path: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> Option<PosterKey> {
+            if !path.is_empty() {
+                self.backdrop_probes.set(self.backdrop_probes.get() + 1);
+            }
+            None
+        }
+        fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<plx_ui::art_fit::Derive>) -> Warm { Warm::Known }
+        fn logo(&self, _: u16, logo: &str) -> Option<PosterKey> {
+            if !logo.is_empty() {
+                self.logo_probes.set(self.logo_probes.get() + 1);
+            }
+            None
+        }
+        fn logo_warm(&self, _: u16, _: &str) -> Warm { Warm::Known }
+        fn unresident(&self, _: PosterKey, _: bool) {}
+        fn idle(&self) -> bool { true }
+    }
+
+    let sid = ServerId::UNSET;
+    let _guard = plx_base::testlock::serial();
+    clear();
+    let src: &'static PendingArtSource = Box::leak(Box::new(PendingArtSource {
+        backdrop_probes: Cell::new(0),
+        logo_probes: Cell::new(0),
+    }));
+    plx_ui::tex::reset_for_test(4 * 1024 * 1024);
+    plx_ui::tex::install(src);
+
+    let mut screen = bare(&_guard, sid, "meta-fast");
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+
+    // Before metadata arrives, both queries report Loading.
+    assert!(Screen::card_readiness(&screen, &c) == CardReadiness::Loading);
+    let (_, before_readiness) = Screen::transition_art(&screen, &c, false);
+    assert!(before_readiness == CardReadiness::Loading);
+
+    // Once metadata lands, both report Ready immediately even while backdrop and logo are pending,
+    // and transition_art still kicks off both art fetches.
+    let item = Detail {
+        sid,
+        rk: "meta-fast".into(),
+        kind: "movie".into(),
+        title: "Arrival".into(),
+        art: "/library/metadata/meta-fast/art/1".into(),
+        logo: Some("/library/metadata/meta-fast/clearLogo/1".into()),
+        ..Default::default()
+    };
+    plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(item));
+
+    assert!(Screen::card_readiness(&screen, &c) == CardReadiness::Ready);
+    let (art, readiness) = Screen::transition_art(&screen, &c, false);
+    assert_eq!(art.id, 0);
+    assert!(readiness == CardReadiness::Ready);
+    assert!(src.backdrop_probes.get() > 0, "transition_art must kick off the backdrop fetch");
+    assert!(src.logo_probes.get() > 0, "transition_art must kick off the clearLogo fetch");
+
+    // Existing Bypass conditions (scrolled, failed, full-trailer) remain unchanged.
+    screen.scroll = Spring::at(120.0);
+    assert!(Screen::card_readiness(&screen, &c) == CardReadiness::Bypass);
+    let (_, bypass) = Screen::transition_art(&screen, &c, false);
+    assert!(bypass == CardReadiness::Bypass);
+
+    clear();
+}
+
+#[test]
+fn backdrop_arrival_dissolves_smoothly_over_backdrop_arrival_ms() {
+    let guard = plx_base::testlock::serial();
+    let page = bare(&guard, ServerId::UNSET, "dissolve-300");
+
+    // Already resident on first draw: settles immediately at 1.0 with zero intermediate state.
+    plx_ui::card_motion::begin_frame(100);
+    assert_eq!(page.backdrop_arrival(true), 1.0);
+
+    // Missing backdrop transitions to Waiting, then dissolves smoothly over 300 ms on arrival.
+    plx_ui::card_motion::begin_frame(200);
+    assert_eq!(page.backdrop_arrival(false), 0.0);
+
+    plx_ui::card_motion::begin_frame(500);
+    assert_eq!(page.backdrop_arrival(true), 0.0);
+
+    plx_ui::card_motion::begin_frame(575);
+    let q1 = page.backdrop_arrival(true);
+    assert!(q1 > 0.0 && q1 < 0.5, "75 ms into 300 ms smoothstep should be in (0, 0.5), got {q1}");
+
+    plx_ui::card_motion::begin_frame(650);
+    let half = page.backdrop_arrival(true);
+    assert!((half - 0.5).abs() < 1e-5, "150 ms into 300 ms smoothstep should be 0.5, got {half}");
+
+    plx_ui::card_motion::begin_frame(725);
+    let q3 = page.backdrop_arrival(true);
+    assert!(q3 > 0.5 && q3 < 1.0, "225 ms into 300 ms smoothstep should be in (0.5, 1), got {q3}");
+
+    plx_ui::card_motion::begin_frame(800);
+    assert_eq!(page.backdrop_arrival(true), 1.0, "300 ms completes the dissolve");
+}
+
+#[test]
+fn draw_backdrop_keeps_hero_shade_active_over_opener_blur() {
+    use plx_ui::containers::transition::OpenerBlur;
+    use plx_ui::frame::backdrop;
+
+    // Pure shade visibility invariants across the blurred-poster -> dissolve -> settled path.
+    assert_eq!(backdrop_shade_visible(0.0, false, 0, 1.0, 0.0, false), None);
+    assert_eq!(backdrop_shade_visible(0.0, false, 0, 1.0, 0.0, true), Some(1.0));
+    assert_eq!(backdrop_shade_visible(0.0, false, 9, 1.0, 0.5, true), Some(1.0));
+    assert_eq!(backdrop_shade_visible(0.0, false, 9, 1.0, 1.0, false), Some(1.0));
+    assert_eq!(
+        backdrop_shade_visible(200.0, false, 0, 0.5, 0.0, true),
+        Some(hero_alpha(200.0, HERO_FADE) * 0.5),
+    );
+
+    // End-to-end draw_backdrop check: when texture == 0 and opener_blur draws, draw_backdrop paints
+    // the opener blur quad plus hero_shade scrim cells; without opener_blur and with a flat ground,
+    // nothing is drawn.
+    let sid = ServerId::UNSET;
+    let item = Detail {
+        sid,
+        rk: "blur-shade".into(),
+        kind: "movie".into(),
+        title: "Blade Runner".into(),
+        art: "/library/metadata/blur-shade/art/1".into(),
+        ..Default::default()
+    };
+    let _guard = install(item.clone());
+    plx_ui::tex::reset_for_test(4 * 1024 * 1024);
+
+    let screen = bare(&_guard, sid, "blur-shade");
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+    let meta = test_store().view();
+    let preview = plx_media::player::preview::View::STILL;
+
+    let without_blur = std::rc::Rc::new(std::cell::RefCell::new(backdrop::Sources::default()));
+    {
+        let _d = backdrop::discover(without_blur.clone());
+        let f = DrawFrame::new(&c, plx_ui::Painter::root());
+        screen.draw_backdrop(&f, Some(&item), preview, meta);
+    }
+    assert_eq!(
+        without_blur.borrow().paints.len(),
+        0,
+        "flat ground with unloaded backdrop and no opener_blur draws no hero_shade"
+    );
+
+    let with_blur = std::rc::Rc::new(std::cell::RefCell::new(backdrop::Sources::default()));
+    {
+        let _d = backdrop::discover(with_blur.clone());
+        let mut f = DrawFrame::new(&c, plx_ui::Painter::root());
+        f.opener_blur = Some(OpenerBlur { tex: 42, w: 20.0, h: 30.0, dim: 0.48 });
+        screen.draw_backdrop(&f, Some(&item), preview, meta);
+    }
+    assert!(
+        with_blur.borrow().paints.len() > 1,
+        "opener_blur standing in for an unloaded backdrop must draw both the blur quad and hero_shade scrim cells (got {})",
+        with_blur.borrow().paints.len()
+    );
+
+    clear();
+}
+
+

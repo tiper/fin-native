@@ -148,9 +148,8 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
 
     /// The current frame's clean backdrop for a card reveal. A texture is
     /// borrowed only for this composite, never retained across cache eviction.
-    /// At the deadline the destination can commit its visible fallback.
     /// Keep the opener as the base layer if it was exposed before metadata arrived.
-    fn transition_art(&self, _cx: &Cx<'_, H>, _expired: bool, _keep_opener: bool) -> (crate::tex::ArtTex, crate::containers::transition::CardReadiness) {
+    fn transition_art(&self, _cx: &Cx<'_, H>, _keep_opener: bool) -> (crate::tex::ArtTex, crate::containers::transition::CardReadiness) {
         Default::default()
     }
 
@@ -1169,6 +1168,9 @@ pub struct DrawFrame<'a, 'views, H: Host> {
     /// (`containers::modal::PopoverMotion::floor`). `0` on every frame but the opening of a surface
     /// that opts into the dip ([`Screen::entry_motion`]). Set by the dispatcher's surface pass.
     pub entry_floor: f32,
+    /// Frame-borrowed handle for drawing the blurred opener poster while a destination's
+    /// full-resolution backdrop is still loading or dissolving in. Set by the dispatcher's page pass.
+    pub opener_blur: Option<crate::containers::transition::OpenerBlur>,
     stops: Vec<Stop<H::Elem>>,
     wants_frame: bool,
 }
@@ -1238,9 +1240,20 @@ impl<'a, 'views, H: Host> DrawFrame<'a, 'views, H> {
             lifting: None,
             push: None,
             entry_floor: 0.0,
+            opener_blur: None,
             stops: Vec::new(),
             wants_frame: false,
         }
+    }
+
+    /// Draw the heavily downsampled blurred opener poster across the screen at `alpha` (0..=1).
+    /// Returns `true` when an opener blur was drawn; returns `false` on recording passes or when
+    /// no card opener is active.
+    pub fn draw_opener_blur(&self, alpha: f32) -> bool {
+        if self.painter.is_recording() || alpha <= 0.0 {
+            return false;
+        }
+        self.opener_blur.is_some_and(|blur| blur.draw_on(self.painter.alpha(self.page_alpha), alpha))
     }
 
     /// The painter for a route's NARRATIVE column: the frame's own at rest, and under a push that
@@ -1861,6 +1874,27 @@ mod draw_frame_tests {
         let cx = cx(&m, &store);
         let f = DrawFrame::new(&cx, Painter::root());
         assert_eq!(f.nav_page_alpha, 1.0);
+    }
+
+    #[test]
+    fn draw_opener_blur_requires_non_recording_positive_alpha_and_valid_handle() {
+        use crate::containers::transition::OpenerBlur;
+        let m = crate::fixture::FixtureMeasure;
+        let store = crate::fixture::FixtureView::default();
+        let cx = cx(&m, &store);
+        let handle = OpenerBlur { tex: 7, w: 20.0, h: 30.0, dim: crate::popover::host::OPENER_BLUR_DIM };
+
+        let mut f = DrawFrame::new(&cx, Painter::root());
+        assert!(!f.draw_opener_blur(1.0), "none handle returns false");
+
+        f.opener_blur = Some(handle);
+        assert!(!f.draw_opener_blur(0.0), "zero alpha returns false");
+        assert!(!f.draw_opener_blur(-0.5), "negative alpha returns false");
+        assert!(f.draw_opener_blur(0.8), "live painter with valid handle and positive alpha returns true");
+
+        let mut rec = DrawFrame::new(&cx, Painter::recording());
+        rec.opener_blur = Some(handle);
+        assert!(!rec.draw_opener_blur(1.0), "recording painter always returns false");
     }
 }
 

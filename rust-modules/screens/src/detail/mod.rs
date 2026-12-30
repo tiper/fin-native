@@ -359,8 +359,6 @@ pub struct DetailScreen {
     selected: Option<plx_data::pms::PmsMovie>,
     /// Backdrop from the exact opener, including items absent from Home.
     pub(crate) opener_art: String,
-    /// Presentation only. Preserve the title shown at the reveal deadline until unmount.
-    title_only: Cell<bool>,
     backdrop_phase: Cell<plx_ui::card_motion::ArtPhase>,
     /// Skeleton spinner clock, in ms — cached each tick from [`spin_phase`](Self::spin_phase)'s
     /// `advance`. Render-only, never hashed.
@@ -638,7 +636,6 @@ impl DetailScreen {
             about_rows: about::Rows::new(),
             ground,
             opener_art: String::new(),
-            title_only: Cell::new(false),
             backdrop_phase: Default::default(),
             selected,
             spin_ms: 0.0,
@@ -1102,7 +1099,7 @@ impl DetailScreen {
     }
 
     fn logo_path<'a>(&self, d: &'a Detail) -> &'a str {
-        if self.title_only.get() { "" } else { d.logo.as_deref().unwrap_or(&d.rk) }
+        d.logo.as_deref().unwrap_or(&d.rk)
     }
 
     fn selected(&self) -> Option<&plx_data::pms::PmsMovie> {
@@ -2937,13 +2934,13 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         if self.failed(meta) || self.scroll.pos > 0.0 || self.full_trailer() {
             CardReadiness::Bypass
         } else if self.detail(meta).is_some() {
-            CardReadiness::WaitingForArt
+            CardReadiness::Ready
         } else {
             CardReadiness::Loading
         }
     }
 
-    fn transition_art(&self, cx: &Cx<'_, H>, expired: bool, keep_opener: bool) -> (plx_ui::tex::ArtTex, plx_ui::containers::transition::CardReadiness) {
+    fn transition_art(&self, cx: &Cx<'_, H>, keep_opener: bool) -> (plx_ui::tex::ArtTex, plx_ui::containers::transition::CardReadiness) {
         use plx_ui::containers::transition::CardReadiness;
         let meta = H::metadata(cx);
         if self.card_readiness(cx) == CardReadiness::Bypass { return Default::default(); }
@@ -2951,19 +2948,12 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         let (sid, path) = self.art_identity(d);
         let art = plx_ui::tex::resolve_art_on(sid.raw(), path, 1920, 1080, false, None);
         let readiness = if let Some(item) = d {
-            // Resolve the same logo as draw_hero while the opener still covers
-            // the text fallback. A settled miss is a final title in type.
+            // Kick off the clearLogo fetch during card expansion without blocking reveal.
             let logo = self.logo_path(item);
-            let pending_logo = !logo.is_empty()
-                && plx_ui::tex::logo_src(item.sid.raw(), logo).is_none()
-                && !plx_ui::tex::logo_failed(item.sid.raw(), logo);
-            if expired && pending_logo { self.title_only.set(true); }
-            if pending_logo || (!path.is_empty() && art.id == 0
-                && !plx_ui::tex::failed_on(sid.raw(), path, 1920, 1080, false)) {
-                CardReadiness::WaitingForArt
-            } else {
-                CardReadiness::Ready
+            if !logo.is_empty() {
+                let _ = plx_ui::tex::logo_src(item.sid.raw(), logo);
             }
+            CardReadiness::Ready
         } else {
             CardReadiness::Loading
         };
@@ -3025,7 +3015,7 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
             return;
         }
         let d = self.detail(meta);
-        self.draw_backdrop(p, d, f.measure, preview, meta, f.is_visible_pass());
+        self.draw_backdrop(f, d, preview, meta);
         let hero_vis = hero_alpha(self.scroll.pos, HERO_FADE);
         if hero_vis > 0.01 {
             // A hero control a surface lifts (the `…` a menu grew out of, the disc a panel did) is
@@ -3291,50 +3281,90 @@ impl DetailScreen {
     }
 
     fn backdrop_arrival(&self, resident: bool) -> f32 {
-        let (phase, alpha) = self.backdrop_phase.get().arrival(resident);
+        let (phase, alpha) = self
+            .backdrop_phase
+            .get()
+            .arrival_over(resident, plx_ui::containers::transition::BACKDROP_ARRIVAL_MS);
         self.backdrop_phase.set(phase);
         alpha
     }
 
-    fn draw_backdrop(
+    fn draw_backdrop<H: ContentLike + crate::registry::MetadataLike + PlayerLike>(
         &self,
-        p: Painter,
+        f: &DrawFrame<'_, '_, H>,
         d: Option<&Detail>,
-        measure: &dyn plx_machine::machine::Measure,
         preview: plx_media::player::preview::View,
         meta: plx_data::metadata::MetadataView<'_>,
-        visible_pass: bool,
     ) {
+        let p = f.painter;
+        let measure = f.measure;
+        let visible_pass = f.is_visible_pass();
         let sf = (self.scroll.pos / (self.content_top(measure, meta) - plx_ui::detail_layout::TOP_MARGIN))
             .clamp(0.0, 1.0);
-        let art_alpha = (1.0 - sf) * self.preview_art;
+        let base_art_alpha = (1.0 - sf) * self.preview_art;
         let (sid, path) = self.art_identity(d);
-        let (texture, width, height) = if art_alpha > 0.01 {
+        let (texture, width, height) = if base_art_alpha > 0.01 {
             plx_ui::widgets::resolve_tex_wh_on(sid.raw(), path, 1920, 1080, 0)
         } else {
             (0, 0.0, 0.0)
         };
-        // The backdrop is DRAWN only when its alpha is visible (`art_alpha`), and a path with no
+        // The backdrop is DRAWN only when its alpha is visible (`base_art_alpha`), and a path with no
         // texture behind it is art that has not arrived: the bare wash is the placeholder.
-        if backdrop_pending(art_alpha, texture, &path) {
+        if backdrop_pending(base_art_alpha, texture, &path) {
             plx_ui::placeholder::note(p, plx_ui::placeholder::Reason::DetailBackdrop, path);
         }
-        let art_alpha = if visible_pass && art_alpha > 0.01 && !path.is_empty() {
-            art_alpha * self.backdrop_arrival(texture != 0)
-        } else { art_alpha };
+        let arrival = if visible_pass && base_art_alpha > 0.01 && !path.is_empty() {
+            self.backdrop_arrival(texture != 0)
+        } else {
+            1.0
+        };
+        let art_alpha = base_art_alpha * arrival;
         let ground_flat = self
             .ground
             .is_flat(theme::SURFACE_APP, AmbientWash::FLAT_EPS);
+        let scroll_dim = 1.0 - sf * 0.55;
         let art = plx_ui::widgets::WashArt {
             tex: texture,
             rect: Rect::FULL.cover(width, height),
             uv: plx_gfx::gfx::UV_FULL,
-            tint: theme::with_a(theme::dim(theme::TINT_WHITE, 1.0 - sf * 0.55), art_alpha),
+            tint: theme::with_a(theme::dim(theme::TINT_WHITE, scroll_dim), art_alpha),
         };
-	let ground_vis = if preview.picture { 1.0 } else { art_alpha };
-	let visible = hero_alpha(self.scroll.pos, HERO_FADE) * ground_vis;
-	let shade = ((preview.picture || texture != 0) && visible > 0.01).then(|| self.hero_shade(visible));
-        let shade_in_ground = if keyed_ground_over_plane(preview.picture, texture, art_alpha, ground_flat) {
+        let want_opener_blur =
+            !preview.picture && base_art_alpha > 0.01 && (texture == 0 || arrival < 1.0);
+        let mut drew_ground = false;
+        let opener_blur = if want_opener_blur {
+            let blur_fade = if texture != 0 { (1.0 - arrival).clamp(0.0, 1.0) } else { 1.0 };
+            // Bring the keyed wash smoothly to full strength as either the page scrolls or the
+            // backdrop dissolve completes, so handoff to `keyed_ground_over_plane` at
+            // `arrival == 1.0` lands on the exact same ground color without a 1-frame jump.
+            let wash_alpha = opener_blur_wash_alpha(base_art_alpha, blur_fade);
+            if !ground_flat
+                && wash_alpha > 0.01
+                && !p.is_recording()
+                && f.opener_blur.is_some_and(|b| b.tex != 0 && b.w > 0.0 && b.h > 0.0)
+            {
+                self.ground.draw_ground(p.alpha(wash_alpha), Rect::FULL, None, None, None);
+                drew_ground = true;
+            }
+            f.draw_opener_blur(base_art_alpha * scroll_dim * blur_fade)
+        } else {
+            false
+        };
+        let shade = backdrop_shade_visible(
+            self.scroll.pos,
+            preview.picture,
+            texture,
+            base_art_alpha,
+            art_alpha,
+            opener_blur,
+        )
+        .map(|visible| self.hero_shade(visible));
+        let shade_in_ground = if opener_blur {
+            if texture != 0 && arrival > 0.0 {
+                p.tex_uv(art.tex, art.uv, art.rect, 0.0, art.tint);
+            }
+            false
+        } else if !drew_ground && keyed_ground_over_plane(preview.picture, texture, art_alpha, ground_flat) {
             self.ground.draw_ground(p, Rect::FULL, Some(art), None, shade)
         } else {
             if texture != 0 {
@@ -5452,9 +5482,39 @@ fn keyed_ground_over_plane(picture: bool, texture: u32, art_alpha: f32, ground_f
     !picture && (texture == 0 || art_alpha < 0.99) && !ground_flat
 }
 
+/// Effective hero-shade visibility (`None` when no shade should draw) for Detail's backdrop pass.
+/// When `opener_blur` stands in for a missing or dissolving backdrop, the shade stays at full
+/// `base_art_alpha` strength continuously from card expansion through the 300 ms dissolve.
+fn backdrop_shade_visible(
+    scroll_pos: f32,
+    preview_picture: bool,
+    texture: u32,
+    base_art_alpha: f32,
+    art_alpha: f32,
+    opener_blur: bool,
+) -> Option<f32> {
+    let ground_vis = if preview_picture {
+        1.0
+    } else if opener_blur {
+        base_art_alpha
+    } else {
+        art_alpha
+    };
+    let visible = hero_alpha(scroll_pos, HERO_FADE) * ground_vis;
+    ((preview_picture || texture != 0 || opener_blur) && visible > 0.01).then_some(visible)
+}
+
+/// Ambient-wash alpha while the blurred opener poster stands in for a pending or dissolving
+/// backdrop: `0` at the top of the page while pending, rising smoothly to `1` as the page scrolls
+/// or the backdrop dissolve completes (`blur_fade -> 0`) so handoff to `keyed_ground_over_plane`
+/// has no 1-frame background jump.
+fn opener_blur_wash_alpha(base_art_alpha: f32, blur_fade: f32) -> f32 {
+    (1.0 - base_art_alpha * blur_fade).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod preview_plane_tests {
-    use super::{keyed_ground_over_plane, preview_punch_through};
+    use super::{keyed_ground_over_plane, opener_blur_wash_alpha, preview_punch_through};
 
     /// `view.field` (the player's `PREVIEW_FIELD`) is what the hero scrim is multiplied by, and the
     /// scrim curve's own bound is `ui::landing_hero::PREVIEW_FIELD`. Neither layer may name the
@@ -5506,6 +5566,19 @@ mod preview_plane_tests {
             !keyed_ground_over_plane(false, 1, 1.0, false),
             "opaque art covers the wash"
         );
+    }
+
+    #[test]
+    fn opener_blur_wash_reaches_full_strength_at_dissolve_end() {
+        // Top of page while backdrop is still missing: no ambient wash under the blur.
+        assert_eq!(opener_blur_wash_alpha(1.0, 1.0), 0.0);
+        // Partly scrolled while pending: partial wash proportional to scroll.
+        assert!((opener_blur_wash_alpha(0.5, 1.0) - 0.5).abs() < 1e-6);
+        // Partly scrolled mid-dissolve: rises monotonically toward 1.0.
+        assert!((opener_blur_wash_alpha(0.5, 0.5) - 0.75).abs() < 1e-6);
+        // Dissolve completion (`blur_fade == 0`): lands at 1.0 to match `keyed_ground_over_plane`.
+        assert_eq!(opener_blur_wash_alpha(0.5, 0.0), 1.0);
+        assert_eq!(opener_blur_wash_alpha(1.0, 0.0), 1.0);
     }
 }
 

@@ -141,7 +141,6 @@ fn bare(sid: ServerId, rk: &str) -> DetailScreen {
         about_rows: about::Rows::new(),
         ground: AmbientWash::flat(theme::SURFACE_APP),
         opener_art: String::new(),
-        title_only: Default::default(),
         backdrop_phase: Default::default(),
         selected: {
             // No production `HubsStore`/`PmsState` is ever seeded in this file (fixtures come from
