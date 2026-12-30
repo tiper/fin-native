@@ -9,6 +9,7 @@
 //! such as `https://host/jellyfin`). Request bodies for the POST endpoints are built by the
 //! `*_body` functions as JSON strings.
 
+use super::translate::MOVIE_TYPES;
 use plx_plex::plex::urlenc_str as enc;
 
 /// The item fields a listing (a shelf, a grid page) asks for: enough to draw a card and its
@@ -177,13 +178,13 @@ pub fn user_views(user_id: &str) -> String {
     format!("/UserViews?userId={}", enc(user_id))
 }
 
-/// Continue Watching: partly watched movies and episodes, most recent first; `parent_id` narrows
+/// Continue Watching: partly watched movies, videos and episodes, most recent first; `parent_id` narrows
 /// it to one library. The item types are spelled out because newer servers roll progress up to
 /// series and season folders and list those as resumable too. `total` asks the server to count
 /// the whole list, which a pager needs and a read of the list's head does not.
 pub fn resume(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
     let mut p = format!(
-        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes=Movie,Episode,Video&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
+        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes={MOVIE_TYPES},Episode&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
         enc(user_id),
         start.max(0),
         limit.max(1),

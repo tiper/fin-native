@@ -17,7 +17,7 @@ use super::livetv;
 use super::paths::{self, SortBy};
 use super::playback_info::{self, Encoders, Outcome};
 use super::transcode;
-use super::translate::{self, hubs};
+use super::translate::{self, hubs, MOVIE_TYPES};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
 use plx_plex::plex::DeleteResult;
 use plx_base::task::beside;
@@ -860,10 +860,6 @@ fn sort_menu(item_types: &str) -> Meta {
 const SHOW_ORDER_SEASONS: &str = "show.titleSort,index";
 const SHOW_ORDER_EPISODES: &str = "show.titleSort,season.index,episode.index";
 
-/// The Jellyfin types a movie library's grid lists: its films, and the standalone videos a home
-/// video or music video library holds (`translate::metadata` draws them as films).
-const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
-
 /// The Jellyfin item types a library's grid lists: the library's own (`Movie`, `Series`), or the
 /// listing its TYPE menu chose by Plex `type=` number (3 seasons, 4 episodes, 18 collections).
 fn grid_types(kind: &str, plex_type: Option<&str>) -> &'static str {
@@ -933,16 +929,18 @@ impl Backend for Shared {
     }
     fn library_hubs(&self, section_key: i64, count: i64) -> Option<MediaContainer> {
         let c = self.0.client()?;
-        let kind = c.library_kind(section_key)?;
+        let library = c.library(section_key)?;
+        let kind = library.kind.as_str();
         let size = if count > 0 { count } else { HOME_SHELF_SIZE };
         let shows = kind == "show";
+        let films = kind == "movie" && !library.is_other_videos();
         // Every shelf asked for at once, in the order Jellyfin's own clients show them: Continue
         // Watching, Next Up (shows), Recently Added, the suggestion rows (films), Favorites.
         let (resume, next_up, latest, suggested, favorites) = std::thread::scope(|s| {
             let resume = beside(s, "jf-hub", || c.continue_watching_in(section_key, 0, size));
             let next_up = beside(s, "jf-hub", || shows.then(|| c.next_up_in(section_key, 0, size)).flatten());
             let latest = beside(s, "jf-hub", || c.latest(section_key, size));
-            let suggested = beside(s, "jf-hub", || (kind == "movie").then(|| c.recommendations(section_key, size)).flatten());
+            let suggested = beside(s, "jf-hub", || films.then(|| c.recommendations(section_key, size)).flatten());
             // The last one asked on this thread, while the others are out.
             let favorites = c.favorites_in(section_key, 0, size);
             (resume.finish(), next_up.finish(), latest.finish(), suggested.finish(), favorites)
@@ -950,7 +948,7 @@ impl Backend for Shared {
         // A library none of whose requests answered is not one with nothing in it; and once a page has been
         // read whole, one that loses a shelf is a failure, which keeps what the page shows.
         let any = resume.is_some() || latest.is_some() || favorites.is_some() || next_up.is_some() || suggested.is_some();
-        let whole = resume.is_some() && latest.is_some() && favorites.is_some() && (!shows || next_up.is_some()) && (kind != "movie" || suggested.is_some());
+        let whole = resume.is_some() && latest.is_some() && favorites.is_some() && (!shows || next_up.is_some()) && (!films || suggested.is_some());
         if !any || !c.settled(&format!("library/{section_key}"), whole) {
             return None;
         }

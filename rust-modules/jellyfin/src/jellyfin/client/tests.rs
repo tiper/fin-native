@@ -309,8 +309,8 @@ fn a_slow_answer_does_not_hold_the_others_back() {
     assert_eq!(answers, [true; 4]);
 }
 
-/// The Favorites page lists the films, shows and collections marked as favourites across every library,
-/// and a library's own row its films, shows and episodes.
+/// The Favorites page lists the films, videos, shows and collections marked as favourites across every
+/// library, and a library's own row its films, videos, shows and episodes.
 #[test]
 fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     let (c, fake) = signed_in(vec![

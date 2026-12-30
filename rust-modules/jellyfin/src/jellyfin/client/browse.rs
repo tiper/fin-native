@@ -1,5 +1,6 @@
 //! Libraries, Home's shelves, library grids, people and search.
 
+use super::translate::MOVIE_TYPES;
 use super::*;
 
 /// How many names [`JfClient::library_letters`] reads at a time: a long library is read in pages, so
@@ -22,11 +23,16 @@ impl JfClient {
         Some(translate::sections(&views, &self.sections))
     }
 
-    /// A library's model type (`movie`, `show`, ...) from the last listing of the libraries,
-    /// listing them again when that one does not have it (or there was none).
+    /// A library from the last listing of the libraries, listing them again when that one does not
+    /// have it (or there was none).
+    pub fn library(&self, section_key: i64) -> Option<LibrarySection> {
+        let find = |c: MediaContainer| c.directory.into_iter().find(|d| d.key.parse() == Ok(section_key));
+        self.libraries_recent(Duration::MAX).and_then(find).or_else(|| self.libraries_recent(FRESH).and_then(find))
+    }
+
+    /// A library's model type (`movie`, `show`, ...).
     pub fn library_kind(&self, section_key: i64) -> Option<String> {
-        let kind_in = |c: MediaContainer| c.directory.into_iter().find(|d| d.key.parse() == Ok(section_key)).map(|d| d.kind);
-        self.libraries_recent(Duration::MAX).and_then(kind_in).or_else(|| self.libraries_recent(FRESH).and_then(kind_in))
+        self.library(section_key).map(|l| l.kind)
     }
 
 
@@ -110,15 +116,16 @@ impl JfClient {
         self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films, videos, shows and collections the user marked as favourites, across every library, the newest
-    /// on the server first: the Favorites tab's grid.
+    /// The films, videos, shows and collections the user marked as favourites, across every library,
+    /// the newest on the server first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Video,MusicVideo,Series,BoxSet", SortBy::DateCreated, start, size)
+        self.favorites_under(None, &format!("{MOVIE_TYPES},Series,BoxSet"), SortBy::DateCreated, start, size)
     }
 
-    /// [`Self::favorites`] of one library, with its films, videos and shows too: a library's own Favorites row.
+    /// [`Self::favorites`] of one library, with its films, videos and shows too: a library's own
+    /// Favorites row.
     pub fn favorites_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Video,MusicVideo,Series,Episode", SortBy::Title, start, size)
+        self.favorites_under(Some(&self.section_guid(section_key)?), &format!("{MOVIE_TYPES},Series,Episode"), SortBy::Title, start, size)
     }
 
     fn favorites_under(&self, parent: Option<&str>, item_types: &str, sort: SortBy, start: i64, size: i64) -> Option<MediaContainer> {

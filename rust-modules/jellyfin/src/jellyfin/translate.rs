@@ -75,8 +75,8 @@ pub fn kind_of(jf_type: &str) -> Option<&'static str> {
 /// The `collectionSort` a playlist states: its owner's own order (the Collection page's "Custom").
 const PLAYLIST_ORDER: i64 = 2;
 
-/// A view's section type, from its `CollectionType`. Home and music videos are of type `movie` here as
-/// in Plex; [`filed_by`] is what sends them to the Videos tab.
+/// A view's section type, from its `CollectionType`. Home and music videos are `movie`, as Plex's
+/// Other Videos are; [`filed_by`] tells them apart.
 pub fn section_kind(collection_type: Option<&str>) -> &'static str {
     match collection_type.unwrap_or("") {
         "movies" | "homevideos" | "musicvideos" => "movie",
@@ -261,6 +261,10 @@ pub fn recommendation_title(kind: &str, about: &str) -> Option<String> {
         _ => return None,
     })
 }
+
+/// The Jellyfin types [`metadata`] draws as films: films, and the standalone videos of a home video or
+/// music video library.
+pub(super) const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
 
 /// One item, or `None` for a type the app doesn't show.
 pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
