@@ -175,7 +175,7 @@ impl JfClient {
     }
 
     /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, a shelf for each favorite
-    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie and TV library,
+    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie, TV and video library,
     /// then Playlists. The libraries stand in the order the user arranged their views (`OrderedViews`),
     /// without those they excluded from Latest (`LatestItemsExcludes`) and, if they hide watched content
     /// (`HidePlayedInLatest`), without what they've watched. A shelf that comes back empty is left out;
@@ -262,8 +262,9 @@ impl JfClient {
         Some((shelves, whole && now.is_some()))
     }
 
-    /// The Recently Added shelves Home shows: one for each of `libs` that holds films or shows, as
-    /// `config` orders and excludes them.
+    /// The Recently Added shelves Home shows: one for each of `libs` that holds films, shows or videos,
+    /// as `config` orders and excludes them. A video library's is known by its own number, so it is
+    /// titled by the library's name and never as the Movies one.
     fn latest_wanted(&self, libs: &MediaContainer, config: &UserHomeConfig) -> LatestWanted {
         let excluded: HashSet<String> = config.latest_items_excludes.iter().map(|g| normalize(g)).collect();
         let rank = |lib: &LibrarySection| {
@@ -277,8 +278,9 @@ impl JfClient {
             .filter(|lib| !excluded.contains(&self.sections.guid(lib.key.parse().unwrap_or_default()).unwrap_or_default()))
             .filter_map(|lib| {
                 let id = match lib.kind.as_str() {
-                    "movie" => "home.movies.recent",
-                    "show" => "home.television.recent",
+                    "movie" if lib.is_other_videos() => format!("movie.recentlyadded.{}", lib.key),
+                    "movie" => "home.movies.recent".into(),
+                    "show" => "home.television.recent".into(),
                     _ => return None,
                 };
                 Some((id, lib.key.parse().ok()?, lib.title.clone()))
@@ -363,7 +365,7 @@ impl JfClient {
         Some(translate::genre_rows(&page))
     }
 
-    /// Every film and show a person appears in, across every library, newest first
+    /// Every film, video and show a person appears in, across every library, newest first
     /// (`Client::person_media`). `person_id` is the person's id, the cast row's `tag_key`. Each
     /// title comes with its provider ids: its identity, which the Filmography page matches a
     /// credit to the library by.
@@ -513,7 +515,7 @@ fn mixed_hub(id: &str, title: &str, key: &str, items: MediaContainer) -> Hub {
 /// The Recently Added shelves of a Home: each one's hub id, library key and library title, in order.
 #[derive(PartialEq)]
 struct LatestWanted {
-    shelves: Vec<(&'static str, i64, String)>,
+    shelves: Vec<(String, i64, String)>,
     hide_played: bool,
 }
 

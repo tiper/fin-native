@@ -1868,6 +1868,32 @@ mod resume_tests {
         assert_eq!(related_of_film(500, 404), None, "nothing answered: the page can ask again");
     }
 
+    /// A video library's page asks for no film suggestions, and stands without them.
+    #[test]
+    fn a_video_librarys_page_has_no_film_suggestions() {
+        use super::Backend;
+        let _serial = plx_base::testlock::serial();
+        let asked_for = |collection_type| {
+            let films = r#"{"Items":[{"Id":"f1","Name":"One","Type":"Movie"}],"TotalRecordCount":1}"#;
+            let views = match collection_type {
+                "movies" => r#"{"Items":[{"Id":"lib","Name":"L","Type":"CollectionFolder","CollectionType":"movies"}]}"#,
+                _ => r#"{"Items":[{"Id":"lib","Name":"L","Type":"CollectionFolder","CollectionType":"homevideos"}]}"#,
+            };
+            let (backend, server) = answering(vec![
+                ("/UserViews", 200, views),
+                ("/UserItems/Resume", 200, films),
+                ("/Items/Latest", 200, r#"[{"Id":"f1","Name":"One","Type":"Movie"}]"#),
+                ("/Movies/Recommendations", 200, "[]"),
+                ("/Items?", 200, films),
+            ]);
+            let shelves = backend.library_hubs(1, 0).unwrap().hub.len();
+            let suggestions = server.log.lock().unwrap().iter().any(|(path, ..)| path.starts_with("/Movies/Recommendations"));
+            (shelves, suggestions)
+        };
+        assert_eq!(asked_for("movies"), (3, true));
+        assert_eq!(asked_for("homevideos"), (3, false));
+    }
+
     /// The verdict hook's answer for `film`, whose one source has a structured id, when the server
     /// answers its `PlaybackInfo` with `answer` (`None`: not at all), and the paths it asked.
     fn verdict_of_film(answer: Option<(u16, &'static str)>) -> (Option<plx_plex::plex::MediaContainer>, Vec<String>) {

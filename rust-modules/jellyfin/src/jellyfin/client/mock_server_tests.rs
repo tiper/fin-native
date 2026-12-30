@@ -569,7 +569,10 @@ fn videos_are_listed_continued_and_favourites_as_films_are() {
     let libs = c.libraries().unwrap().directory;
     let videos: Vec<i64> = libs.iter().filter(|l| l.is_other_videos()).map(|l| l.key.parse().unwrap()).collect();
     assert_eq!((libs.len(), videos.len()), (4, 2));
+    let home = shelf_ids(&c).unwrap();
+    assert_eq!(home.iter().filter(|id| *id == "home.movies.recent").count(), 1, "the films' alone: {home:?}");
     for key in videos {
+        assert!(home.contains(&format!("movie.recentlyadded.{key}")), "{home:?}");
         let rows = c.library_items(key, &grid(MOVIE_TYPES, 0, 9)).unwrap().metadata;
         assert_eq!(rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["movie", "movie"]);
         let rk = rows[0].rating_key.as_str();
