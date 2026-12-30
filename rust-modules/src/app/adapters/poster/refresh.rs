@@ -11,6 +11,9 @@ use std::time::Duration;
 
 const QUEUE_CAP: usize = 32;
 const RECENT_CAP: usize = 8192;
+/// Wait this long after the last moving-layout frame before revalidating stale disk-cache entries
+/// so background HTTPS fetches and full RGBA verification decodes never compete with scrolling.
+const MOTION_GRACE_MS: u64 = 2000;
 
 struct Job {
     client: &'static plx_plex::plex::Client,
@@ -27,6 +30,7 @@ struct Queue {
     order: VecDeque<DiskKey>,
     epoch: u64,
     running: bool,
+    quiet_until_ms: u64,
 }
 impl Queue {
     fn push(&mut self, job: Job) -> bool {
@@ -46,11 +50,31 @@ impl Queue {
         self.jobs.push_back(job);
         true
     }
+
+    fn note_motion(&mut self, now_ms: u64) {
+        self.quiet_until_ms = self.quiet_until_ms.max(now_ms.saturating_add(MOTION_GRACE_MS));
+    }
+
+    fn ready_at(&self, now_ms: u64) -> bool {
+        !self.jobs.is_empty() && now_ms >= self.quiet_until_ms
+    }
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 static READY: Condvar = Condvar::new();
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    plx_base::diag::heartbeat::now_us() / 1000
+}
+
+pub(super) fn note_motion(now_ms: u64) {
+    if let Ok(mut q) = QUEUE.try_lock() {
+        if let Some(q) = q.as_mut() {
+            q.note_motion(now_ms);
+        }
+    }
+}
 
 pub(super) fn enqueue(client: &'static plx_plex::plex::Client, path: String, key: DiskKey, epoch: u64, token_gen: u32) {
     if epoch != plx_os::imgcache::generation() { return; }
@@ -81,13 +105,14 @@ pub(super) fn shutdown() {
 }
 
 fn run() {
+    plx_base::task::lower_priority(15);
     loop {
         let job = {
             let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 let Some(q) = guard.as_mut() else { return; };
                 if !q.running { return; }
-                if !q.jobs.is_empty() && super::store_idle() && plx_ui::tex::pending_bytes() == 0 {
+                if q.ready_at(now_ms()) && super::store_idle() && plx_ui::tex::pending_bytes() == 0 {
                     break q.jobs.pop_front().unwrap();
                 }
                 guard = READY.wait_timeout(guard, Duration::from_millis(250))
@@ -165,6 +190,26 @@ mod tests {
         assert!(!q.push(job(1, 2)));
         plx_plex::plex::register_for_test("refresh-fixture", "127.0.0.1", 1, "changed-grant", "fixture");
         assert!(!grant_is_current(&old_grant), "queued old-profile credentials must never refresh");
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn refresh_waits_for_motion_grace_window_before_running() {
+        let _guard = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("refresh-motion", "127.0.0.1", 1, "fixture", "fixture");
+        let client = plx_plex::plex::client_for(sid).unwrap();
+        let mut q = Queue { running: true, ..Default::default() };
+        assert!(!q.ready_at(10_000), "empty queue is not ready");
+        assert!(q.push(job(client, 0, 1)));
+        assert!(q.ready_at(10_000), "idle queue is ready immediately");
+        q.note_motion(10_000);
+        assert!(!q.ready_at(10_000), "suppressed on the moving frame");
+        assert!(!q.ready_at(10_000 + MOTION_GRACE_MS - 1), "suppressed throughout grace window");
+        assert!(q.ready_at(10_000 + MOTION_GRACE_MS), "resumes once grace expires");
+        q.note_motion(11_000);
+        assert!(!q.ready_at(12_500), "subsequent motion extends the grace window");
+        assert!(q.ready_at(11_000 + MOTION_GRACE_MS));
         plx_plex::plex::reset_servers_for_test();
     }
 }

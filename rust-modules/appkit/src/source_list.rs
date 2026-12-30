@@ -536,6 +536,8 @@ mod tests {
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             let tag = language.tag();
+            let mut rows = rows.clone();
+            rows[2].count_line = plx_os::i18n::msg::browse_library_videos(12);
             for (surface, w, table_for) in widths {
                 for (level_name, level, tail) in [("browse", Level::Browse, Tail::Recheck), ("on_home", Level::OnHome, Tail::None)] {
                     let (secs, _) = sections(level, &groups, &rows, tail);

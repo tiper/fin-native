@@ -102,6 +102,7 @@
   "browse.search.results": "ZOEKRESULTATEN",
   "browse.search.your_server": "je server",
   "browse.search.shared_server": "een gedeelde server",
+  "browse.search.catalog": "Plex-catalogus",
   "browse.home.loading": "Je bibliotheek laden…",
   "browse.login.failed": "Kan niet inloggen",
   "browse.login.finding": "Je server zoeken…",
@@ -308,5 +309,12 @@
   "browse.livetv.channel_count": {
     "one": "{count} zender",
     "other": "{count} zenders"
-  }
+  },
+  "browse.kind.other_videos": "Overige video's",
+  "browse.kind.videos": "Video's",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "other": "{count} video's"
+  },
+  "browse.library.no_videos": "Geen video's in {library}"
 }

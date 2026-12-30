@@ -37,10 +37,28 @@ Verified response (trimmed):
 ```
 
 **Section keys on this server: Movies = `1`, TV Shows = `2`, Music = `3`.** Select sections by
-`Directory[].type`, never by hard-coded key — and note the app no longer filters that type down to
-`movie`/`show`: `artist` and `photo` are kept too (`browse::SecKind`), because the top strip's
-projection can only give a friend's shared MUSIC library a pill if the type reaches the table at
-all. "Ignore music for now" was true while the strip named one server's movie and show sections.
+`Directory[].type`, never by hard-coded key. The app keeps `movie` and `show` and drops every other
+type (`artist`, `photo`, ...): a type it has no level for would reach the strip as a pill that opens
+the movie detail page, which has nothing to play (`browse::SecKind`).
+
+**An "Other Videos" library has the type `movie`.** What tells it from a Movies library is the pair
+`agent` + `scanner`, which ride the same plain `/library/sections` row (measured on PMS 1.43.5; the
+library's title is Plex's own default, "Other Videos" in the server language):
+
+```json
+{"key":"3","type":"movie","title":"Other Videos","agent":"tv.plex.agents.none","scanner":"Plex Video Files","hidden":1}
+```
+
+A Movies library reads `tv.plex.agents.movie` / `Plex Movie`. The app's rule (`LibrarySection::is_other_videos`,
+classified by `SecKind::of_section`) is: type `movie` AND the "none" agent `tv.plex.agents.none` AND a
+scanner that starts with `Plex Video Files`. Both halves are required, so a curated Movies library
+(none agent, `Plex Movie` scanner) stays Movies, and a row without the fields (an older server, a
+shared token's answer, not measured) reads as Movies. **Not measured:** the app also accepts the legacy
+spellings `com.plexapp.agents.none` and `Plex Video Files Scanner`, the names Plex's library
+documentation gives for an older server; no server examined here answered either. `hidden` is the server owner's visibility switch, read from the
+library's prefs: `0` include in the home screen and global search, `1` exclude from the home screen,
+`2` exclude from both. Home follows it: a library the server hides from Home sends no row there
+(`home.videos.recent` answers size 0), while its own pill and Library page stay.
 
 ---
 
@@ -152,8 +170,8 @@ spec's "Media Queries" section documents the full query language.
   The app sends `firstCharacter` the very terms of the grid's page request and shows the counts only
   while they describe it (`data/src/browse/letters.rs`). A VALUE sort's bands come from count
   probes instead (next section): the data job asks them for every banded sort (critic rating,
-  duration, unplayed, plays, date added, date viewed, last episode added, release date) on a movie or
-  show section's own listing, and for a show library's Episodes listing its date added, date viewed,
+  duration, unplayed, plays, date added, date viewed, last episode added, release date) on a movie, Other Videos or
+  show section's own listing (an Other Videos library, never probed, is given the films' families), and for a show library's Episodes listing its date added, date viewed,
   release date and rating (`BandFamily::of_sort`; Seasons have none), with the same terms (`type=4`
   included). Of those four, date added and release date were verified at their edges; the critic
   rating and the date viewed were accepted as filters but no episode had a value on the measured
@@ -202,7 +220,10 @@ with `X-Plex-Container-Start: 0` and `X-Plex-Container-Size: 0` returns no rows 
 items that satisfy the term as `totalSize`. Measured read-only (GET only, 100 ms apart) by
 `tools/pms-band-probe.py`. **The evidence is one small library of each kind: every verdict below is
 "exact there, not proven at scale"** (edges were data-driven quantiles of the distinct values: four
-per family, two where a family had only three distinct values). VERIFIED means each edge's count
+per family, two where a family had only three distinct values). **No Other Videos (clip) library was
+ever probed:** the app gives one the films' families because its clips are movie rows, and a server
+that ignores a filter there answers every count with the total, which `offsets` rejects
+(`Reject::AllEqualTotal`) and leaves the rail hidden. VERIFIED means each edge's count
 equalled the count derived from the full listing's own values, and the real paged listing was read
 at the first and last edge (`Start=count-1, Size=2`) and straddled the edge there.
 
@@ -546,8 +567,19 @@ Verified hub list (`MediaContainer.Hub[]`), each hub has
 | `home.ondeck` | On Deck | `/hubs/home/onDeck` |
 | `home.movies.recent` | Recently Added Movies | `/hubs/home/recentlyAdded?type=1` |
 | `home.television.recent` | Recently Added TV | `/hubs/home/recentlyAdded?type=2` |
+| `home.videos.recent` | Recently Added Videos | `/hubs/home/recentlyAdded?type=1&personal=1` |
 | `movie.recentlyadded.1` (promoted) | Recently Added in Movies | `/library/sections/1/all?sort=addedAt:desc` |
 | `custom.collection.*` | collection shelves | `/library/collections/{id}/children` |
+
+**An Other Videos library's hub has the hub `type` `clip`, and its items are `movie` rows.** Measured on
+PMS 1.43.5: `home.videos.recent` is `type: clip`, and the rows in it (like the rows of the library's own
+`video.*` hubs, §3a) are `type: movie` with `subtype: clip`. The same list carries `home.music.recent`
+(`album`) and `home.photos.recent` (`photo`) with size 0. While the library's `hidden` is 1 or 2 (§1) the clip
+hub is empty and `/hubs/continueWatching` carries no item of it. What the item type is inside a
+hub of a library with `hidden` 0 is NOT measured (the only Other Videos library on the server used was
+hidden); the app takes a hub of type `clip` as a row and admits its cards by their own type
+(`pms::hub_listable`, `shelf_card`), so a hub whose items are `clip`-typed (extras) is an empty row and
+is dropped. A personal-video hub (`home.videos.*`, `video.*`) is a row, and never feeds the recently-added families' hero allowance and pool; an in-progress clip of a visible library still reaches the hero through Continue Watching.
 
 **The spec gives `/hubs` no paging** (`docs/plex-openapi.json`: its only parameters are `count`, `onlyTransient`
 and `identifier`), but a windowed request does page its hub list on a live server (see [Paging, observed](#paging-observed)).
@@ -623,8 +655,8 @@ family differently at the two endpoints (§3 vs §3a):
 | Home | `home.ondeck` / `home.onDeck` | "On Deck" | `browse.home.hub.on_deck` |
 | Home | `home.playlists` | "Recent Playlists" | `browse.home.hub.recent_playlists` |
 | Home | `home.movies.recent` / `.television.recent` / `.music.recent` / `.videos.recent` / `.photos.recent`, when the identifier names the household's ONLY hub of that type in the response | "Recently Added Movies" / "…TV" / "…Music" / "…Videos" / "…Photos" | `browse.home.hub.recently_added_movies` / `_tv` / `_music` / `_videos` / `_photos` |
-| Home | the same 5 `home.*.recent` identifiers when PMS mints MORE THAN ONE hub under the same identifier (two same-type libraries), and any `movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>` | "Recently Added in {library}" (library = the hub's own `librarySectionTitle`) | `browse.home.hub.recently_added_in` |
-| Section (`/hubs/sections/{id}`) | `movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>` | "Recently Added" (no library name — the section page already is that library, and PMS itself drops the qualifier here) | `browse.library.hub.recently_added` |
+| Home | the same 5 `home.*.recent` identifiers when PMS mints MORE THAN ONE hub under the same identifier (two same-type libraries), and any per-library prefix in `hub_title::PER_LIBRARY_PREFIXES` (`movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>` / `video.recent.<id>`) | "Recently Added in {library}" (library = the hub's own `librarySectionTitle`) | `browse.home.hub.recently_added_in` |
+| Section (`/hubs/sections/{id}`) | any per-library prefix in `hub_title::PER_LIBRARY_PREFIXES` (`movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>` / `video.recent.<id>`) | "Recently Added" (no library name — the section page already is that library, and PMS itself drops the qualifier here) | `browse.library.hub.recently_added` |
 
 The per-type Home wording ("Recently Added Movies") is right only when nothing needs
 disambiguating: `home_keeps_recently_added_rows_for_two_same_type_libraries`
@@ -642,7 +674,7 @@ this table at all: Continue Watching's `HubRow.title` has never come from PMS �
 merged into `HubRow`s (`pms.rs::merge_with_scope`) — and the standard-hub override above is the
 SAME rule (an unconditional client-side string, not one gated on PMS's per-tag coverage) applied
 to the shelves Continue Watching's own fix never touched. A per-section deck
-(`movie.inprogress.<id>` / `tv.inprogress.<id>`, §3a) and every other section-hub family this
+(`movie.inprogress.<id>` / `tv.inprogress.<id>` / `video.inprogress.<id>`, §3a) and every other section-hub family this
 catalog has not specifically enumerated — a rotating genre/actor rail, a collection
 (`custom.collection.*`) — keep drawing `hub.title` verbatim at BOTH scopes, exactly as before:
 there is still no substitute catalog for arbitrary server-owned text, and no live evidence (this
@@ -712,6 +744,12 @@ Measured on this server, and every one of these is a thing the OpenAPI spec does
   `tv.inprogress.N` with `key=/hubs/sections/N/continueWatching/items`. **It is NOT
   `home.continue`**, so `pms::hub_is_continue`'s match does not carry over — a per-section
   shelf is identified by the `*.inprogress.*` id or that `key`.
+* **An Other Videos library answers `video.*` hubs of type `clip`** (measured on PMS 1.43.5):
+  `video.inprogress.N`, `video.recent.N`, `video.unwatched.random.N` and `video.recentlyviewed.N`, whose
+  items are `type: movie`, `subtype: clip`, with thumb, art and `librarySectionID`. `video.inprogress.N`
+  has a `/library/sections/N/all?...` key, not `/hubs/sections/N/continueWatching/items`, and is still
+  the deck by its `.inprogress.` id. `video.recent.N` is worded by the same override as the
+  `*.recentlyadded.N` family (`hub_title::PER_LIBRARY_PREFIXES`, which `library_order::hub_library` shares).
 * **A collection is a hub like any other** (`custom.collection.N.<id>.<id>`,
   `key=/library/collections/{id}/children`), which is why the owner's table lists
   "Toy Story Collection" in the same column as "Recently Added".
@@ -1417,7 +1455,7 @@ for the raw captures behind this table.
 | M5 | Part GET (`Range: bytes=0-1023`) on a transcode session, after MDE, after MDE followed by an enhanced-remux decision on the same session, and after only an enhanced decision | 206 Partial Content in every case from a host, including with the remux encoder still live, stopped physically, stopped with `closeResourceSession=1`, or abandoned. PR 4's device run nonetheless met a **503** on the Part right after releasing an enhanced remux; what PMS keyed it on did not reproduce off the television, so a release asks for the Part before it trials it and falls to the plain remux on a refusal (`route::decision::admit_original_part`). |
 | M6 | MDE `/decision` on a session whose transcoder is live | The MDE ENDS that transcoder: an HLS session's later segments answer 404 (200 without the MDE) and its stop 404; a progressive session's `start.mkv` at an offset on the same id answers 400 until it is re-decided. Re-issuing MDE is harmless only when nothing is live — never before a Part GET whose rollback needs the encoder still running. |
 | M7 | Enhanced remux plus an explicit `subtitleStreamID=<id>&subtitles=burn` for an embedded subtitle, instead of the `=embedded`/`=sidecar`/`=auto` shapes M4 measured | **Verified live (PMS 1.43.4, host, Guest identity, 2026-09-29)**, against our own transcode query shape plus `normalizeLoudness=1`. Enhanced remux + `subtitles=embedded`: video copy, the text subtitle is absent from the decision entirely, and a PGS one decides `unavailable` — confirming M4's refusal generalizes past SRT. Enhanced + `subtitles=burn` at a re-encode flavour (`videoResolution=3840x2160&maxVideoBitrate=60000`) on HDR10 4K sources, both SRT and PGS: video transcodes to HEVC 10-bit with `colorTrc` kept at `smpte2084` (confirmed by `ffprobe` on the output: `yuv420p10le`/`smpte2084`), the hardware encoder runs it, throughput measured 2.0–2.6× realtime, source resolution is kept (no downscale), and the PGS case's own decision reads `burn`. The SRT case lists no subtitle Stream in the decision at all even though the video is re-encoded — the burn happens, but the decision body gives no wire signal of it for a text track; a visual (on-screen) confirmation that the burned text actually appears is still pending the device run. The SAME sources with the enhancement OFF cost the identical video transcode — the burn itself is the cost, not the DSP params riding along with it. A Dolby Vision Profile 8 source asked to burn: PMS copies the video (`DOVIPresent=1` in the decision, matching the enhanced remux's video copy) and silently drops the subtitle — confirming `DisabledReason::DolbyVisionSubtitle`'s refusal is not just this app being conservative; the server itself cannot do both. Official Plex clients ask for `subtitles=burn` explicitly rather than relying on `=auto`'s refuse-then-decide path M4 found; this app now does the same: an embedded subtitle forces `remux: false` (a real re-encode, `EnhancementRoute::Burn`) carrying both the DSP params and the burn request in the one decision, so the subtitle is never silently dropped (superseding I6's "cannot share a route" for the embedded case). An external sidecar stays on the ordinary enhanced remux and is drawn by the app over it: a remux contract never names a subtitle (see M8), and picking or clearing a sidecar on a live remux rebuilds nothing. |
-| M8 | **UNMEASURED** — a remux (plain or enhanced) whose subtitle the app draws sends `subtitleStreamID=0&subtitles=none` on the transcode leg (`route::plan::transcode_spec`, `TranscodeSpec::client_subtitles`) | The spelling is the MDE handshake's client-rendered mode (`Client::mde_decision`), which PMS has accepted before; it has not been sent on a `/video/:/transcode/universal/decision` or `start.mkv` request. Expected: video copy, subtitle absent from the decision, no re-encode. A TV or host run must confirm PMS does not answer `auto`'s refuse-then-decide path or burn the part's own selected subtitle instead. **A TV run on 2026-10-06** showed PMS serving the Part to a fresh session id (`<live>-subs`) during a live remux, which is what the side reader (`player::subside`, `route::side_reader_target`) reads for an embedded subtitle. **Measured on the same TV (2026-10-06):** a Part `Range` read during a live remux answers 503 when it carries that remux session id and 206 with a fresh or absent session id; so a release from a remux (or burn) back to Direct Play (`route::decision::OriginalRecoveryPlan::direct_session`) probes and opens the Part on a freshly minted session id and stops the old remux once decoded frames confirm, while a release from a live hls encoder keeps that encoder's id (the Part shares its Streaming Resource). Whether `subtitles=none` on the start leg keeps the video a copy is still UNMEASURED: that run sent the dev trigger's remux with no subtitle selected. |
+| M8 | Transcode/remux with no burn sends `subtitles=none` (`route::plan::transcode_spec`, `TranscodeSubtitles::None`) | **Measured 2026-12-29 (PMS 1.43.6.11212, host, Guest identity, every session stopped).** With a subtitle `selected=true` on the Part (SRT, forced SRT, and VobSub), `subtitles=none` (with or without `subtitleStreamID=0`) answers `decision=ignore` across progressive MKV remux, MKV re-encode, and 720p HLS, and keeps video `copy` on `start.mkv` (`ffprobe` confirmed `h264` copy with no subtitle stream, vs `hevc` transcode + `burn` when `subtitles=` is omitted or only `subtitleStreamID=0` is sent without `subtitles=none`). A `default=true` subtitle that is NOT `selected=true` is not burned even without `subtitles=none`. **A TV run on 2026-10-06** showed PMS serving the Part to a fresh session id (`<live>-subs`) during a live remux, which is what the side reader (`player::subside`, `route::side_reader_target`) reads for an embedded subtitle. **Measured on the same TV (2026-10-06):** a Part `Range` read during a live remux answers 503 when it carries that remux session id and 206 with a fresh or absent session id; so a release from a remux (or burn) back to Direct Play (`route::decision::OriginalRecoveryPlan::direct_session`) probes and opens the Part on a freshly minted session id and stops the old remux once decoded frames confirm, while a release from a live hls encoder keeps that encoder's id (the Part shares its Streaming Resource). |
 | M9 | Enhanced remux (`directStream=1&directStreamAudio=1&boostDialog=1&subtitles=none`, `start.mkv`) of a Dolby Vision Profile 8 and a Profile 7 FEL source | **Measured 2026-10-19 (PMS 1.43.4.10903, host, Guest identity; the dev TV for the picture).** Both `/decision` answers copied the video (`decision=copy`), the decision Stream carrying `DOVIPresent=1` and the source's `DOVIProfile`. `ffprobe` of the output found the DOVI configuration record intact (P8: profile 8, compat 1; P7: profile 7, `el_present` 1, `bl_present` 1, compat 6), and the P7 output still carried its UNSPEC62 RPUs and UNSPEC63 enhancement-layer NALs. On the dev TV both played with the panel in Dolby Vision (Glasshouse `picture.dynamicRange`), the P7 one with the app's P7→P8.1 conversion armed on the remuxed stream. So a video copy keeps the declaration the file would have made as a direct play, and `route::plan::copied_video_dv` declares it. With an embedded subtitle selected the server instead re-encoded the video to burn it (`decision=transcode`), and no declaration is made. |
 | M10 | Soft WebVTT subtitle beside a COPIED video: `protocol=hls&directPlay=0&directStream=1&directStreamAudio=0&subtitles=auto` (no caps), `X-Plex-Client-Profile-Extra` adding two targets to the usual direct-play profile: `add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3)` and `add-transcode-target(type=subtitleProfile&context=all&protocol=hls&container=webvtt&subtitleCodec=webvtt)`; `/decision` then `/start.m3u8` | **Measured 2026-11-26 (PMS 1.43.5.11079, host, Guest identity; read-only, every session stopped).** On a Dolby Vision Profile 8 source (E-AC-3 5.1, an English SRT the Part had selected) the decision is: video `copy` with `DOVIPresent=1` / `DOVIProfile=8` (`location=segments-av`), audio `transcode` to AAC (6 channels), subtitle `transcode` to `webvtt` at `location=segments-subs`. `container=mp4` (fMP4) gives the same decision. The master playlist carries `VIDEO-RANGE=PQ` and an `#EXT-X-MEDIA:TYPE=SUBTITLES` group (`DEFAULT=YES`, `FORCED=NO`) whose playlist lists one `.vtt` per 4 s; a segment holds `WEBVTT`, `X-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:900000`, timed cues and their text. `ffprobe` of the video: the fMP4 init segment carries the DOVI configuration record (profile 8, `bl_present_flag` 1, compatibility id 1, `hvc1`); the TS segment carries only the RPUs (frames show Dolby Vision RPU data), no container-level record. The master has NO `CODECS` / `SUPPLEMENTAL-CODECS` declaring DV. An SDR h264 source gives the same shape (copy, AAC, WebVTT). **Each piece is required:** without the webvtt target `subtitles=auto` burns (video `transcode`); with the h264-only HLS target our flavour sends today the video is re-encoded; `subtitles=embedded` or `sidecar` with both targets copies the video but leaves the subtitle `unavailable` (`location=sidecar-subs`); `subtitles=burn` re-encodes. A Profile 7 source with DTS 5.1 copied (`DOVIProfile=7`) only WITHOUT `videoResolution` / `maxVideoBitrate`; with the 3840x2160 / 60000 caps it transcoded. PGS is never WebVTT: `auto` burns it (video transcoded), `embedded` leaves it `unavailable`. An `srt` subtitle target on an http mkv remux changes nothing (the subtitle stays `unavailable`, as M4 and M7). `/decision` IGNORES `subtitleStreamID` (with and without `subtitles=burn`, with a selected subtitle or none): the subtitle named is the Part's own selected stream, which is set by `PUT /library/parts` (not exercised here: it writes the account's stream selection). **UNMEASURED:** playback on a TV of the subtitle group; Dolby Vision entry on the panel from this stream (TS or fMP4); seek and VTT timestamp offsets after a seek or restart; switching the subtitle; the `X-Plex-Client-Identifier` of a real TV (the probe used its own); the AAC channel count PMS delivers beyond the 6 reported by the decision; throughput beyond the first segments. |
 | M11 | Remux with an embedded text subtitle CARRIED in the stream: `subtitleStreamID=<id>&subtitles=embedded` | **Measured (PMS 1.43.6, host, 2026-12-21).** What decides is the profile's transcode target, and it needs BOTH halves: `container=mkv` with `subtitleCodec=srt` answers video `copy`, subtitle `copy` `location=embedded`, and `start.mkv` holds a `subrip` stream; `container=matroska` answers `unavailable` with every codec list tried, and so does `mkv` without a `subtitleCodec`. That is why M4 and M7, measured with this app's `matroska` target, found the subtitle refused. The cue is stamped on the remux's own clock beside the picture (Part 8212.537 s, remux start keyframe 8206.866 s: cue at 5.704 s, first picture at 0.033 s). A selected ASS or PGS track with only `srt,subrip` advertised answers `unavailable` and the video stays `copy` (three titles each), so asking costs nothing. PMS carries the Part's PERSISTED selection, not the id in the query: send the selection PUT first, as every start and pick here does; when it is not confirmed the app asks for no carried track and the side reader reads it. The track asked for travels with the stream's own URL to its open (`OpenStream::asked_carried_ordinal`), and the demuxer takes a carried track only when it is the one the viewer still wants. The app asks for this on every remux it draws an embedded track over; the side reader (M8) is the fallback when the stream arrives without it. Reason: beside a 24 Mbit/s 4K60 film the reader's second copy of the file needed 130-160 Mbit/s in a busy scene, on a link that delivered about 90. |
@@ -1712,14 +1750,28 @@ T+60s   400 PUT /library/parts/<part>?allParts=1&subtitleStreamID=<S>&audioStrea
 So moving the selection to `0` (the viewer's Off) or to ANY other stream deletes the downloaded
 subtitle for good: it 404s and cannot be re-selected (400), and the viewer has to search again.
 That is server behaviour, not the client's. The consequence for a client is a rule: **send
-`subtitleStreamID=0` in a selection PUT only when the viewer chose Off** (or nothing is selected).
-When the app draws the subtitle itself (a sidecar, or an embedded track beside a remux) the PUT
-names the real selected id and "do not burn" is carried only by the transcode decision / start URL
-(`subtitleStreamID=0&subtitles=none`, or `subtitles=embedded` for a carried track, M11), which leaves the server-side selection untouched. The app
-sent `0` at every transcode start until 2026-10-06, which is how a freshly searched subtitle was
-lost at the next playback.
+`subtitleStreamID=0` in a selection PUT only when an actual explicit Off is in force** (chosen by the
+viewer or an applied remembered Off over a Part with a selected subtitle, never merely because nothing
+is selected — issue #1908). When the app draws the subtitle itself (a sidecar, or an embedded track
+beside a remux) the PUT names the real selected id; when subtitles are untouched, the PUT omits
+`subtitleStreamID` (`SubtitleSelection::Unchanged`), and "do not burn" is carried on the transcode
+decision / start URL (`subtitles=none` via `TranscodeSubtitles::None`, or `subtitles=embedded` for a
+carried track, M11), which leaves the server-side selection untouched.
 
-**The track-memory write-back follows that rule and is UNMEASURED against a real server.** When a
+**Live PMS 1.43.6.11212 verification of `PUT /library/parts/{id}` (measured 2026-12-29, Guest token,
+Owner read-only before and after):**
+- **Per-user isolation:** `PUT` under Guest moved only Guest's selection and left Owner's streams
+  unchanged on both `rk=1` and `rk=2756`.
+- **Omitting `subtitleStreamID` preserves the Part's subtitle selection:** `PUT /library/parts/738?allParts=1&audioStreamID=2580`
+  (no `subtitleStreamID`) switched audio while keeping Guest's selected SRT (`2584`) `selected=true`.
+- **`subtitleStreamID=0` permanently suppresses PMS `autoSelectSubtitle` ("Shown with foreign audio"):**
+  on `rk=2756` (`part=4795`, initially Russian audio + no subtitle selected), switching audio to English
+  without `subtitleStreamID` caused PMS to auto-select Russian SRT `18821` (and switching back to
+  Russian cleared it again). After one `PUT ...&audioStreamID=18816&subtitleStreamID=0`, switching
+  audio to English without `subtitleStreamID` no longer auto-selected `18821`: PMS persisted the
+  explicit Off for that Part (the same effect reported on Ether in #1908).
+
+**The track-memory write-back follows that rule.** When a
 viewer's fresh play of an episode applied a remembered audio or subtitle on a DIRECT PLAY, the app
 sends one `PUT /library/parts/<part>?allParts=1[&audioStreamID=<A>][&subtitleStreamID=<S>]` on the
 landing's first decoded frame (`route::send_parked_write_back`), so the selection the server holds
@@ -1729,11 +1781,9 @@ subtitle selected; an audio-only write names the Part's own selected subtitle un
 a download alive) and omits the field when none is selected, so it never creates an explicit Off.
 Nothing is written for a declined memory, a fall-through pick, a retry or preview, a refused direct
 play, a transcode (its start PUT is the write) or a pick not on screen, and the subtitle selection
-is never moved for a Part that carries a downloaded or external subtitle. That the write lands on the VIEWER's
-own selection (not a household-wide one), that it spares another user's download, and that
-omitting `subtitleStreamID` leaves the subtitle selection alone all rest on the OpenAPI spec and
-the in-tree fake (`selection_pms`) alone; `tests/mock_pms.py`'s selection is global. A real-server
-Guest check is still owed.
+is never moved for a Part that carries a downloaded or external subtitle. (Per-user isolation and
+omitting `subtitleStreamID` are verified live above; sparing another user's downloaded subtitle on
+PMS remains unmeasured directly, and `tests/mock_pms.py`'s selection is global.)
 
 The same loss, second sequence (2026-10-06): a download installed and selected mid-playback, playback
 stopped and restarted two seconds later, and the start's `PUT .../parts/<part>?allParts=1&subtitleStreamID=<E>&audioStreamID=<A>`

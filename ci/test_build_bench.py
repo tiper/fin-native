@@ -785,6 +785,10 @@ class NoiseTests(unittest.TestCase):
         self.assertEqual(bb.parse_swap_pct("total = 4096.00M  used = 3048.88M  free = 1047.12M  (encrypted)"), 74.4)
         self.assertEqual(bb.parse_swap_pct("total = 2.00G  used = 1024.00M  free = 1024.00M"), 50.0)
         self.assertIsNone(bb.parse_swap_pct("no swap here"))
+        self.assertEqual(bb.parse_proc_meminfo_swap_pct("SwapTotal:      4194300 kB\nSwapFree:        209715 kB\n"), 95.0)
+        self.assertEqual(bb.parse_proc_meminfo_swap_pct("SwapTotal:            0 kB\nSwapFree:             0 kB\n"), 0.0)
+        self.assertIsNone(bb.parse_proc_meminfo_swap_pct("MemTotal: 16000000 kB\n"))
+        self.assertEqual(bb.noise_warnings({"load1": 1.0, "swap_used_pct": 95.0}, 4), ["swap 95% used"])
         self.assertEqual(bb.parse_test_result("test result: ok. 5425 passed; 0 failed; 7 ignored; 0 measured"),
                          {"status": "ok", "passed": 5425, "failed": 0, "ignored": 7})
 

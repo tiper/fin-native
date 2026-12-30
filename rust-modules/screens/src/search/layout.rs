@@ -24,6 +24,11 @@ pub(super) const KEYBOARD_H: f32 = plx_ui::consts::KEYBOARD_H;
 pub(super) const SCOPE_H: f32 = plx_ui::theme::size::CAPTION as f32 * 1.35;
 pub(super) const CLEAR_H: f32 = 60.0;
 pub(super) const RECENT_CAP: usize = plx_data::search::recents::CAP;
+/// Every kind of result row the page can hold, in [`ordinal`] order: the servers' shelves
+/// ([`plx_data::search::KINDS`]) and, last, Plex's catalog ([`Kind::Catalog`], the catalog lane's
+/// shelf). What the per-row tables (`render::Resources`'s headings, `SearchScreen::page_sent`) are
+/// sized and indexed by.
+pub(super) const ROW_KINDS: [Kind; 6] = [Kind::Movie, Kind::Show, Kind::Episode, Kind::Person, Kind::Collection, Kind::Catalog];
 
 pub(super) fn ordinal(kind: Kind) -> u32 {
     match kind {
@@ -32,6 +37,7 @@ pub(super) fn ordinal(kind: Kind) -> u32 {
         Kind::Episode => 2,
         Kind::Person => 3,
         Kind::Collection => 4,
+        Kind::Catalog => 5,
     }
 }
 pub(super) fn group(kind: Kind) -> GroupId {
@@ -47,6 +53,7 @@ pub(super) fn name(kind: Kind) -> &'static str {
         Kind::Episode => "episodes",
         Kind::Person => "people",
         Kind::Collection => "collections",
+        Kind::Catalog => "catalog",
     }
 }
 static EPISODE: RowStyle = RowStyle { w: 420.0, h: 236.0, ..RowStyle::HOME };
@@ -65,9 +72,14 @@ pub(super) fn style(kind: Kind) -> &'static RowStyle {
 /// Whether `kind`'s tiles are POSTERS, and so follow the Under posters setting (their caption
 /// built by `registry::captions`, their band sized by `caption_policy::band_h`). The Episode row is a
 /// landscape still and the Person row a headshot: neither is a poster, and both keep the legacy
-/// block under every setting.
+/// block under every setting. The catalog row's titles are posters.
 pub(super) fn is_poster(kind: Kind) -> bool {
-    matches!(kind, Kind::Movie | Kind::Show | Kind::Collection)
+    matches!(kind, Kind::Movie | Kind::Show | Kind::Collection | Kind::Catalog)
+}
+/// Whether `kind`'s tiles are cards a hold opens a menu on (`ElemKind::Card`): a library item's
+/// menu, or a catalog title's. A person and a collection open their page on a hold too.
+pub(super) fn holds(kind: Kind) -> bool {
+    matches!(kind, Kind::Movie | Kind::Show | Kind::Episode | Kind::Catalog)
 }
 /// A shelf block's height under a caption band of `band` px (a shelf's live
 /// [`Shelf::under_band`](plx_ui::cards::Shelf::under_band), or [`card_row::under_band`] of a
@@ -139,7 +151,20 @@ mod tests {
     fn full() -> f32 {
         plx_ui::cards::under_band(1.0)
     }
-    const ALL: [Kind; 5] = plx_data::search::KINDS;
+    const ALL: [Kind; 6] = ROW_KINDS;
+
+    #[test]
+    fn every_row_kind_has_its_own_slot_and_name() {
+        for (i, kind) in ROW_KINDS.iter().enumerate() {
+            assert_eq!(ordinal(*kind) as usize, i, "{kind:?}");
+        }
+        for kind in plx_data::search::KINDS {
+            assert!(ROW_KINDS.contains(&kind), "{kind:?} is a server shelf with no row slot");
+        }
+        assert!(!plx_data::search::KINDS.contains(&Kind::Catalog), "no server is asked for the catalog row");
+        let names: std::collections::HashSet<_> = ROW_KINDS.iter().map(|kind| name(*kind)).collect();
+        assert_eq!(names.len(), ROW_KINDS.len());
+    }
 
     #[test]
     fn the_reserved_caption_band_holds_the_block_the_shared_component_draws() {
@@ -156,6 +181,7 @@ mod tests {
         assert_eq!(block_h(Kind::Movie, full()), plx_ui::consts::ROW_PITCH);
         assert_eq!(block_h(Kind::Show, full()), plx_ui::consts::ROW_PITCH);
         assert_eq!(block_h(Kind::Collection, full()), plx_ui::consts::ROW_PITCH);
+        assert_eq!(block_h(Kind::Catalog, full()), plx_ui::consts::ROW_PITCH);
         assert_eq!(block_h(Kind::Episode, full()), HEAD_TO_ROW + 236.0 + caption_band(full()));
         assert_eq!(block_h(Kind::Person, full()), HEAD_TO_ROW + 250.0 + caption_band(full()));
         assert_eq!(block_h(Kind::Movie, full()) - block_h(Kind::Episode, full()), CARD_H - 236.0);

@@ -840,10 +840,11 @@ pub const CHANNEL_PLATE: [f32; 4] = COOL_825;
 /// [`CHANNEL_PLATE`] as the bytes a one-texel ground texture carries (a poster tile that contains a
 /// picture with a transparent ground, [`crate::art_fit::CopySpec::ground`]). Pinned equal by a test.
 pub const CHANNEL_PLATE_RGB8: [u8; 3] = [0x22, 0x27, 0x2d];
-/// Loading-skeleton gradient — top. The same `COOL_850` stop as [`CARD_PLACEHOLDER`]: a card whose
-/// artwork is on the way and one with none to load are the same object at rest. Both lean BLUE,
-/// away from the neutral panel greys, so a missing poster never reads as a panel. The sentinel
-/// build paints [`PLACEHOLDER_SENTINEL`] here.
+/// Loading-skeleton gradient — top. Shares `COOL_850` with [`CARD_PLACEHOLDER`] as the neutral
+/// blue-leaning base and fallback (used untouched when an item has no usable `UltraBlurColors`;
+/// when `TileFacts::blur` is present, `placeholder::skeleton_colors` mixes from
+/// `SKELETON_TOP`/`SKELETON_BOT` toward the artwork's luma-capped edge colours). The sentinel build
+/// paints [`PLACEHOLDER_SENTINEL`] here.
 #[cfg(not(feature = "placeholder-sentinel"))]
 pub const SKELETON_TOP: [f32; 4] = COOL_850;
 #[cfg(feature = "placeholder-sentinel")]

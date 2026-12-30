@@ -32,7 +32,7 @@
 //! ([`ColumnDims`](plx_ui::follow_copy::ColumnDims)). It is NOT the disabled control state: a poster
 //! tile is not a control.
 //!
-//! Except a movie or TV show library grid showing its sort value (one value line under every card),
+//! Except a movie, TV show or Other Videos library grid showing its sort value (one value line under every card),
 //! the policy is the same under every POSTER in the app (Search results, a person's filmography,
 //! Detail's Related and collection shelves and a collection's members included); a landscape still
 //! or a headshot is not a poster and wears none of it. With Sort value On, the lines show each

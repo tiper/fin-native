@@ -1,10 +1,12 @@
-# Paths that trigger the `macos` job in `.github/workflows/simulators.yml` on pull requests.
+# Paths that trigger the `macos` job in `.github/workflows/simulators.yml` on pull requests and
+# pushes to `main`.
 #
-# Ordinary PRs run all cross-platform simulator checks on `ubuntu-latest` (Linux build + launch,
-# desktop `--no-default-features --features sim,play-feed` link, committed replay fixtures, and
-# bundled FFmpeg/ASS tests). On `push` to `main`/`release/v*` and `workflow_dispatch`, the `macos`
-# job always runs. On pull requests, it runs only when the diff touches a path below — evaluated
-# with GitHub's ordered include/exclude rules by `ci/ci_paths.py --patterns ci/macos-paths.txt`.
+# Ordinary PRs and pushes to `main` run all cross-platform simulator checks on `ubuntu-latest`
+# (Linux build + launch, desktop `--no-default-features --features sim,play-feed` link, committed
+# replay fixtures, and bundled FFmpeg/ASS tests). On `push` to `release/v*` and `workflow_dispatch`,
+# the `macos` job always runs. On pull requests and pushes to `main`, it runs only when the diff
+# touches a path below — evaluated with GitHub's ordered include/exclude rules by
+# `ci/ci_paths.py --patterns ci/macos-paths.txt`.
 #
 # `ci/test_ci_workflows.py` pins every `#[cfg(target_os = "macos")]` Rust source file and every
 # macOS build/packaging entry point against this list so it cannot drift silently.

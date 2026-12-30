@@ -1143,3 +1143,50 @@ fn two_grounds_under_the_region_keep_the_wash_in_the_source() {
     let owed: Vec<bool> = (0..8).map(|i| wash_frame(&sources, bands(3.0 * i as f32), 300.0, true)).collect();
     assert_eq!(owed, vec![true; 8]);
 }
+
+/// **UltraBlur-tinted card skeletons forward `TileFacts::blur` into `Painter::rect_sheened`** both
+/// while waiting (`placeholder::skeleton`) and while dissolving in (`placeholder::skeleton_under`).
+/// Under `placeholder-sentinel`, `blur` is ignored so neutral and tinted cards hash identically.
+#[test]
+fn card_skeleton_and_dissolve_underlay_forward_tile_ultrablur_to_the_paint_pass() {
+    use crate::art_fit::ArtFit;
+    use crate::tile::TileFacts;
+    use crate::widgets::{card_fitted, Art, ArtImage};
+
+    let card_r = Rect::new(100.0, 100.0, 190.0, 285.0);
+    let blur = [[0.85, 0.25, 0.15], [0.75, 0.30, 0.15], [0.10, 0.25, 0.70], [0.15, 0.20, 0.65]];
+    let plain = TileFacts { thumb: "/library/metadata/11/thumb/1", still: "/library/metadata/11/still/1", ..TileFacts::default() };
+    let tinted = TileFacts { blur: Some(blur), ..plain };
+    let waiting = ArtImage::NONE;
+    let dissolving = ArtImage { tex: 77, w: 16.0, h: 24.0, backdrop: 0, ink: None, shown: 0.5 };
+
+    for (label, led) in [("waiting", waiting), ("dissolving", dissolving)] {
+        for (art_plain, art_tinted) in [
+            (Art::Poster(Some(plain)), Art::Poster(Some(tinted))),
+            (Art::Still(Some(plain)), Art::Still(Some(tinted))),
+        ] {
+            let sources = Rc::new(RefCell::new(Sources::default()));
+            let draw_over_glass = |art: Art| {
+                sources.borrow_mut().begin(vec![]);
+                {
+                    let _walk = discover(sources.clone());
+                    let p = crate::Painter::root();
+                    card_fitted(p, card_r, art, None, 8.0, false, 1.0, 0.0, Some(led), ArtFit::Cover);
+                    declare_glass(p, card_r);
+                }
+                sources.borrow_mut().resolve();
+                let valid = sources.borrow().entries[&Z(1)].valid;
+                commit(&sources);
+                valid
+            };
+
+            assert!(!draw_over_glass(art_plain), "{label}: first frame invalidates");
+            assert!(draw_over_glass(art_plain), "{label}: identical repeat reuses");
+            let valid_with_blur = draw_over_glass(art_tinted);
+            #[cfg(not(feature = "placeholder-sentinel"))]
+            assert!(!valid_with_blur, "{label}: UltraBlur-tinted skeleton must paint different stops than neutral");
+            #[cfg(feature = "placeholder-sentinel")]
+            assert!(valid_with_blur, "{label}: placeholder-sentinel must ignore UltraBlur");
+        }
+    }
+}

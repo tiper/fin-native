@@ -1691,7 +1691,7 @@ fn subtitle_off_while_burning_drops_the_burn_keeps_the_enhancement() {
     let d = decisions(&requests);
     let last = d.last().expect("a decision was made");
     assert_eq!(query_param(last, "normalizeLoudness"), Some("1"), "the enhancement itself survives");
-    assert_eq!(query_param(last, "subtitles"), None, "no burn request once Off: {last}");
+    assert_eq!(query_param(last, "subtitles"), Some("none"), "no burn request once Off: {last}");
     assert!(
         !requests.iter().any(|r| query_param(r, "subtitleStreamID") == Some("77")),
         "must not still ask PMS to burn the stale id: {requests:?}"
@@ -3942,7 +3942,7 @@ fn subtitle_off_on_a_truehd_enhanced_burn_keeps_the_enhancement_as_a_remux() {
     let requests = live.finish();
     let last = decisions(&requests).last().copied().expect("a decision was made").clone();
     assert_eq!(query_param(&last, "normalizeLoudness"), Some("1"), "{last}");
-    assert_eq!(query_param(&last, "subtitles"), None, "{last}");
+    assert_eq!(query_param(&last, "subtitles"), Some("none"), "{last}");
     cleanup(&mut ps);
 }
 
@@ -3963,7 +3963,7 @@ fn subtitle_off_on_a_truehd_plain_burn_returns_to_the_plain_remux_with_the_origi
     let requests = live.finish();
     let last = decisions(&requests).last().copied().expect("a decision was made").clone();
     assert_eq!(query_param(&last, "audioStreamID"), Some("14"), "{last}");
-    assert_eq!(query_param(&last, "subtitles"), None, "{last}");
+    assert_eq!(query_param(&last, "subtitles"), Some("none"), "{last}");
     cleanup(&mut ps);
 }
 
@@ -4087,28 +4087,27 @@ fn plain_rebuild_stays_remux_with_a_drawable_sidecar() {
 
 #[test]
 fn transcode_spec_never_names_a_subtitle_on_a_remux() {
+    use plx_plex::plex::TranscodeSubtitles;
     let caps = plx_os::devcaps::caps();
     let remux = enhanced_remux_contract(NONE, false);
     let spec = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, false, remux,
     );
-    assert_eq!(spec.subtitle_stream_id, 0, "no subtitle id rides a remux");
-    assert!(spec.client_subtitles, "the app draws it, and the query says so");
+    assert_eq!(spec.subtitles, TranscodeSubtitles::None, "no subtitle burn rides a remux, and subtitles=none suppresses it");
     let none = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 0, false, remux,
     );
-    assert!(!none.client_subtitles, "no subtitle, nothing to say");
+    assert_eq!(none.subtitles, TranscodeSubtitles::None, "no subtitle still sends subtitles=none (#1908)");
     // Every burn is a `remux: false` contract and keeps its id.
     let burn = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 77, true, enhanced_remux_contract(NONE, true),
     );
-    assert_eq!((burn.subtitle_stream_id, burn.client_subtitles, burn.embed_subtitle_id), (77, false, 0));
+    assert_eq!(burn.subtitles, TranscodeSubtitles::Burn(77));
     // An embedded track rides inside the remux; a sidecar (above) is the app's own fetch.
-    assert_eq!(spec.embed_subtitle_id, 0);
     let carried = crate::route::plan::transcode_spec(
         &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, true, remux,
     );
-    assert_eq!((carried.subtitle_stream_id, carried.client_subtitles, carried.embed_subtitle_id), (0, true, 78));
+    assert_eq!(carried.subtitles, TranscodeSubtitles::Embedded(78));
 }
 
 #[test]

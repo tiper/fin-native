@@ -18,7 +18,7 @@
 use super::paths::{append_param, without_param, SubtitleDelivery, Transcode};
 use super::playback_info::{Encoders, Verdict};
 use super::time::ms_to_ticks;
-use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
+use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec, TranscodeSubtitles};
 
 /// What the device takes, read once per request from its capability table.
 #[derive(Clone, Copy)]
@@ -159,7 +159,11 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     let part = media.part.first_mut()?;
     let media_source_id = media_source_of(&part.key)?;
     let streams = std::mem::take(&mut part.stream);
-    let embed = embedded_track(&streams, spec.embed_subtitle_id);
+    let (embed, burn) = match spec.subtitles {
+        TranscodeSubtitles::None => (None, None),
+        TranscodeSubtitles::Embedded(id) => (embedded_track(&streams, id), None),
+        TranscodeSubtitles::Burn(id) => (None, super::translate::stream_index(id)),
+    };
     let mut video = None;
     let mut audio = None;
     let audio_at = pick_audio(&streams, spec.audio_stream_id);
@@ -181,7 +185,6 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     let copy_video = video.is_some() && (!dev.encoders.video || (!wants_encode && fits));
     let audio_decodable = audio.as_ref().is_some_and(|a| (dev.audio_ok)(&a.codec, a.channels, a.sampling_rate));
     let copy_audio = audio.is_some() && (!dev.encoders.audio || (audio_decodable && !dev.force_audio_encode));
-    let burn = super::translate::stream_index(spec.subtitle_stream_id).filter(|_| !spec.client_subtitles);
     let refusal = match (&video, &audio) {
         (Some(v), _) if !dev.encoders.video && (wants_encode || (!c.remux && burn.is_some())) => Some(copy_refusal("video", &v.codec)),
         (_, Some(a)) if copy_audio && !audio_decodable => Some(copy_refusal("audio", &a.codec)),
@@ -355,9 +358,7 @@ pub(crate) mod tests {
             },
             media_index: 0,
             audio_stream_id: 0,
-            subtitle_stream_id: 0,
-            client_subtitles: false,
-            embed_subtitle_id: 0,
+            subtitles: TranscodeSubtitles::None,
             offset: TranscodeOffset::Fresh,
         }
     }
@@ -475,7 +476,7 @@ pub(crate) mod tests {
         let deep = Device { force_video_encode: true, ..device() };
         let (mut no_copy, mut burned) = (spec(false, None), spec(false, None));
         no_copy.contract.no_video_copy = true;
-        burned.subtitle_stream_id = stream_id(9);
+        burned.subtitles = TranscodeSubtitles::Burn(stream_id(9));
         for (what, size, s, dev) in [
             ("a frame over the decoder's bound", uhd, spec(false, None), device()),
             ("too deep", hd, spec(false, None), deep),
@@ -503,15 +504,14 @@ pub(crate) mod tests {
     fn the_asked_audio_track_is_the_one_carried_and_a_subtitle_is_burned() {
         let mut s = spec(false, None);
         s.audio_stream_id = stream_id(2);
-        s.subtitle_stream_id = stream_id(9);
+        s.subtitles = TranscodeSubtitles::Burn(stream_id(9));
         s.offset = TranscodeOffset::from_seconds(90);
         let p = plan(item("h264", &[("aac", 2), ("dts", 6)]), &s, &device()).unwrap();
         assert_eq!(p.audio_index, Some(2));
         assert!(!p.copy_audio);
         assert_eq!(p.subtitle, Some(SubtitleDelivery::Burn(9)));
         assert_eq!(p.start_ticks, 90 * 10_000_000);
-        s.client_subtitles = true;
-        s.subtitle_stream_id = 0;
+        s.subtitles = TranscodeSubtitles::None;
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().subtitle, None);
     }
 
@@ -520,8 +520,7 @@ pub(crate) mod tests {
     #[test]
     fn a_remux_carries_the_track_the_app_draws_and_nothing_a_file_stands_in_for() {
         let mut s = spec(true, None);
-        s.client_subtitles = true;
-        s.embed_subtitle_id = stream_id(9);
+        s.subtitles = TranscodeSubtitles::Embedded(stream_id(9));
         let embed = |m: Metadata, s: &TranscodeSpec<'_>| plan(m, s, &device()).unwrap();
         let p = embed(item("h264", &[("aac", 2)]), &s);
         assert_eq!(p.subtitle, Some(SubtitleDelivery::Embed(9)));
@@ -533,7 +532,7 @@ pub(crate) mod tests {
         let mut m = item("h264", &[("aac", 2)]);
         m.media[0].part[0].stream.iter_mut().find(|t| t.stream_type == 3).unwrap().codec = "srt".into();
         assert_eq!(embed(m, &s).subtitle, Some(SubtitleDelivery::Embed(9)), "a text track of a file that plays as it is");
-        s.embed_subtitle_id = 0;
+        s.subtitles = TranscodeSubtitles::None;
         assert_eq!(embed(item("h264", &[("aac", 2)]), &s).subtitle, None, "no track asked for");
     }
 
@@ -545,7 +544,7 @@ pub(crate) mod tests {
         assert_eq!(pick_audio(&streams, stream_id(0)), Some(0));
         assert_eq!(pick_audio(&streams, 0), Some(1), "no choice is the selected track");
         let mut s = spec(false, None);
-        s.subtitle_stream_id = stream_id(0);
+        s.subtitles = TranscodeSubtitles::Burn(stream_id(0));
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().subtitle, Some(SubtitleDelivery::Burn(0)));
     }
 

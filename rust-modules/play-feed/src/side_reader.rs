@@ -6,7 +6,7 @@
 //! While the player plays a server remux of a film that does not carry the picked subtitle, the app
 //! reads the film's ORIGINAL Part a second time, subtitle packets only, and draws the track with the
 //! client renderer. For a SubRip track this is only the FALLBACK: the remux is asked to carry the
-//! track itself (`TranscodeSpec::embed_subtitle_id`), and when the main demuxer finds it there the
+//! track itself (`TranscodeSubtitles::Embedded`), and when the main demuxer finds it there the
 //! reader ends before it opens anything (`FEED_SHARED.carried_sub_ordinal`), because a second read of
 //! the whole film competes with the picture for the link. `start` is called once per engine run (a remux seek is always a reload, so a
 //! new start at the new offset), `stop` once per teardown; there is no in-place seek.

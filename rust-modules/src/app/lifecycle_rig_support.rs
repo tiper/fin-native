@@ -29,6 +29,7 @@ pub(crate) fn app_on(platform: &'static crate::app::platform::Platform) -> App {
     let (runtime, bridge) = super::super::bridge::BridgeRetained::for_test_on(|| 0, platform.shell);
     let mut app = App {
         home_one_poster: false,
+        motion_defer_uploads: false,
         platform,
         last_input: Default::default(),
         loop_t: Default::default(),

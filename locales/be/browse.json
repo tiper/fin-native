@@ -101,6 +101,7 @@
   "browse.search.results": "ВЫНІКІ ПОШУКУ",
   "browse.search.your_server": "ваш сервер",
   "browse.search.shared_server": "агульны сервер",
+  "browse.search.catalog": "Каталог Plex",
   "browse.home.loading": "Загрузка вашай бібліятэкі…",
   "browse.login.failed": "Не ўдалося ўвайсці",
   "browse.login.finding": "Пошук вашага сервера…",
@@ -334,5 +335,14 @@
     "few": "{count} каналы",
     "many": "{count} каналаў",
     "other": "{count} канала"
-  }
+  },
+  "browse.kind.other_videos": "Іншае відэа",
+  "browse.kind.videos": "Відэа",
+  "browse.library.videos": {
+    "one": "{count} відэа",
+    "few": "{count} відэа",
+    "many": "{count} відэа",
+    "other": "{count} відэа"
+  },
+  "browse.library.no_videos": "У бібліятэцы {library} няма відэа"
 }

@@ -99,6 +99,7 @@ pub fn sections(views: &QueryResult<BaseItemDto>, ids: &SectionIds) -> MediaCont
             kind: section_kind(v.collection_type.as_deref()).to_string(),
             title: v.name.clone(),
             size: v.child_count.unwrap_or(0),
+            ..Default::default()
         })
         .collect();
     MediaContainer {

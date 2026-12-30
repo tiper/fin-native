@@ -9,7 +9,7 @@
 //! Limits cover committed files; one atomic-write temporary can additionally occupy MAX_FILE.
 
 use super::storage::{directory_names, open_at, rename_at, unlink_at};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -25,6 +25,9 @@ const TOUCH_AFTER: Duration = Duration::from_secs(3600);
 pub const MAX_FILE: usize = 4 * 1024 * 1024;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8192;
+/// Ring of recently written descriptors kept so a deferred `POSIX_FADV_DONTNEED` can evict clean
+/// pages after background writeback finishes without blocking the worker on flash sync.
+const RECENT_WRITE_CAP: usize = 8;
 const MAGIC: &[u8; 8] = b"PLXIMG02";
 const HEADER_LEN: usize = 24;
 
@@ -252,6 +255,10 @@ struct Index {
     /// The byte ceiling for THIS root, set once it is chosen: [`Limits::bytes`] clamped to the
     /// space the filesystem can spare (see [`byte_cap`]). `None` before initialization.
     cap: Option<u64>,
+    /// Recently published write descriptors held for deferred `POSIX_FADV_DONTNEED` once async
+    /// writeback finishes. Keyed by entry name so eviction, replacement, and removal close
+    /// unlinked descriptors immediately and release their disk blocks.
+    recent_writes: VecDeque<(String, File)>,
 }
 
 #[derive(Default)]
@@ -446,7 +453,10 @@ impl Cache {
             let _ = unlink_at(root, &tmp);
             return false;
         }
-        drop(f);
+        // Kick off non-blocking async writeback (`WB_SYNC_NONE`); dirty pages are skipped here and
+        // evicted by the deferred `drop_page_cache` pass once this descriptor ages out of
+        // `index.recent_writes`.
+        drop_page_cache(&f);
         let old_size = index.entries.get(&key.name).map_or(0, |e| e.size);
         let added_entries = usize::from(!index.entries.contains_key(&key.name));
         let enough = self.make_room(
@@ -465,6 +475,12 @@ impl Cache {
         }
         index.forget(&key.name);
         index.insert(key.name.clone(), size, SystemTime::now());
+        index.recent_writes.push_back((key.name.clone(), f));
+        while index.recent_writes.len() > RECENT_WRITE_CAP {
+            if let Some((_, old)) = index.recent_writes.pop_front() {
+                drop_page_cache(&old);
+            }
+        }
         self.counters.write.fetch_add(1, Ordering::Relaxed);
         self.publish_size(index);
         true
@@ -524,6 +540,7 @@ impl Cache {
     fn clear(&self) {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
+        index.recent_writes.clear();
         // The directory we wrote to may no longer be at its original pathname.
         if let Some(root) = &index.root {
             sweep(root);
@@ -579,6 +596,7 @@ impl Index {
             self.bytes -= entry.size;
             self.lru.remove(&(entry.order, name.into()));
         }
+        self.recent_writes.retain(|(entry_name, _)| entry_name != name);
     }
 
     fn touch(&mut self, name: &str, now: SystemTime) {
@@ -602,6 +620,20 @@ impl Index {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn drop_page_cache(file: &File) {
+    use std::os::unix::io::AsRawFd;
+    // Best-effort hint: artwork is kept in our own TexCache / decoded buffers, so leaving a
+    // duplicate copy in the kernel page cache on swappiness=100 eswap TVs only pushes the app
+    // and compositor's anonymous pages into swap.
+    unsafe {
+        let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn drop_page_cache(_file: &File) {}
+
 fn read_file(root: &File, name: &str, legacy: bool) -> Option<(Vec<u8>, u64)> {
     let max = MAX_FILE + if legacy { 0 } else { HEADER_LEN };
     let file = open_at(root, name, libc::O_RDONLY, 0).ok()?;
@@ -611,10 +643,11 @@ fn read_file(root: &File, name: &str, legacy: bool) -> Option<(Vec<u8>, u64)> {
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     // The bound also holds if another process grows the file after metadata().
-    file
+    let read_res = (&file)
         .take((max + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
+        .read_to_end(&mut bytes);
+    drop_page_cache(&file);
+    read_res.ok()?;
     if bytes.is_empty() || bytes.len() > max {
         return None;
     }

@@ -30,14 +30,21 @@ mod tests {
             (LibraryType::Primary, SecKind::Movie, 185, "185 films"),
             (LibraryType::Primary, SecKind::Movie, 1, "1 film"),
             (LibraryType::Primary, SecKind::Show, 40, "40 shows"),
+            (LibraryType::Primary, SecKind::Video, 12, "12 videos"),
+            (LibraryType::Primary, SecKind::Video, 1, "1 video"),
             (LibraryType::Seasons, SecKind::Show, 6, "6 seasons"),
             (LibraryType::Episodes, SecKind::Show, 12, "12 episodes"),
             (LibraryType::Collections, SecKind::Movie, 9, "9 items"),
+            (LibraryType::Collections, SecKind::Video, 3, "3 items"),
         ] {
             assert_eq!(ty.count_label(kind, n), want, "{ty:?} of {kind:?}");
         }
         assert_eq!(count_line(185, SecKind::Movie), LibraryType::Primary.count_label(SecKind::Movie, 185),
             "the Sources list reads the same table");
+        assert_eq!(count_line(12, SecKind::Video), LibraryType::Primary.count_label(SecKind::Video, 12));
+        assert_eq!(LibraryType::offered(SecKind::Video), [LibraryType::Primary, LibraryType::Collections]);
+        assert_eq!(LibraryType::Primary.plex_type(SecKind::Video), None);
+        assert_eq!(LibraryType::Collections.plex_type(SecKind::Video), Some(18));
     }
 
     /// The Collections page borrows the section's one listing. The grid's sort and genre are

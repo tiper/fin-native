@@ -1287,6 +1287,79 @@ fn a_transport_stream_cut_mid_gop_starts_on_its_first_keyframe() {
     assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire), "the open must not fail");
 }
 
+/// A length-prefixed (avcC) H.264 Matroska file cut mid-GOP with `-copyinkf`: it carries an avcC
+/// configuration record (`extradata_size > 0`), opens on leading P-slices, and reaches its first
+/// IDR keyframe ~0.6 s into the stream.
+fn generate_mkv_cut_mid_gop(dir: &Path) -> PathBuf {
+    let whole = dir.join("whole_h264.mkv");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y"])
+        .args(["-f", "lavfi", "-i", "color=c=gray:s=640x360:r=25:d=4,noise=alls=60:allf=t+u"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4"])
+        .args(["-map", "0:v", "-map", "1:a"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "25", "-bf", "0"])
+        .args(["-b:v", "2M", "-maxrate", "2M", "-bufsize", "2M"])
+        .args(["-c:a", "aac", "-b:a", "128k"])
+        .args(["-f", "matroska"])
+        .arg(&whole)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the source Matroska file");
+
+    let out = dir.join("mid_gop.mkv");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(&whole)
+        .args(["-ss", "0.4", "-c", "copy", "-copyinkf", "-f", "matroska"])
+        .arg(&out)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not write the mid-GOP Matroska file");
+    assert_eq!(ffprobe_format_name(&out), "matroska,webm", "fixture: not a Matroska file");
+    let extra = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=extradata_size", "-of", "default=nw=1:nk=1"])
+        .arg(&out)
+        .output()
+        .expect("run ffprobe");
+    assert!(extra.status.success(), "ffprobe could not read extradata_size");
+    let extra_size: usize = String::from_utf8_lossy(&extra.stdout).trim().parse().unwrap_or(0);
+    assert!(extra_size > 0, "fixture: Matroska H.264 stream must carry an avcC record");
+    let packets = video_packet_positions(&out);
+    assert!(
+        packets.first().is_some_and(|p| !p.1),
+        "fixture: the mid-GOP Matroska file must open on a non-keyframe"
+    );
+    assert!(
+        packets.iter().any(|p| p.1),
+        "fixture: the mid-GOP Matroska file must contain a subsequent keyframe"
+    );
+    out
+}
+
+/// **Regression for #1897 through the real `ff::demux` path.** A length-prefixed (`avcC`) H.264
+/// Matroska file that begins mid-GOP must drop its leading dependent slices and queue the first
+/// keyframe carrying the avcC parameter sets (SPS, PPS) and IDR slice.
+#[test]
+#[ignore = "needs the host build of the bundled FFmpeg and the ffmpeg CLI - see the module doc"]
+fn a_length_prefixed_h264_mkv_cut_mid_gop_starts_on_its_first_keyframe() {
+    let _g = plx_base::testlock::serial();
+    let Some(mut p) = prepare_with_audio("mkv-mid-gop", "aac", generate_mkv_cut_mid_gop) else {
+        return;
+    };
+    let (pts, key, au) = first_video_au_bytes(&mut p.run, FIRST_AUDIO_DEADLINE)
+        .expect("no video AU reached the video lane");
+    let types = annexb_nal_types(&au);
+    assert_eq!(key, 1, "the first AU on the lane is a keyframe, not a leading P-slice ({types:?})");
+    assert!(
+        pts >= 500_000_000,
+        "leading dependent slices before the ~0.6 s keyframe must be skipped, got first AU pts={pts} ns"
+    );
+    for nal in [7u8, 8, 5] {
+        assert!(types.contains(&nal), "NAL type {nal} is missing; the AU holds {types:?}");
+    }
+    assert!(!FEED_SHARED.demux_failed.load(Ordering::Acquire), "the open must not fail");
+}
+
 /// An HEVC elementary stream in a transport stream has start codes too, and this demuxer has no
 /// in-place framing for it (the DV and HDR10+ rewrites walk NALs by length). It must be REFUSED, as
 /// a codec with no framing is, not fed as the five-byte units the length walk made of it: a failed

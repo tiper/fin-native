@@ -101,6 +101,7 @@
   "browse.search.results": "RISULTATI DELLA RICERCA",
   "browse.search.your_server": "il tuo server",
   "browse.search.shared_server": "un server condiviso",
+  "browse.search.catalog": "Catalogo Plex",
   "browse.home.loading": "Caricamento della libreria…",
   "browse.login.failed": "Accesso non riuscito",
   "browse.login.finding": "Ricerca del server in corso…",
@@ -321,5 +322,13 @@
     "one": "{count} canale",
     "many": "{count} canali",
     "other": "{count} canali"
-  }
+  },
+  "browse.kind.other_videos": "Altri video",
+  "browse.kind.videos": "Video",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "many": "{count} video",
+    "other": "{count} video"
+  },
+  "browse.library.no_videos": "Nessun video in {library}"
 }

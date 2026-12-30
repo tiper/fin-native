@@ -586,11 +586,11 @@ fn a_claim_workers_put_waits_behind_a_queued_restore() {
     let sid = cur_sid(&lane.ps);
     lane.rig.hold_answers();
     // The serial worker is busy with an earlier PUT (held at the server), the restore waits behind it.
-    assert!(queue_selection(sid, PART, 36_015, Some(HELD_SUB), false));
+    assert!(queue_selection(sid, PART, 36_015, plx_plex::plex::SubtitleSelection::Stream(HELD_SUB), false));
     lane.wait_for_puts(1);
-    assert!(queue_selection(sid, PART, HELD_AUDIO, None, false), "the restore");
+    assert!(queue_selection(sid, PART, HELD_AUDIO, plx_plex::plex::SubtitleSelection::Unchanged, false), "the restore");
     let claim = std::thread::spawn(move || {
-        put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 36_017, HELD_SUB)
+        put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, 36_017, plx_plex::plex::SubtitleSelection::Stream(HELD_SUB))
     });
     let deadline = std::time::Instant::now() + Duration::from_millis(300);
     while selection_queue().pending.len() < 2 && std::time::Instant::now() < deadline {
@@ -690,8 +690,8 @@ fn a_panicking_send_releases_its_waiters_and_the_next_put_gets_a_fresh_worker() 
     let sid = cur_sid(&lane.ps);
     let (first, first_answer) = std::sync::mpsc::sync_channel(1);
     let (second, second_answer) = std::sync::mpsc::sync_channel(1);
-    assert!(enqueue_selection_via(panics_on_audio_one, sid, PART, 1, Some(HELD_SUB), false, Some(first)));
-    assert!(enqueue_selection_via(panics_on_audio_one, sid, PART, 2, Some(HELD_SUB), false, Some(second)));
+    assert!(enqueue_selection_via(panics_on_audio_one, sid, PART, 1, plx_plex::plex::SubtitleSelection::Stream(HELD_SUB), false, Some(first)));
+    assert!(enqueue_selection_via(panics_on_audio_one, sid, PART, 2, plx_plex::plex::SubtitleSelection::Stream(HELD_SUB), false, Some(second)));
     let wait = Duration::from_secs(5);
     // The panicked request's sender dropped with the unwind: no answer, which a waiter reads as "not sent".
     assert!(matches!(first_answer.recv_timeout(wait), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)));
@@ -702,7 +702,7 @@ fn a_panicking_send_releases_its_waiters_and_the_next_put_gets_a_fresh_worker() 
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(selection_queue_idle(), "the queue is not stuck behind a dead worker");
-    let put = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, HELD_AUDIO, HELD_SUB);
+    let put = put_selection(&plx_base::task::OffFrame::for_test(), sid, PART, HELD_AUDIO, plx_plex::plex::SubtitleSelection::Stream(HELD_SUB));
     assert!(put.is_some(), "the next PUT gets a fresh worker and is answered");
     lane.finish();
 }
@@ -992,9 +992,12 @@ fn a_track_the_server_did_not_take_is_not_asked_for_inside_the_remux() {
         lane.rig.fail_selection_puts(fail);
         commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
         assert!(lane.fly(), "the rebuild itself is accepted");
-        let wire = if fail { ("none", "0") } else { ("embedded", "78") };
+        let want = if fail {
+            (Some("none".to_owned()), None)
+        } else {
+            (Some("embedded".to_owned()), Some("78".to_owned()))
+        };
         let asked = |line: &str| (param(line, "subtitles").map(str::to_owned), param(line, "subtitleStreamID").map(str::to_owned));
-        let want = (Some(wire.0.to_owned()), Some(wire.1.to_owned()));
         assert_eq!(asked(lane.rig.decision_requests().last().expect("the pick's decision")), want, "PUT failed: {fail}");
         assert_eq!(asked(&lane.ps.url), want, "the stream's own query");
         {
@@ -1046,9 +1049,9 @@ fn a_seek_after_a_failed_queued_put_asks_for_no_carried_track() {
         plx_base::task::drain_workers_for_test();
         assert_eq!(lane.ps.server_selection.and_then(|s| s.subtitle), Some(DRAWN.1), "fixture: recorded either way");
         assert!(transcode_seek(&mut lane.ps, 120).is_some(), "the seek is accepted");
-        let wire = if fail { ("none", "0") } else { ("embedded", "77") };
-        assert_eq!(param(&lane.ps.url, "subtitles"), Some(wire.0), "PUT failed: {fail}");
-        assert_eq!(param(&lane.ps.url, "subtitleStreamID"), Some(wire.1), "PUT failed: {fail}");
+        let (wire_sub, wire_id) = if fail { ("none", None) } else { ("embedded", Some("77")) };
+        assert_eq!(param(&lane.ps.url, "subtitles"), Some(wire_sub), "PUT failed: {fail}");
+        assert_eq!(param(&lane.ps.url, "subtitleStreamID"), wire_id, "PUT failed: {fail}");
         assert_eq!(asked_carried_ordinal(&lane.ps), (!fail).then_some(DRAWN.0), "PUT failed: {fail}");
         crate::player::request_subtitle(-1);
         lane.finish();

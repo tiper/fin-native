@@ -1,7 +1,7 @@
 //! The Search store's catalog lane (discussion #1659): Plex's own catalog (Discover) for the
-//! settled query, as one shelf of the titles none of the user's servers holds, meant to be drawn
-//! after the servers' shelves. This is the data path only; no screen draws the shelf yet
-//! (`docs/search.md` §2, "The catalog lane").
+//! settled query, as one shelf of the titles none of the user's servers holds, drawn after the
+//! servers' shelves as the Search screen's [`super::Kind::Catalog`] row (`docs/search.md` §2, "The
+//! catalog lane").
 //!
 //! **One job per query generation.** Once the query has settled ([`super::terms`] passes and the
 //! debounce is over) and the Bridge handed the step an account ([`super::SearchInput::account`]),
@@ -511,9 +511,33 @@ fn ask(state: &mut SearchState, adapter: &Arc<SearchAdapter>, input: &SearchInpu
     ));
 }
 
-/// The first live slot, in roster order, that has answered the query on screen.
+/// Land `hits` for the query on screen through [`CatalogLane::step`], as the pump and the read would:
+/// what `SearchState::publish_catalog_for_test` publishes a fixture's shelf with.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn land_for_test(state: &mut SearchState, hits: Vec<CatalogHit>, art: Option<ServerId>) {
+    let gen = state.gen;
+    state.catalog.step(CatalogEvent::Superseded);
+    state.catalog.step(CatalogEvent::Pump { gen, due: true, art });
+    state.catalog.step(CatalogEvent::Read { gen, hits: Some(hits), art });
+}
+
+/// The live slot whose photo transcoder renders the shelf's posters: of the slots that have
+/// answered the query on screen, the current server, else one this account owns, else the first in
+/// roster order (the Watchlist's `copy_rank`), so a friend's shared server fetches them only when
+/// none of the user's own has answered.
 fn art_server(state: &SearchState) -> Option<ServerId> {
+    let keys = &state.clients;
+    let rank = |sid: ServerId| {
+        if sid != ServerId::UNSET && keys.current() == sid {
+            0
+        } else if keys.facts(sid).and_then(|f| f.described).is_some_and(|f| f.owned) {
+            1
+        } else {
+            2
+        }
+    };
     state.live.iter().copied()
-        .find(|&i| super::source(state, i).status == super::Status::Answered)
+        .filter(|&i| super::source(state, i).status == super::Status::Answered)
         .map(|i| ServerId::from_raw(i as u16))
+        .min_by_key(|&sid| rank(sid))
 }

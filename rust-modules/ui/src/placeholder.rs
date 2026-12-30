@@ -535,27 +535,119 @@ pub const fn sentinel_alpha_is_one() -> bool {
 }
 const _: () = assert!(sentinel_alpha_is_one());
 
-/// **A skeleton sheet** (`SKELETON_TOP` → `SKELETON_BOT`) at `r`, counted. The sheened gradient
-/// every missing poster and still wears; the sentinel build paints the flat sentinel instead,
-/// unfaded and without the rim.
-pub fn skeleton(p: Painter, reason: Reason, key: &str, r: Rect, rad: f32) {
+/// **Luminance ceiling for an UltraBlur-tinted card skeleton** — Rec.709 over display-encoded
+/// channels, matching [`theme::underlay::PANEL_LUMA_MAX`] (and `widgets::GROUND_LUMA`). A bright
+/// white poster still reads as a lighter neutral placeholder without lighting up the dark grid or
+/// washing out the 1px [`theme::CARD_SHEEN`] rim or corner marks.
+pub const SKELETON_BLUR_LUMA: f32 = theme::underlay::PANEL_LUMA_MAX;
+
+/// **Peak-channel ceiling for an UltraBlur-tinted card skeleton.** Rec.709 luminance gives pure
+/// blue only `0.0722` weight and pure red `0.2126`, so saturated primary-blue or primary-red
+/// posters pass [`SKELETON_BLUR_LUMA`] completely uncapped and read as electric neon blocks beside
+/// muted neighbours. Capping `max(r, g, b)` via the same scalar multiply keeps hue intact while
+/// bringing loud primaries into the same cinema-dark range as the rest of the grid.
+pub const SKELETON_BLUR_PEAK: f32 = 0.55;
+
+/// **How strongly a card skeleton leans from [`theme::SKELETON_TOP`]/[`theme::SKELETON_BOT`]
+/// toward an item's server-computed `UltraBlurColors`.** Stronger than the full-screen page wash
+/// (`AmbientWash::GROUND_W` = 0.26) because a poster slot carries no fine-print body text and needs
+/// per-title colour differentiation while fast-scrolling, yet restrained enough (tuned on-device)
+/// that fast-scrolling grids stay calm and cohesive rather than flashing bright colour blocks.
+pub const SKELETON_BLUR_W: f32 = 0.35;
+
+#[cfg(not(feature = "placeholder-sentinel"))]
+fn cap_skeleton_edge(c: [f32; 3]) -> [f32; 4] {
+    let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let peak = c[0].max(c[1]).max(c[2]);
+    let scale_y = if y > SKELETON_BLUR_LUMA { SKELETON_BLUR_LUMA / y } else { 1.0 };
+    let scale_p = if peak > SKELETON_BLUR_PEAK { SKELETON_BLUR_PEAK / peak } else { 1.0 };
+    theme::dim([c[0], c[1], c[2], 1.0], scale_y.min(scale_p))
+}
+
+/// **The `(top, bot)` gradient stops a card skeleton paints with.** When `blur` holds a valid
+/// non-black `UltraBlurColors` ring (`[top_left, top_right, bottom_right, bottom_left]`, the order
+/// `UltraBlurColors::corners` and `Painter::ambient` own), the top and bottom edge averages are
+/// scalar-capped at [`SKELETON_BLUR_LUMA`] and mixed from [`theme::SKELETON_TOP`]/[`theme::SKELETON_BOT`]
+/// by [`SKELETON_BLUR_W`]. Absent, all-black or non-finite envelopes fall back to the untouched
+/// neutral tokens. Under `placeholder-sentinel`, `blur` is ignored and both stops stay the exact
+/// sentinel colour.
+pub fn skeleton_colors(blur: Option<[[f32; 3]; 4]>) -> ([f32; 4], [f32; 4]) {
+    // placeholder-exempt: pure colour builder whose output is painted only by skeleton and skeleton_under
+    #[cfg(feature = "placeholder-sentinel")]
+    {
+        let _ = blur;
+        (theme::SKELETON_TOP, theme::SKELETON_BOT)
+    }
+    #[cfg(not(feature = "placeholder-sentinel"))]
+    {
+        let Some(corners) = blur else {
+            return (theme::SKELETON_TOP, theme::SKELETON_BOT);
+        };
+        let mut c = [[0.0_f32; 3]; 4];
+        let mut any_nonzero = false;
+        for (dst, src) in c.iter_mut().zip(corners) {
+            for (d, s) in dst.iter_mut().zip(src) {
+                if !s.is_finite() {
+                    return (theme::SKELETON_TOP, theme::SKELETON_BOT);
+                }
+                let v = s.clamp(0.0, 1.0);
+                if v > 0.0 {
+                    any_nonzero = true;
+                }
+                *d = v;
+            }
+        }
+        if !any_nonzero {
+            return (theme::SKELETON_TOP, theme::SKELETON_BOT);
+        }
+        // Clockwise ring order: [0] = top-left, [1] = top-right, [2] = bottom-right, [3] = bottom-left.
+        let top_avg = [
+            (c[0][0] + c[1][0]) * 0.5,
+            (c[0][1] + c[1][1]) * 0.5,
+            (c[0][2] + c[1][2]) * 0.5,
+        ];
+        let bot_avg = [
+            (c[2][0] + c[3][0]) * 0.5,
+            (c[2][1] + c[3][1]) * 0.5,
+            (c[2][2] + c[3][2]) * 0.5,
+        ];
+        (
+            theme::mix(theme::SKELETON_TOP, cap_skeleton_edge(top_avg), SKELETON_BLUR_W),
+            theme::mix(theme::SKELETON_BOT, cap_skeleton_edge(bot_avg), SKELETON_BLUR_W),
+        )
+    }
+}
+
+/// **A skeleton sheet** (`SKELETON_TOP` → `SKELETON_BOT`, tinted by the item's `UltraBlurColors`
+/// when `blur` is `Some`) at `r`, counted. The sheened gradient every missing poster and still
+/// wears; the sentinel build paints the flat sentinel instead, unfaded and without the rim.
+pub fn skeleton(p: Painter, reason: Reason, key: &str, r: Rect, rad: f32, blur: Option<[[f32; 3]; 4]>) {
     note(p, reason, key);
     #[cfg(not(feature = "placeholder-sentinel"))]
-    p.rect_sheened(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT);
+    {
+        let (top, bot) = skeleton_colors(blur);
+        p.rect_sheened(r, rad, top, bot);
+    }
     #[cfg(feature = "placeholder-sentinel")]
-    painter(p).rect(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT, 0.0);
+    {
+        let _ = blur;
+        painter(p).rect(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT, 0.0);
+    }
 }
 
 /// **The skeleton sheet under art that is dissolving in over it**, NOT counted: the picture is here,
 /// so the frame owes nothing to wait for (a frame dump must not hold on it, and the sentinel build
 /// must not paint it). Drawn exactly as [`skeleton`] draws, so the art fades over the sheet the
-/// card wore until it landed (`widgets::card_named`).
-pub fn skeleton_under(p: Painter, r: Rect, rad: f32) {
+/// card wore until it landed (`widgets::card_fitted`).
+pub fn skeleton_under(p: Painter, r: Rect, rad: f32, blur: Option<[[f32; 3]; 4]>) {
     // placeholder-exempt: the art is resident and dissolving in over this sheet; nothing is awaited
     #[cfg(not(feature = "placeholder-sentinel"))]
-    p.rect_sheened(r, rad, theme::SKELETON_TOP, theme::SKELETON_BOT);
+    {
+        let (top, bot) = skeleton_colors(blur);
+        p.rect_sheened(r, rad, top, bot);
+    }
     #[cfg(feature = "placeholder-sentinel")]
-    let _ = (p, r, rad);
+    let _ = (p, r, rad, blur);
 }
 
 /// [`skeleton_under`] for a tile whose placeholder is the flat sheened [`ground`] (a `Thumb` or
@@ -655,7 +747,7 @@ mod tests {
     #[test]
     fn a_draw_ticks_the_counter_with_its_reason_and_key() {
         let (_, f) = capture_declared(|| {
-            skeleton(Painter::root(), Reason::CardSkeleton, "/library/metadata/1/thumb", rect(), 8.0);
+            skeleton(Painter::root(), Reason::CardSkeleton, "/library/metadata/1/thumb", rect(), 8.0, None);
             ground(Painter::root(), Reason::CardGround, "/p", rect(), 8.0);
             flat(Painter::root(), Reason::InfoPanelStill, "", rect(), 8.0);
             face(Painter::root(), Reason::ProfileChip, "/a", rect(), 8.0, theme::CONTROL_IDLE_FILL, theme::CONTROL_IDLE_FILL);
@@ -675,7 +767,7 @@ mod tests {
     #[test]
     fn a_recording_pass_counts_nothing() {
         let (_, f) = capture_declared(|| {
-            skeleton(Painter::recording(), Reason::CardSkeleton, "a", rect(), 8.0);
+            skeleton(Painter::recording(), Reason::CardSkeleton, "a", rect(), 8.0, None);
             crate::record_walk(|| ground(Painter::root(), Reason::CardGround, "b", rect(), 8.0));
         });
         assert_eq!(f, Frame::default());
@@ -844,5 +936,91 @@ mod tests {
         }
         assert_eq!(StatusOverlay::verdict_face(StatusKind::Working).2, theme::TEXT_SECONDARY);
         assert_eq!(StatusOverlay::reason_face(StatusKind::Working).1, theme::TEXT_SECONDARY);
+    }
+
+    #[test]
+    fn skeleton_colors_without_blur_keep_the_neutral_tokens() {
+        assert_eq!(skeleton_colors(None), (theme::SKELETON_TOP, theme::SKELETON_BOT));
+        assert_eq!(skeleton_colors(Some([[0.0; 3]; 4])), (theme::SKELETON_TOP, theme::SKELETON_BOT));
+        assert_eq!(
+            skeleton_colors(Some([[f32::NAN, 0.5, 0.2], [0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9]])),
+            (theme::SKELETON_TOP, theme::SKELETON_BOT)
+        );
+        assert_eq!(
+            skeleton_colors(Some([[0.1, 0.2, 0.3], [0.4, f32::INFINITY, 0.6], [0.0; 3], [0.0; 3]])),
+            (theme::SKELETON_TOP, theme::SKELETON_BOT)
+        );
+    }
+
+    #[cfg(not(feature = "placeholder-sentinel"))]
+    #[test]
+    fn skeleton_colors_use_clockwise_ring_order_for_top_and_bottom_edges() {
+        // Clockwise ring order: [TL, TR, BR, BL].
+        // Warm red across the top edge, cool blue across the bottom edge (both under luma & peak caps).
+        let blur = [
+            [0.50, 0.10, 0.10], // TL
+            [0.40, 0.10, 0.10], // TR -> top avg = [0.45, 0.10, 0.10] (luma 0.174, peak 0.45)
+            [0.10, 0.15, 0.50], // BR
+            [0.10, 0.15, 0.40], // BL -> bot avg = [0.10, 0.15, 0.45] (luma 0.161, peak 0.45)
+        ];
+        let (top, bot) = skeleton_colors(Some(blur));
+        let want_top = theme::mix(theme::SKELETON_TOP, [0.45, 0.10, 0.10, 1.0], SKELETON_BLUR_W);
+        let want_bot = theme::mix(theme::SKELETON_BOT, [0.10, 0.15, 0.45, 1.0], SKELETON_BLUR_W);
+        for ch in 0..4 {
+            assert!((top[ch] - want_top[ch]).abs() < 1e-5, "top[{ch}]: {} vs {}", top[ch], want_top[ch]);
+            assert!((bot[ch] - want_bot[ch]).abs() < 1e-5, "bot[{ch}]: {} vs {}", bot[ch], want_bot[ch]);
+        }
+        assert!(top[0] > top[2], "top edge should lean warm red: {top:?}");
+        assert!(bot[2] > bot[0], "bottom edge should lean cool blue: {bot:?}");
+        assert_eq!((top[3], bot[3]), (1.0, 1.0));
+    }
+
+    #[cfg(not(feature = "placeholder-sentinel"))]
+    #[test]
+    fn skeleton_colors_cap_bright_edges_with_scalar_luma_scaling_preserving_hue() {
+        // Pure white envelope is capped to SKELETON_BLUR_LUMA before mixing, keeping the slot dark
+        // and preserving top-to-bottom depth from SKELETON_TOP -> SKELETON_BOT.
+        let (top_w, bot_w) = skeleton_colors(Some([[1.0, 1.0, 1.0]; 4]));
+        let y_top = 0.2126 * top_w[0] + 0.7152 * top_w[1] + 0.0722 * top_w[2];
+        let y_bot = 0.2126 * bot_w[0] + 0.7152 * bot_w[1] + 0.0722 * bot_w[2];
+        assert!(y_top < 0.30, "white poster skeleton must stay dark: y={y_top:.3} ({top_w:?})");
+        assert!(y_top > y_bot, "even flat artwork keeps subtle vertical depth: {y_top:.3} vs {y_bot:.3}");
+        assert_eq!((top_w[3], bot_w[3]), (1.0, 1.0));
+
+        // Saturated bright yellow-orange edge [0.9, 0.7, 0.2] has luma 0.706 > 0.42: luma cap
+        // binds tighter than peak cap (0.42/0.706 < 0.55/0.9) and preserves exact channel ratios.
+        let bright = [0.9_f32, 0.7, 0.2];
+        let capped = cap_skeleton_edge(bright);
+        let capped_y = 0.2126 * capped[0] + 0.7152 * capped[1] + 0.0722 * capped[2];
+        assert!((capped_y - SKELETON_BLUR_LUMA).abs() < 1e-4, "capped luma {capped_y} != {SKELETON_BLUR_LUMA}");
+        let k = capped[0] / bright[0];
+        for ch in 0..3 {
+            assert!((capped[ch] / bright[ch] - k).abs() < 1e-5, "channel {ch} ratio drifted");
+        }
+
+        // Saturated electric blue [0.05, 0.20, 1.0] passes Rec.709 luma (0.226 < 0.42) untouched,
+        // so SKELETON_BLUR_PEAK binds via scalar multiply, preserving hue without neon glare.
+        let blue = [0.05_f32, 0.20, 1.0];
+        let capped_b = cap_skeleton_edge(blue);
+        assert!((capped_b[2] - SKELETON_BLUR_PEAK).abs() < 1e-5, "blue peak {} != {SKELETON_BLUR_PEAK}", capped_b[2]);
+        let kb = capped_b[2] / blue[2];
+        for ch in 0..3 {
+            assert!((capped_b[ch] / blue[ch] - kb).abs() < 1e-5, "blue channel {ch} ratio drifted");
+        }
+
+        // Out-of-range finite channels clamp cleanly into 0..=1.
+        let (top_clamped, bot_clamped) = skeleton_colors(Some([[-0.5, 2.0, 0.5]; 4]));
+        for ch in 0..3 {
+            assert!((0.0..=1.0).contains(&top_clamped[ch]));
+            assert!((0.0..=1.0).contains(&bot_clamped[ch]));
+        }
+        assert_eq!((top_clamped[3], bot_clamped[3]), (1.0, 1.0));
+    }
+
+    #[cfg(feature = "placeholder-sentinel")]
+    #[test]
+    fn the_sentinel_build_ignores_ultrablur_on_skeletons() {
+        let vivid = [[0.9, 0.3, 0.1], [0.8, 0.4, 0.2], [0.1, 0.4, 0.9], [0.2, 0.5, 0.8]];
+        assert_eq!(skeleton_colors(Some(vivid)), (theme::PLACEHOLDER_SENTINEL, theme::PLACEHOLDER_SENTINEL));
     }
 }

@@ -23,8 +23,8 @@ The document is `{"schema": 2, "generated", "thresholds", "metrics", "slowest_ci
   slowest_ci   the five longest CI jobs by `now`. Waits, runner time and local rows are not jobs.
   slowest_local  the five longest local steps by `now`, a part never listed beside its whole, and the
                no-op build (a health check, not a wait) left out. CI jobs and the benchmark are two
-               populations: the benchmark runs on a 3-core GitHub macOS runner, several times slower than
-               a developer's Mac, so the two are never ranked against each other.
+               populations: the benchmark runs on a shared GitHub Linux runner, slower than a
+               developer's machine, so the two are never ranked against each other.
   regressions  every metric that is "worse", with the day it started and the commits since.
 
 Series (ids). Waits are per COMMIT, not per run:
@@ -228,6 +228,36 @@ def job_samples(history: dict, wf: str, event: str) -> dict:
     return {n: sorted(v, key=lambda s: s[0]) for n, v in out.items()}
 
 
+def bench_runner_family(rec: dict) -> tuple[str, str] | None:
+    """(os, arch) population of a daily benchmark record, or None when absent."""
+    runner = rec.get("runner") if isinstance(rec, dict) else None
+    if not isinstance(runner, dict):
+        return None
+    os_name = str(runner.get("os") or "").strip()
+    arch = str(runner.get("arch") or "").strip()
+    return (os_name, arch) if (os_name or arch) else None
+
+
+def current_bench_records(bench: dict | None) -> list[dict]:
+    """Keep only the latest contiguous runner population so an OS/arch switch never compares
+    across different hardware. Records without a runner block stay compatible."""
+    recs = sorted(
+        (bench or {}).get("records") or [],
+        key=lambda rec: parse_time(rec.get("at") or rec["date"] + "T00:00:00Z"),
+    )
+    target = next((f for rec in reversed(recs) if (f := bench_runner_family(rec)) is not None), None)
+    if target is None:
+        return recs
+    kept = []
+    for rec in reversed(recs):
+        fam = bench_runner_family(rec)
+        if fam is not None and fam != target:
+            break
+        kept.append(rec)
+    kept.reverse()
+    return kept
+
+
 def all_series(history: dict, bench: dict | None) -> dict:
     """id -> {label, group, cls, samples}, derived from the rows; no job is named here."""
     series: dict = {}
@@ -251,7 +281,7 @@ def all_series(history: dict, bench: dict | None) -> dict:
                for sha, runs in by_sha.items() if len(runs) == 2]
     add("minutes", "Runner time per push", "ci", "minutes", sorted(minutes, key=lambda s: s[0]))
     rows: dict = {}
-    for rec in (bench or {}).get("records") or []:
+    for rec in current_bench_records(bench):
         for rid, r in (rec.get("rows") or {}).items():
             if isinstance(r.get("median"), (int, float)):
                 at = parse_time(rec.get("at") or rec["date"] + "T00:00:00Z")

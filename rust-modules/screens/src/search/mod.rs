@@ -16,6 +16,7 @@ pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_test
 pub use memory::Memory;
 
 use std::borrow::Cow;
+use plx_data::search::catalog::CatalogHit;
 use plx_data::search::{Item, Kind};
 use crate::registry::{AppFx, HomeTab, PageMemory, SearchLike, SearchReq};
 use plx_data::stores::{StoreCmd, StoreId};
@@ -65,7 +66,9 @@ enum Identity {
 struct KeyEntry { identity: Identity, elem: u32, group: GroupId, slot: usize }
 /// One result row. Rows are keyed by their `kind` (the page holds at most one per kind), so a row
 /// that appears, disappears or moves in the list keeps its own shelf in the [`Stack`] — its scroll,
-/// its pop, its caption band — and never lends it to a neighbour.
+/// its pop, its caption band — and never lends it to a neighbour. The servers' rows come first, in
+/// the publication's shelf order (row `i` is shelf `i`), and the catalog row ([`Kind::Catalog`], the
+/// catalog lane's shelf) is the last when it is there.
 struct Row { kind: Kind, group: GroupId, elems: Vec<u32> }
 
 /// The sections of the page, top to bottom. A result row's key carries the page's `rows_gen`: a
@@ -119,7 +122,8 @@ pub struct SearchScreen {
     /// [`layout::ordinal`]. Not part of the state hash. It only records the last ask so a
     /// `PageCancel` can name its window: every ask the shelf emits is forwarded, a repeat
     /// included. The shelf paces the repeats and the store takes an identical ask idempotently.
-    page_sent: [Option<(usize, bool, usize)>; 5],
+    /// The catalog row's slot is never used: the catalog lane does not page.
+    page_sent: [Option<(usize, bool, usize)>; layout::ROW_KINDS.len()],
     /// Set by `Mount` and spent by the first `Enter::Fresh` onto the field: a fresh arrival on
     /// Search is a request to type, so that Enter raises the television's keyboard. It waits for
     /// the Enter rather than acting on `Mount` because the container's focus handoff (a strip
@@ -140,7 +144,7 @@ impl SearchScreen {
             fade: plx_ui::xfade::Xfade::new(), ground: plx_ui::widgets::PageGround::new(),
             owner_row: None, owner: String::new(), owner_alpha: Spring::at(0.0), restored: None, render: Default::default(),
             notices: 0, caption_policy: crate::registry::caption_policy_of(plx_plex::plex::session::UnderPosters::DEFAULT),
-            page_sent: [None; 5], raise_on_arrival: false }
+            page_sent: [None; layout::ROW_KINDS.len()], raise_on_arrival: false }
     }
     fn key(&self, elem: u32) -> FocusKey<u32> { FocusKey { entry: self.entry, elem } }
     fn real_query(&self) -> bool { plx_data::search::terms(self.draft.query()).is_some() }
@@ -196,7 +200,7 @@ impl SearchScreen {
         if !self.rows.is_empty() {
             self.rows.clear();
             self.rows_gen = self.rows_gen.wrapping_add(1);
-            self.page_sent = [None; 5];
+            self.page_sent = [None; layout::ROW_KINDS.len()];
         }
     }
 
@@ -238,7 +242,8 @@ impl SearchScreen {
         if self.publication.as_ref().is_some_and(|old| view.same_publication(old))
             && !self.content_dirty && pending == self.draft.pending() { return false; }
         let shelves_changed = self.publication.as_ref().is_none_or(|old|
-            !std::ptr::eq(old.view().shelves(), view.shelves()));
+            !std::ptr::eq(old.view().shelves(), view.shelves())
+                || !std::ptr::eq(hits_of(old.view()), hits_of(view)));
         self.publication = Some(view.snapshot());
         self.content_dirty = false;
         let query_changed = self.query_gen != view.query_gen();
@@ -279,6 +284,17 @@ impl SearchScreen {
             }
             self.rows.push(Row { kind: shelf.kind, group, elems });
         }
+        // Plex's catalog, after the servers' rows. A failed search says so and offers *Try again*
+        // as its one control, over a page with no rows (`faulted`), so the catalog row waits with it.
+        if !self.faulted && !hits_of(view).is_empty() {
+            let group = layout::group(Kind::Catalog);
+            let elems = hits_of(view).iter().enumerate().map(|(slot, hit)| {
+                // a catalog title keys on its catalog id, which no server's result shares
+                let identity = Identity::Tag(Kind::Catalog, plx_plex::plex::ServerId::UNSET, plx_data::watchlist::encode_hex(&hit.hex));
+                self.intern(identity, group, slot)
+            }).collect();
+            self.rows.push(Row { kind: Kind::Catalog, group, elems });
+        }
         if let Some(memory) = restored {
             let shelves = self.rows.iter().filter_map(|row| memory.rows.iter()
                 .find(|(kind, _)| *kind == row.kind).map(|(_, x)| (Sec::Row(row.kind, self.rows_gen), *x))).collect();
@@ -288,23 +304,18 @@ impl SearchScreen {
     }
 
     fn activate<H: SearchLike>(&mut self, elem: u32, held: bool, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
-        use plx_ui::widgets::{TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST};
         if elem >= plx_ui::dispatch::STRIP_BASE {
             if let Some(req) = crate::registry::room_press(elem) {
                 self.keyboard(false, true, fx);
                 fx.push(Fx::App(AppFx::Loop(req)));
                 return Handled::Yes;
             }
-            let request = match elem {
-                TAB_KEY_HOME => SearchReq::Tab(HomeTab::Home),
-                TAB_KEY_MOVIES => SearchReq::Tab(HomeTab::Movies),
-                TAB_KEY_SHOWS => SearchReq::Tab(HomeTab::Shows),
-                TAB_KEY_WATCHLIST => SearchReq::Tab(HomeTab::Watchlist),
-                plx_ui::widgets::TAB_KEY_LIVETV => SearchReq::Tab(HomeTab::LiveTv),
+            let request = match HomeTab::from_strip_key(elem) {
                 // The Search mark is the page the user is already on: nothing to request.
-                TAB_KEY_SEARCH => return Handled::Yes,
-                TAB_KEY_CHIP => SearchReq::Account,
-                _ => return Handled::No,
+                Some(HomeTab::Search) => return Handled::Yes,
+                Some(tab) => SearchReq::Tab(tab),
+                None if elem == plx_ui::widgets::TAB_KEY_CHIP => SearchReq::Account,
+                None => return Handled::No,
             };
             self.keyboard(false, true, fx);
             fx.push(Fx::App(AppFx::Search(request)));
@@ -348,7 +359,15 @@ impl SearchScreen {
         for (row_index, row) in self.rows.iter().enumerate() {
             let Some(col) = row.elems.iter().position(|key| *key == elem) else { continue };
             let view = H::search(cx);
-            let Some(shelf) = view.shelves().get(row_index) else { return Handled::No };
+            if row.kind == Kind::Catalog {
+                // A catalog title opens its catalog page; a hold opens its Watchlist menu.
+                let Some(hit) = hits_of(view).get(col) else { return Handled::No };
+                self.remember(fx);
+                let hex = hit.hex;
+                fx.push(Fx::App(AppFx::Search(if held { SearchReq::CatalogMenu { hex } } else { SearchReq::Catalog { hex } })));
+                return Handled::Yes;
+            }
+            let Some(shelf) = shelf_of(view, row_index) else { return Handled::No };
             let Some(item) = shelf.items.get(col) else { return Handled::No };
             match item {
                 Item::Media(media) if !media.rk.is_empty() => {
@@ -391,12 +410,22 @@ impl<H: SearchLike> Machine<H> for SearchScreen {
         let store_changed = matches!(ev, ScreenEvent::StoreChanged(store, _) if *store == StoreId::Search.ord());
         if store_changed { self.notices += 1; }
         let acknowledged = matches!(ev, ScreenEvent::Mount) || store_changed;
+        // A landing must not move the row somebody is looking at (screens/src/AGENTS.md): where the
+        // focused result row stands before the store's change re-lays the page, so the scroll can
+        // follow it when shelves land above it (a slow server's results above the catalog row).
+        let held = if store_changed { self.focused_row_top(cx) } else { None };
+        let (target_before, scroll_before) = (self.stack.target(), self.stack.scroll());
         let mut follow = self.sync(cx, acknowledged, fx);
         if let ScreenEvent::RestoreMemory(PageMemory::Search(memory)) = ev {
             self.restore(memory);
             follow |= self.sync(cx, true, fx);
         }
         let card = self.stack_on(ev, cx, fx);
+        // a sync that placed the page itself (a restore, a new query) has the last word
+        let placed = self.stack.target() != target_before || self.stack.scroll() != scroll_before;
+        if let Some((k, before)) = held.filter(|_| !placed) {
+            self.hold_row(k, before, cx);
+        }
         if follow { self.with_stack(|stack, page| stack.reveal(page, cx)); self.keep_home_while_editing(); }
         match ev {
             ScreenEvent::RestoreMemory(PageMemory::Search(_)) => {}
@@ -504,7 +533,9 @@ impl SearchScreen {
     fn page_rows<H: SearchLike>(&mut self, got: &Option<StackEvent<Sec, u32>>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         let view = H::search(cx);
         for row in 0..self.rows.len() {
-            let Some(shelf) = view.shelves().get(row) else { continue };
+            // the catalog row is one read per query and never pages
+            if self.rows[row].kind == Kind::Catalog { continue }
+            let Some(shelf) = shelf_of(view, row) else { continue };
             let k = self.section(row);
             let wanted = matches!(got, Some(StackEvent::Card(key, CardEvent::Want(_))) if *key == k);
             let (offset, held) = (shelf.window.start, shelf.items.len());
@@ -534,22 +565,51 @@ impl SearchScreen {
         self.stack = stack;
         got
     }
+    /// The focused result row's section and its top in document space, while focus is on one.
+    fn focused_row_top<H: SearchLike>(&self, cx: &Cx<'_, H>) -> Option<(Sec, f32)> {
+        let key = cx.focus.current.filter(|key| key.entry == self.entry)?;
+        let row = self.rows.iter().position(|row| row.elems.contains(&key.elem))?;
+        let k = self.section(row);
+        Some((k, self.stack.shelf_frame(self, cx, k)?.y + self.stack.scroll()))
+    }
+    /// Shift the scroll, and where it is headed, by however far the re-layout moved section `k`
+    /// from document top `before`, so the row stands where it stood on screen. The reveal that
+    /// follows a landing then only settles it within the page's bounds.
+    fn hold_row<H: SearchLike>(&mut self, k: Sec, before: f32, cx: &Cx<'_, H>) {
+        let Some(frame) = self.stack.shelf_frame(self, cx, k) else { return };
+        let shift = frame.y + self.stack.scroll() - before;
+        if shift.abs() < 0.5 { return; }
+        let target = self.stack.target();
+        self.stack.jump_to(self.stack.scroll() + shift);
+        self.stack.scroll_to(target + shift);
+    }
     /// While the keyboard is up the page rests at its head, whatever moves focus.
     fn keep_home_while_editing(&mut self) {
         if self.editing { self.stack.scroll_to(0.0); }
     }
 
-    pub fn selected_item<'a, H: SearchLike>(&self, focus: Option<FocusKey<u32>>, cx: &Cx<'a, H>) -> Option<&'a Item> {
+    /// The result row and column `focus` is on, while the page's rows are the publication's.
+    fn selected_at<H: SearchLike>(&self, focus: Option<FocusKey<u32>>, cx: &Cx<'_, H>) -> Option<(usize, usize)> {
         let key = focus.filter(|key| key.entry == self.entry)?;
         let view = H::search(cx);
         if self.draft.pending() || self.query_gen != view.query_gen() || self.draft.profile() != view.recents().generation() { return None; }
-        let (row, col) = self.rows.iter().enumerate().find_map(|(row, model)|
-            model.elems.iter().position(|elem| *elem == key.elem).map(|col| (row, col)))?;
-        view.shelves().get(row)?.items.get(col)
+        self.rows.iter().enumerate().find_map(|(row, model)|
+            model.elems.iter().position(|elem| *elem == key.elem).map(|col| (row, col)))
+    }
+    /// The server result `focus` is on.
+    pub fn selected_item<'a, H: SearchLike>(&self, focus: Option<FocusKey<u32>>, cx: &Cx<'a, H>) -> Option<&'a Item> {
+        let (row, col) = self.selected_at(focus, cx)?;
+        shelf_of(H::search(cx), row).filter(|_| self.rows[row].kind != Kind::Catalog)?.items.get(col)
+    }
+    /// The catalog title `focus` is on.
+    pub fn selected_hit<'a, H: SearchLike>(&self, focus: Option<FocusKey<u32>>, cx: &Cx<'a, H>) -> Option<&'a CatalogHit> {
+        let (row, col) = self.selected_at(focus, cx)?;
+        if self.rows[row].kind != Kind::Catalog { return None; }
+        hits_of(H::search(cx)).get(col)
     }
 
     pub fn redraw_focused<H: SearchLike>(&self, f: &mut DrawFrame<'_, '_, H>, focus: Option<FocusKey<u32>>) {
-        if self.selected_item(focus, f.cx).is_none() { return; }
+        if self.selected_at(focus, f.cx).is_none() { return; }
         let Some(key) = focus else { return };
         let Some(row) = self.rows.iter().position(|model| model.elems.contains(&key.elem)) else { return };
         let painter = f.painter.alpha(f.page_alpha * self.fade.alpha());
@@ -594,7 +654,7 @@ impl SearchScreen {
             Some(elem) => self.rows.iter().enumerate().find_map(|(row, model)|
                 model.elems.iter().position(|key| *key == elem).map(|col| (row, col)))
                 .map(|(row, col)| {
-                    let card = matches!(self.rows[row].kind, Kind::Movie | Kind::Show | Kind::Episode);
+                    let card = layout::holds(self.rows[row].kind);
                     ("Results", row as i64, col as i64, -1, card)
                 }).unwrap_or(("Field", -1, -1, -1, false)),
             None => ("Field", -1, -1, -1, false),
@@ -634,18 +694,27 @@ impl SearchScreen {
     /// Result row `row`'s cards over `view`; `None` when the view has no such shelf.
     fn row_cards<'a>(&'a self, view: plx_data::search::view::SearchView<'a>, row: usize, policy: plx_ui::caption_policy::CaptionPolicy) -> Option<RowCards<'a>> {
         let model = self.rows.get(row)?;
-        let shelf = view.shelves().get(row)?;
-        Some(RowCards { policy, kind: model.kind, elems: &model.elems, items: &shelf.items,
+        if model.kind == Kind::Catalog {
+            let shelf = view.catalog()?;
+            return Some(RowCards { policy, kind: model.kind, elems: &model.elems, items: &[], hits: &shelf.hits,
+                art: shelf.art, sources: view.scope().sources(), window: Default::default(), epoch: 0 });
+        }
+        let shelf = shelf_of(view, row)?;
+        Some(RowCards { policy, kind: model.kind, elems: &model.elems, items: &shelf.items, hits: &[], art: None,
             sources: view.scope().sources(), window: shelf.window, epoch: shelf.epoch })
     }
     fn tick<H: SearchLike>(&mut self, tick: plx_machine::machine::Tick, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         fx.push(Fx::App(AppFx::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery)));
         fx.push(Fx::App(AppFx::StoreWork(plx_data::stores::StoreWork::Search { dt_us: tick.dt_us })));
         if self.step_blink(tick.dt_us) { fx.invalidate(Provenance::Input); }
-        self.fade.tick(tick.dt(), !self.draft.pending() && H::search(cx).state() != plx_data::search::State::Searching);
+        // Ready once the store stops searching, or once a landed catalog row has something to draw
+        // while a server is still out (`Searching` holds only while no SERVER has results).
+        let view = H::search(cx);
+        let ready = view.state() != plx_data::search::State::Searching || !hits_of(view).is_empty();
+        self.fade.tick(tick.dt(), !self.draft.pending() && ready);
         let colours = cx.focus.current.and_then(|key| self.rows.iter().enumerate().find_map(|(row, model)|
             model.elems.iter().position(|elem| *elem == key.elem).and_then(|col|
-                H::search(cx).shelves().get(row)?.items.get(col)).and_then(|item| match item {
+                shelf_of(H::search(cx), row).filter(|_| model.kind != Kind::Catalog)?.items.get(col)).and_then(|item| match item {
                     Item::Media(media) if media.has_blur => Some(media.blur),
                     Item::Collection(hit) if hit.item.has_blur => Some(hit.item.blur), _ => None,
                 })));
@@ -653,7 +722,9 @@ impl SearchScreen {
         let target = cx.focus.current.and_then(|key| self.rows.iter().enumerate().find_map(|(row, model)|
             model.elems.iter().position(|elem| *elem == key.elem).map(|col| (row, col))));
         let view = H::search(cx);
-        let handle = target.and_then(|(row, col)| view.shelves().get(row)?.items.get(col))
+        // a catalog title is no server's, so no owner is credited for it
+        let handle = target.filter(|(row, _)| self.rows[*row].kind != Kind::Catalog)
+            .and_then(|(row, col)| shelf_of(view, row)?.items.get(col))
             .and_then(|item| view.scope().sources().iter().find(|source| source.sid == item.sid()))
             .map_or("", |source| source.handle.as_str());
         let target_row = target.map(|(row, _)| row);
@@ -688,6 +759,17 @@ impl SearchScreen {
     }
 }
 
+/// Server result row `row`'s shelf: row `i` of the page is shelf `i` of the publication, and the
+/// catalog row, which comes after them, is none.
+fn shelf_of(view: plx_data::search::view::SearchView<'_>, row: usize) -> Option<&plx_data::search::Shelf> {
+    view.shelves().get(row)
+}
+
+/// The catalog lane's titles for the publication's query (empty until its shelf lands).
+fn hits_of(view: plx_data::search::view::SearchView<'_>) -> &[CatalogHit] {
+    view.catalog().map_or(&[], |shelf| shelf.hits.as_slice())
+}
+
 fn group(id: GroupId, kind: GroupKind, len: usize, extent: Rect, elem: ElemKind, seat: Seat) -> GroupSpec {
     GroupSpec { id, kind, seat, reachable: AxisMask::BOTH, edge: [EdgeRule::Geometric, EdgeRule::Geometric,
         EdgeRule::Stop, EdgeRule::Stop], extent, len, elem }
@@ -710,7 +792,8 @@ impl<H: SearchLike> StackPage<H> for SearchScreen {
         let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0100_0000_01b3);
         let mut h = mix(mix(mix(0xcbf2_9ce4_8422_2325, self.rows_gen as u64), self.recents.len() as u64), self.faulted as u64);
         for (i, row) in self.rows.iter().enumerate() {
-            let shown = view.shelves().get(i).map_or(0, |shelf| shelf.items.len()).min(row.elems.len());
+            let held = if row.kind == Kind::Catalog { hits_of(view).len() } else { shelf_of(view, i).map_or(0, |shelf| shelf.items.len()) };
+            let shown = held.min(row.elems.len());
             h = mix(mix(h, layout::ordinal(row.kind) as u64), shown as u64);
         }
         h
@@ -730,7 +813,7 @@ impl<H: SearchLike> StackPage<H> for SearchScreen {
             out.push(SectionSpec::new(Sec::Retry, plx_ui::cards::Kind::Custom { height: 0.0, focusable: true }, RETRY_GROUP).named("retry"));
         }
         for row in &self.rows {
-            let elem = if matches!(row.kind, Kind::Movie | Kind::Show | Kind::Episode) { ElemKind::Card } else { ElemKind::Bare };
+            let elem = if layout::holds(row.kind) { ElemKind::Card } else { ElemKind::Bare };
             // Search owns the vertical model: explicit links between rows and a seat projected from
             // where the move came from, not the shelf's remembered card.
             out.push(SectionSpec::new(Sec::Row(row.kind, self.rows_gen),
@@ -752,10 +835,12 @@ impl<H: SearchLike> StackPage<H> for SearchScreen {
         let row = self.rows.iter().position(|row| row.kind == kind)?;
         self.row_cards(H::search(cx), row, crate::registry::captions::policy_for(H::screen_inputs(cx)))
     }
-    /// Only a library item opens an item menu on a hold; a collection hit opens its page.
+    /// A library item opens an item menu on a hold, and so does a catalog title (its Watchlist
+    /// rows); a collection hit opens its page.
     fn card_has_menu(&self, cx: &Cx<'_, H>, _k: Sec, elem: &u32) -> bool {
         let key = FocusKey { entry: self.entry, elem: *elem };
-        matches!(self.selected_item(Some(key), cx), Some(Item::Media(media)) if crate::registry::item_has_menu(media))
+        self.selected_hit(Some(key), cx).is_some()
+            || matches!(self.selected_item(Some(key), cx), Some(Item::Media(media)) if crate::registry::item_has_menu(media))
     }
     fn elem_of(&self, k: Sec) -> Option<u32> {
         match k {
@@ -854,8 +939,12 @@ impl<H: SearchLike> Screen<H> for SearchScreen {
     fn text_entry(&self) -> plx_ui::screen::TextEntry {
         plx_ui::screen::TextEntry::Plain
     }
+    /// The focused card's subject: a server's [`Item`], or the [`CatalogHit`] of a catalog title.
     fn focused_card<'a>(&self, cx: &Cx<'a, H>, focus: Option<plx_machine::machine::FocusKey<u32>>, at: Option<At>) -> Option<plx_ui::screen::FocusedCard<'a>> {
-        let item = self.selected_item(focus, cx)?;
+        let item: &dyn std::any::Any = match self.selected_hit(focus, cx) {
+            Some(hit) => hit,
+            None => self.selected_item(focus, cx)?,
+        };
         let placed = focus.zip(at).and_then(|(key, at)| plx_ui::screen::Focusable::<H>::place(self, &key.elem, cx, at));
         Some(plx_ui::screen::FocusedCard::new(item, placed))
     }

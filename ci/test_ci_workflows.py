@@ -500,8 +500,8 @@ class HostToolTests(unittest.TestCase):
 
 
 class MacosSimulatorGate(unittest.TestCase):
-    """`simulators.yml` runs `macos` on every push to main/release and workflow_dispatch, and on
-    pull requests only when a path in `ci/macos-paths.txt` changed."""
+    """`simulators.yml` runs `macos` on every push to release/v* and workflow_dispatch, and on
+    pull requests and pushes to `main` only when a path in `ci/macos-paths.txt` changed."""
 
     @staticmethod
     def macos_patterns():
@@ -517,6 +517,21 @@ class MacosSimulatorGate(unittest.TestCase):
         self.assertIn("ci/ci_paths.py --patterns ci/macos-paths.txt", body)
         self.assertRegex(body, r"(?m)^          gated=true$")
         self.assertIn("--paginate", body)
+        # Pushes to `main` are also filtered by `ci/macos-paths.txt` via compare API (fail-closed
+        # on missing/zero base SHA, non-ahead status, or 300-file compare truncation), while
+        # `release/v*` and `workflow_dispatch` fall through with `gated=true`.
+        self.assertIn('[ "$EVENT" = push ] && [ "$REF_NAME" = main ]', body)
+        self.assertIn("repos/$REPO/compare/${BEFORE}...${SHA}", body)
+        self.assertIn('[ "$count" -lt 300 ]', body)
+        self.assertIn('[ "$(jq -r \'.status\' compare.json)" = ahead ]', body)
+
+    def test_push_runs_do_not_cancel_in_flight_macos_gated_pushes(self):
+        sim = code("simulators.yml")
+        self.assertIn(
+            "group: simulator-ci-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+            sim,
+        )
+        self.assertIn("cancel-in-progress: ${{ github.event_name != 'push' }}", sim)
 
     def test_only_macos_job_is_gated_by_macos_changes(self):
         macos = job_body("simulators.yml", "macos")
@@ -916,13 +931,19 @@ class ToolchainPin(unittest.TestCase):
 class BuildBenchWorkflow(unittest.TestCase):
     """The daily build-time measurement (build-bench.yml): a schedule that can only ever run main's tip.
 
-    It runs a macOS runner for tens of minutes a day and its second job holds a token that can push to
-    a branch, so the shape that keeps both bounded is pinned: no trigger a pull request can pull, the
-    repository and default-branch guards, an empty workflow-level grant, the write permission on the
-    publish job alone, bounded timeouts.
+    It runs on Linux runners (`ubuntu-latest`) for tens of minutes a day and its publish job holds a
+    token that can push to a branch, so the shape that keeps both bounded is pinned: no trigger a pull
+    request can pull, the repository and default-branch guards, an empty workflow-level grant, the
+    write permission on the publish job alone, bounded timeouts, and no macOS runner contention.
     """
 
     NAME = "build-bench.yml"
+
+    def test_measure_and_gate_run_on_linux_runners(self):
+        for job in ("measure", "gate", "publish"):
+            self.assertIn("runs-on: ubuntu-latest", job_body(self.NAME, job), job)
+        self.assertNotIn("macos-", code(self.NAME),
+                         "build-bench has no macOS-specific step and must stay on Linux runners")
 
     def test_the_only_triggers_are_the_schedule_and_a_manual_dispatch(self):
         body = code(self.NAME)

@@ -214,20 +214,51 @@ pub struct TranscodeSpec<'a> {
     pub caps: &'a plx_os::devcaps::Caps,
     /// Source audio stream id to select (0 = server default).
     pub audio_stream_id: i64,
-    /// Subtitle stream id to BURN (0 = none). Burn is Plex's decision for our profile —
-    /// it advertises no soft-sub support (direct-play subs are client-rendered instead).
-    pub subtitle_stream_id: i64,
-    /// The app draws the selected subtitle itself over this REMUX, so the query says
-    /// `subtitles=none` (the client-rendered mode the MDE handshake already uses) instead of
-    /// leaving PMS on `auto`. Only ever set with `subtitle_stream_id == 0`.
-    pub client_subtitles: bool,
-    /// The selected EMBEDDED subtitle the server should carry as a text track inside this REMUX
-    /// (0 = none), so the app need not read the film a second time for it. Only ever set with
-    /// `client_subtitles`. A server that cannot (or a codec we do not ask for) leaves it out and
-    /// the video stays a copy; the demuxer sees which happened (`plx_play_feed::side_reader`).
-    pub embed_subtitle_id: i64,
+    /// Subtitle directive for `/decision` and `/start.*`: burn, carry embedded in a remux, or
+    /// suppress (`subtitles=none`). Replaces the old `(subtitle_stream_id, client_subtitles,
+    /// embed_subtitle_id)` triple so illegal combinations and unguarded omissions are
+    /// unrepresentable.
+    pub subtitles: TranscodeSubtitles,
     /// Restart at this exact content boundary, or omit `offset` for a fresh start.
     pub offset: TranscodeOffset,
+}
+
+/// Subtitle directive for `/video/:/transcode/universal/{decision,start.*}`.
+///
+/// Replaces the old `(subtitle_stream_id: i64, client_subtitles: bool, embed_subtitle_id: i64)`
+/// triple, which permitted both illegal combinations and an unguarded `(0, false, 0)` omission that
+/// left PMS on `subtitles=auto` — burning any server-selected or newly auto-selected subtitle and
+/// forcing a video re-encode on remuxes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranscodeSubtitles {
+    /// Do not burn or carry any subtitle (`subtitles=none`). Measured on PMS 1.43.6: suppresses
+    /// burning any selected subtitle (SRT, forced SRT, VobSub) across remux, re-encode, and HLS,
+    /// and preserves video `copy` on `start.mkv` while leaving the Part's selection untouched.
+    #[default]
+    None,
+    /// Carry this selected embedded subtitle as a text track inside a progressive MKV remux
+    /// (`subtitleStreamID={id}&subtitles=embedded`, plus the `subtitleProfile` target; M11).
+    Embedded(i64),
+    /// Burn this subtitle stream into the encoded video
+    /// (`subtitleStreamID={id}&subtitleSize=100&subtitles=burn`).
+    Burn(i64),
+}
+
+impl TranscodeSubtitles {
+    /// `Burn(id)` when `id > 0`, otherwise `None`.
+    pub fn burn_or_none(id: i64) -> Self {
+        if id > 0 { Self::Burn(id) } else { Self::None }
+    }
+
+    /// `Embedded(id)` when `id > 0`, otherwise `None`.
+    pub fn embedded_or_none(id: i64) -> Self {
+        if id > 0 { Self::Embedded(id) } else { Self::None }
+    }
+
+    /// Whether this directive asks the remux to carry an embedded text subtitle track.
+    pub fn is_embedded(self) -> bool {
+        matches!(self, Self::Embedded(id) if id > 0)
+    }
 }
 
 /// The source the shared universal-transcoder query names. A live source is the validated
@@ -302,6 +333,56 @@ pub struct SectionQuery<'a> {
     pub include_meta: bool,
 }
 
+/// Server-side subtitle selection intent for `PUT /library/parts/{id}`.
+///
+/// Distinguishes leaving the server's subtitle selection untouched from an explicit Off
+/// (`subtitleStreamID=0`). Measured on PMS 1.43.6: sending `subtitleStreamID=0` when nothing was
+/// selected persists an explicit manual Off that permanently disables PMS's `autoSelectSubtitle`
+/// ("Shown with foreign audio") for that Part (and similarly disables automatic subtitle downloads
+/// on Plex-compatible servers, #1908).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubtitleSelection {
+    /// Omit `subtitleStreamID` from the PUT — leave the server's subtitle selection untouched.
+    #[default]
+    Unchanged,
+    /// Send `subtitleStreamID=0` — viewer (or an applied remembered Off) explicitly chose Off.
+    Off,
+    /// Send `subtitleStreamID={id}` — select this subtitle stream on the server (`id > 0`).
+    Stream(i64),
+}
+
+impl SubtitleSelection {
+    /// Wire value for `subtitleStreamID` (`None` = omit parameter).
+    pub fn wire_id(self) -> Option<i64> {
+        match self {
+            Self::Unchanged => None,
+            Self::Off => Some(0),
+            Self::Stream(id) if id > 0 => Some(id),
+            Self::Stream(_) => None,
+        }
+    }
+
+    /// Reconstruct from an optional wire id (`None` = `Unchanged`, `Some(0)` = `Off`, `Some(id)` = `Stream(id)`).
+    pub fn from_wire_id(id: Option<i64>) -> Self {
+        match id {
+            None => Self::Unchanged,
+            Some(id) if id > 0 => Self::Stream(id),
+            Some(_) => Self::Off,
+        }
+    }
+
+    /// Explicit viewer/memory choice: `id > 0` selects that stream, `0` is explicit `Off`.
+    pub fn explicit(stream_id: i64) -> Self {
+        if stream_id > 0 { Self::Stream(stream_id) } else { Self::Off }
+    }
+
+    /// Select `stream_id` when positive; leave the server's selection untouched when `0`
+    /// (never synthesizes an explicit `Off`).
+    pub fn stream_or_unchanged(stream_id: i64) -> Self {
+        if stream_id > 0 { Self::Stream(stream_id) } else { Self::Unchanged }
+    }
+}
+
 /// Server-side stream selection for a part (`PUT /library/parts/{id}`) — the transcoder
 /// encodes the part's SELECTED audio and burns its SELECTED subtitle; only a PUT changes
 /// them (query params on the stream URL do not).
@@ -309,12 +390,11 @@ pub struct StreamSelection {
     pub part_id: i64,
     /// 0 = keep the server default (the PUT omits audioStreamID).
     pub audio_stream_id: i64,
-    /// `Some(0)` = subtitles OFF (suppresses a default-selected burn), `Some(id)` = select (burn)
-    /// this id, `None` = the PUT omits `subtitleStreamID` and says nothing about subtitles. The
-    /// spec marks the field optional (docs/plex-openapi.json, `PUT /library/parts/{partId}`); every
-    /// start and manual pick sends `Some`, and only an audio-only write-back on a Part with no
-    /// selected subtitle sends `None`, so it cannot create an explicit Off.
-    pub subtitle_stream_id: Option<i64>,
+    /// Subtitle selection intent (`Unchanged` omits `subtitleStreamID`, `Off` sends `0`,
+    /// `Stream(id)` sends `id`). The spec marks the field optional (`docs/plex-openapi.json`,
+    /// `PUT /library/parts/{partId}`), and PMS 1.43.6 leaves the Part's subtitle selection
+    /// untouched when omitted (measured live 2026-12-29).
+    pub subtitle: SubtitleSelection,
 }
 
 /// One agent-backed subtitle search (`GET /library/metadata/{rk}/subtitles`, `docs/pms-api.md` §8).

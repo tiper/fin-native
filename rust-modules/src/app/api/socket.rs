@@ -717,12 +717,52 @@ mod tests {
         assert!(matches!(reply.error, Some(ApiError::Malformed { .. })));
     }
 
-    fn start_serve() -> (String, mpsc::Receiver<Request>) {
-        // The suite's TMPDIR hygiene check fails a binary that leaves anything behind,
-        // so the scratch dir comes from the base's per-process helper (removed at exit).
-        let dir = plx_base::testscratch::process_dir("api-sock");
-        let sock = dir.join("t.sock");
-        let _ = std::fs::remove_file(&sock);
+    /// Short private directory under `/tmp` removed on drop.
+    ///
+    /// `cargo-test-parallel.py` gives each test binary its own `$TMPDIR` (~96 bytes on macOS under
+    /// `/var/folders/...`), leaving too little room for `testscratch::process_dir` + `bind_private`'s
+    /// `.api-<pid>/s` staging path inside macOS's 104-byte `sun_path` (`SUN_LEN`) limit. Creating an
+    /// exclusive `0o700` directory under `/tmp` keeps the socket and staging paths well under `SUN_LEN`
+    /// while leaving `$TMPDIR` untouched and removing the directory as soon as the test finishes.
+    struct TestSocketDir(std::path::PathBuf);
+
+    impl TestSocketDir {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static SEQ: AtomicU32 = AtomicU32::new(0);
+            let pid = std::process::id();
+            loop {
+                let n = SEQ.fetch_add(1, Ordering::Relaxed);
+                let dir = std::path::PathBuf::from(format!("/tmp/plx-apisock-{pid}-{n}"));
+                match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("failed to create test socket dir {}: {e}", dir.display()),
+                }
+            }
+        }
+    }
+
+    impl Drop for TestSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn start_serve() -> (TestSocketDir, String, mpsc::Receiver<Request>) {
+        let dir = TestSocketDir::new();
+        let sock = dir.0.join("t.sock");
+        // Keep both the published socket path and bind_private's `.api-<pid>/s` staging path
+        // well below macOS's 104-byte `sockaddr_un.sun_path` limit (103 bytes + NUL).
+        let staging_len = sock
+            .with_file_name(format!(".api-{}", std::process::id()))
+            .join("s")
+            .as_os_str()
+            .len();
+        assert!(
+            staging_len < 104,
+            "test socket staging path ({staging_len} bytes) must fit macOS SUN_LEN"
+        );
         let listener = bind_private(&sock).unwrap();
         let path = sock.to_string_lossy().into_owned();
         let (tx, rx) = mpsc::channel();
@@ -730,7 +770,7 @@ mod tests {
             let (conn, _) = listener.accept().unwrap();
             serve(conn, |request| tx.send(request).is_ok());
         });
-        (path, rx)
+        (dir, path, rx)
     }
 
     fn read_line(conn: &UnixStream) -> String {
@@ -742,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_conversation_round_trips_over_the_socket() {
-        let (path, requests) = start_serve();
+        let (_dir, path, requests) = start_serve();
         let mut conn = UnixStream::connect(&path).unwrap();
         conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         conn.set_write_timeout(Some(Duration::from_secs(2)))

@@ -658,6 +658,17 @@ const out = {
   current_first_run: benchStatus([{ day: D(2026, 10, 7), fails: ["check"], notes: {} }], ["check"]),
   other_step: benchStatus([{ day: D(2026, 10, 8), fails: ["tests"], notes: {} }], ["check"]),
   empty: benchStatus([], ["check"]),
+  same_runner: [
+    sameRunner({ runner: { os: "macOS", arch: "ARM64" } }, { runner: { os: "macOS", arch: "ARM64" } }),
+    sameRunner({ runner: { os: "macOS", arch: "ARM64" } }, { runner: { os: "Linux", arch: "X64" } }),
+    sameRunner({ runner: { os: "macOS", arch: "ARM64" } }, {}),
+  ],
+  switches: runnerSwitches([
+    { day: D(2026, 12, 28), rec: { runner: { os: "macOS", arch: "ARM64" } } },
+    { day: D(2026, 12, 29), rec: { runner: { os: "macOS", arch: "ARM64" } } },
+    { day: D(2026, 12, 30), rec: { runner: { os: "Linux", arch: "X64" } } },
+    { day: D(2026, 12, 31), rec: { runner: { os: "Linux", arch: "X64" } } },
+  ]),
 };
 (typeof print === "function" ? print : console.log)(JSON.stringify(out));
 """
@@ -683,6 +694,8 @@ const out = {
         self.assertEqual(got["current"], [{"step": "check", "day": ms(2026, 10, 8), "note": "lint exited 2", "lastOk": t7}])
         self.assertEqual(got["current_first_run"], [{"step": "check", "day": t7, "note": "", "lastOk": None}])
         self.assertEqual((got["other_step"], got["empty"]), ([], []))
+        self.assertEqual(got["same_runner"], [True, False, True])
+        self.assertEqual(got["switches"], [{"day": ms(2026, 12, 30), "from": "macOS/ARM64", "to": "Linux/X64"}])
 
     def test_the_hand_entered_milestones_are_gone_from_the_page_and_the_tree(self):
         self.assertNotIn("milestone", (SITE_CI / "index.html").read_text(encoding="ascii").lower())

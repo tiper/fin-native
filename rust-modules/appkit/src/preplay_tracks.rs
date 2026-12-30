@@ -18,9 +18,11 @@
 //! on the audio that plays) and no "converted by the server" sub-line (no route).
 //!
 //! **A pick is the user pick the in-player menu makes**: [`commit`] is
-//! [`plx_media::route::commit_preplay_pick`], which queues `PUT /library/parts/{id}?audioStreamID=..
-//! &subtitleStreamID=..` (Off = `subtitleStreamID=0`) and, for an episode, writes the show's track
-//! memory, so the start's plan reads the pick instead of the old selection.
+//! [`plx_media::route::commit_preplay_pick`], which queues `PUT /library/parts/{id}?audioStreamID=..`
+//! (adding `&subtitleStreamID=0` only when the viewer explicitly picked Off, `&subtitleStreamID=<id>`
+//! for a chosen track, and omitting `subtitleStreamID` on an audio-only pick whose subtitle was
+//! untouched) and, for an episode, writes the show's track memory, so the start's plan reads the
+//! pick instead of the old selection.
 //!
 //! **One pick value.** What is chosen is a [`plx_data::metadata::PreplayPick`] (part, audio stream,
 //! subtitle as `Server` / `Off` / `Track`): the metadata store owns it; `MetadataCmd::PatchTracks`
@@ -271,7 +273,8 @@ pub struct Selection {
     /// The standing pick after this one: what the store keeps for a page (`PatchTracks`; the failure
     /// screen's goes to the session, `route::hold_pick_for_retry`) and the next pick is
     /// diffed against. Off is a value of its own, not `subtitle_sid == 0`: an audio-only pick on an
-    /// item whose subtitle was never touched also sends `0`.
+    /// item whose subtitle was never touched keeps `SubPick::Server` so [`Self::put_subtitle`] omits
+    /// `subtitleStreamID` instead of synthesizing an explicit Off (#1908).
     pub pick: PreplayPick,
     /// Only for the half the viewer changed.
     pub audio_memo: Option<AudioMemo>,
@@ -317,9 +320,30 @@ pub fn select(set: TrackSet<'_>, standing: Option<&PreplayPick>, pick: Pick) -> 
     })
 }
 
+impl Selection {
+    /// Wire subtitle selection for `PUT /library/parts/{id}`: explicit `Off` sends `subtitleStreamID=0`,
+    /// a chosen or server-selected track sends its stream id, and an untouched `SubPick::Server` with no
+    /// subtitle omits `subtitleStreamID` (#1908).
+    pub fn put_subtitle(&self) -> plx_plex::plex::SubtitleSelection {
+        match self.pick.sub {
+            SubPick::Off => plx_plex::plex::SubtitleSelection::Off,
+            SubPick::Track(id) => plx_plex::plex::SubtitleSelection::Stream(id),
+            SubPick::Server => plx_plex::plex::SubtitleSelection::stream_or_unchanged(self.subtitle_sid),
+        }
+    }
+}
+
 /// Write a pick: the in-player user-pick door, session-free ([`plx_media::route::commit_preplay_pick`]).
+/// Omits `subtitleStreamID` on an audio-only pick whose subtitle was never touched (`SubPick::Server`
+/// with no selected subtitle), so it never synthesizes an explicit Off (#1908).
 pub fn commit(item: &plx_media::route::PreplayItem<'_>, sel: &Selection) -> bool {
-    plx_media::route::commit_preplay_pick(item, sel.audio_sid, sel.subtitle_sid, sel.audio_memo.clone(), sel.subtitle_memo.clone())
+    plx_media::route::commit_preplay_pick(
+        item,
+        sel.audio_sid,
+        sel.put_subtitle(),
+        sel.audio_memo.clone(),
+        sel.subtitle_memo.clone(),
+    )
 }
 
 // ---- the panel's state: pages, slide, carried choice -------------------------------------------
@@ -932,5 +956,48 @@ mod tests {
             (pushed.y + pushed.h - opener.y).abs() <= 64.0 || (pushed.y - (opener.y + opener.h)).abs() <= 64.0,
             "the pushed page touches the opener's edge, it did not jump away: {pushed:?}"
         );
+    }
+
+    #[test]
+    fn put_subtitle_distinguishes_untouched_server_from_explicit_off() {
+        use plx_plex::plex::SubtitleSelection;
+        let (audio, subs) = item();
+        let set = TrackSet { part_id: 9001, audio: &audio, subs: &subs };
+
+        // Audio-only pick when no subtitle is selected: untouched -> Unchanged (omit subtitleStreamID).
+        let audio_only = select(set, None, Pick::Audio(1)).unwrap();
+        assert_eq!(audio_only.put_subtitle(), SubtitleSelection::Unchanged);
+
+        // Explicit Off -> Off (send subtitleStreamID=0), and a follow-up audio pick keeps Off.
+        let off = select(set, Some(&audio_only.pick), Pick::Subtitle(None)).unwrap();
+        assert_eq!(off.put_subtitle(), SubtitleSelection::Off);
+        let audio_after_off = select(set, Some(&off.pick), Pick::Audio(0)).unwrap();
+        assert_eq!(audio_after_off.put_subtitle(), SubtitleSelection::Off);
+
+        // Explicit track pick -> Stream(id).
+        let track = select(set, Some(&off.pick), Pick::Subtitle(Some(0))).unwrap();
+        assert_eq!(track.put_subtitle(), SubtitleSelection::Stream(201));
+
+        // Audio-only pick when the server already selected a subtitle -> keeps Stream(id).
+        let mut selected_subs = subs.clone();
+        selected_subs[1].selected = true;
+        let selected_set = TrackSet { part_id: 9001, audio: &audio, subs: &selected_subs };
+        let keep_server_sub = select(selected_set, None, Pick::Audio(1)).unwrap();
+        assert_eq!(keep_server_sub.put_subtitle(), SubtitleSelection::Stream(202));
+    }
+
+    /// Issue #1908 (Greptile P1): full picker-to-retry failure recovery path. When a failed attempt
+    /// landed with untouched subtitles (`SubPick::Server` from `route::failed_pick`), changing ONLY
+    /// audio in the failure-screen picker keeps `SubPick::Server` and emits `SubtitleSelection::Unchanged`
+    /// (never `subtitleStreamID=0`).
+    #[test]
+    fn failure_screen_audio_only_recovery_after_untouched_landing_omits_subtitle_stream_id() {
+        use plx_plex::plex::SubtitleSelection;
+        let (audio, subs) = item();
+        let set = TrackSet { part_id: 9001, audio: &audio, subs: &subs };
+        let standing = PreplayPick { part_id: 9001, audio_sid: 101, sub: SubPick::Server };
+        let sel = select(set, Some(&standing), Pick::Audio(1)).unwrap();
+        assert_eq!(sel.pick.sub, SubPick::Server, "audio-only recovery keeps untouched subtitle");
+        assert_eq!(sel.put_subtitle(), SubtitleSelection::Unchanged, "must omit subtitleStreamID");
     }
 }

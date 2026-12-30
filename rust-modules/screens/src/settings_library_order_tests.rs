@@ -978,3 +978,32 @@ fn live_tv_row_uses_home_copy_clears_header_preview_and_can_reorder() {
         msg::library_order_state_dropped_livetv(&ordinal(1), msg::browse_home_live_tv()),
     );
 }
+
+#[test]
+fn other_videos_row_uses_videos_word_in_state_sentences_and_can_reorder() {
+    use plx_os::i18n::{msg, ordinal};
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let mut rows = six();
+    rows.push(row(6, "Home Videos", SecKind::Video, ""));
+    let s = snap(rows, OrderState::Server, WriteState::Idle);
+    let mut page = page_of(&s);
+    focus_lib(&mut page, &s, 6);
+    assert_eq!(
+        page.state.description(),
+        msg::library_order_state_idle(msg::browse_kind_videos(), "Home Videos"),
+    );
+    pick_up(&mut page, &s, 6);
+    press(&mut page, &s, Key::Up);
+    let sent_cmd = sent(&ok_lib(&mut page, &s, 6));
+    assert_eq!(
+        sent_cmd.first(),
+        Some(&Sent::Set(vec![
+            ("m0".into(), 1), ("m0".into(), 2), ("m0".into(), 3), ("m0".into(), 4), ("m1".into(), 5), ("m0".into(), 7), ("m0".into(), 6),
+        ])),
+    );
+    assert_eq!(
+        page.state.description(),
+        msg::library_order_state_dropped(&ordinal(1), &ordinal(6), msg::browse_kind_videos(), "Home Videos"),
+    );
+}
+

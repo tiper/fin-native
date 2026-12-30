@@ -101,6 +101,7 @@
   "browse.search.results": "RESULTATS DE LA CERCA",
   "browse.search.your_server": "el teu servidor",
   "browse.search.shared_server": "un servidor compartit",
+  "browse.search.catalog": "Catàleg de Plex",
   "browse.home.loading": "Carregant la teva biblioteca…",
   "browse.login.failed": "No s'ha pogut iniciar la sessió",
   "browse.login.finding": "Cercant el teu servidor…",
@@ -321,5 +322,13 @@
     "one": "{count} canal",
     "many": "{count} canals",
     "other": "{count} canals"
-  }
+  },
+  "browse.kind.other_videos": "Altres vídeos",
+  "browse.kind.videos": "Vídeos",
+  "browse.library.videos": {
+    "one": "{count} vídeo",
+    "many": "{count} vídeos",
+    "other": "{count} vídeos"
+  },
+  "browse.library.no_videos": "No hi ha vídeos a {library}"
 }

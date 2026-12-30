@@ -243,7 +243,7 @@ impl LibraryScreen {
         self.collections.hash(&mut h);
         self.listing.hash(&mut h);
         self.listed.code().hash(&mut h);
-        matches!(self.kind, SecKind::Movie).hash(&mut h);
+        self.kind.canon().hash(&mut h);
         self.switched.hash(&mut h);
         for section in directory.sections() {
             (section.sid.map(|sid| sid.raw()), section.key, section.row.title.as_str(), section.row.pinned).hash(&mut h);
