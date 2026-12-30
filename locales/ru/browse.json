@@ -91,7 +91,7 @@
   "browse.login.slow": "Это занимает больше времени, чем обычно.",
   "browse.login.title": "Вход в Plex",
   "browse.login.instructions": "Отсканируйте код камерой телефона или привяжите телевизор вручную, используя указанные здесь адрес и код.",
-  "browse.search.placeholder": "Поиск в медиатеке",
+  "browse.search.placeholder": "Поиск фильмов и сериалов",
   "browse.search.one_more": "ещё один символ",
   "browse.search.recents": "НЕДАВНИЕ ЗАПРОСЫ",
   "browse.search.clear": "Очистить историю поиска",

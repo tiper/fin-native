@@ -1784,6 +1784,29 @@ fn every_strip_destination_is_pressable_from_the_search_page() {
     }
 }
 
+/// **The scope line follows the publication's catalog flag**: the page prepared over a publication
+/// for a profile with a plex.tv account names Plex after the servers, and the same page re-prepared
+/// over one without names the servers alone, so a profile switch rebuilds the line.
+#[test]
+fn the_scope_line_names_plex_only_while_the_catalog_is_searched() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let _sids = shared_shelf(&mut fixture);
+    let mut screen = fixture.screen();
+    let mut budget = plx_ui::frame::Budget::default();
+    let mut line_over = |fixture: &Fixture, screen: &mut SearchScreen| {
+        <SearchScreen as plx_ui::screen::Screen<HostFixture>>::prepare(screen, &mut budget, &fixture.cx(None));
+        screen.render.scope_line_for_test().expect("a source is in scope")
+    };
+    let servers = line_over(&fixture, &mut screen);
+    assert!(!servers.contains("Plex"), "no account: the servers alone ({servers})");
+    fixture.search = fixture.store.snapshot_with_account_for_test();
+    let with_plex = line_over(&fixture, &mut screen);
+    assert!(with_plex.starts_with("Searching ") && with_plex.contains(" and Plex"), "{with_plex}");
+    fixture.capture();
+    assert_eq!(line_over(&fixture, &mut screen), servers, "signed out again: the servers alone");
+}
+
 // ---- the Plex catalog row (discussion #1659) -------------------------------------------------
 
 /// A catalog title the lane found that no server holds.

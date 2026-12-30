@@ -327,9 +327,11 @@ result count beside each heading. UP/DOWN moves between the zones and between sh
 walks a shelf, OK opens the item's detail page. ▲ from the field reaches the top strip; ◀ off the
 first pill reaches the profile chip, or the room button in a Watch Party room. **BACK returns to Home** — Search is a peer, not a page (§2.2).
 
-The line beside the field names the **scope** — which server or servers are being searched. Search
-covers the user's own servers and any shared with the account; Plex Discover / Watchlist catalog
-results are deliberately out of scope, by decision rather than by omission.
+The line beside the field names the **scope** — which server or servers are being searched, and,
+for a profile signed in with a Plex account, Plex's catalog too ("Searching Demo Library and Plex").
+Search covers the user's own servers and any shared with the account; for such a profile it also
+asks Plex's catalog and shows the titles no server holds as the last row, **Plex Catalog**
+(`docs/search.md`, "The Plex Catalog row"). The empty field reads *Search movies & shows*.
 
 *The figure searches the demo library's mock server, so its scope line names that server,
 "Demo Library".*
