@@ -11,6 +11,10 @@
 
 use plx_plex::plex::urlenc_str as enc;
 
+/// The Jellyfin types `translate::metadata` draws as films: films, and the standalone videos of a home video or
+/// music video library.
+pub(super) const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
+
 /// The item fields a listing (a shelf, a grid page) asks for: enough to draw a card and its
 /// progress, nothing that makes the server load people for every row. `Width` and `Height` are
 /// the item's own stored frame size, for the card's resolution mark; `MediaStreams` is the default
@@ -177,13 +181,13 @@ pub fn user_views(user_id: &str) -> String {
     format!("/UserViews?userId={}", enc(user_id))
 }
 
-/// Continue Watching: partly watched movies and episodes, most recent first; `parent_id` narrows
+/// Continue Watching: partly watched movies, videos and episodes, most recent first; `parent_id` narrows
 /// it to one library. The item types are spelled out because newer servers roll progress up to
 /// series and season folders and list those as resumable too. `total` asks the server to count
 /// the whole list, which a pager needs and a read of the list's head does not.
 pub fn resume(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
     let mut p = format!(
-        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes=Movie,Episode,Video&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
+        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes={MOVIE_TYPES},Episode&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
         enc(user_id),
         start.max(0),
         limit.max(1),
@@ -263,10 +267,11 @@ pub fn series_next_up(user_id: &str, series_id: &str) -> String {
 }
 
 /// Recently added in one library. Answers a bare JSON array, not a `QueryResult`.
-/// `hide_played` leaves out what the user has already watched.
+/// `hide_played` leaves out what the user has already watched. The types are named because a home video
+/// library otherwise answers its photos too, within the same `limit`.
 pub fn latest(user_id: &str, parent_id: &str, limit: i64, hide_played: bool) -> String {
     format!(
-        "/Items/Latest?userId={}&parentId={}&limit={}&fields={}&groupItems=true{}",
+        "/Items/Latest?userId={}&parentId={}&includeItemTypes={MOVIE_TYPES},Episode&limit={}&fields={}&groupItems=true{}",
         enc(user_id),
         enc(parent_id),
         limit.max(1),

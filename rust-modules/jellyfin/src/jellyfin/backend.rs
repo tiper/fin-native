@@ -14,7 +14,7 @@ use super::playlists;
 use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
-use super::paths::{self, SortBy};
+use super::paths::{self, SortBy, MOVIE_TYPES};
 use super::playback_info::{self, Encoders, Outcome};
 use super::transcode;
 use super::translate::{self, hubs};
@@ -765,7 +765,7 @@ pub enum HubKey<'a> {
     NextUp,
     /// The favourite episodes (Home's row).
     Favorites,
-    /// The favourite movies, shows and collections (the Favorites tab).
+    /// The favourite movies, videos, shows and collections (the Favorites tab).
     FavoriteTitles,
     Playlists,
     ResumeIn(i64),
@@ -860,11 +860,7 @@ fn sort_menu(item_types: &str) -> Meta {
 const SHOW_ORDER_SEASONS: &str = "show.titleSort,index";
 const SHOW_ORDER_EPISODES: &str = "show.titleSort,season.index,episode.index";
 
-/// The Jellyfin types a movie library's grid lists: its films, and the standalone videos a home
-/// video or music video library holds (`translate::metadata` draws them as films).
-const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
-
-/// The Jellyfin item types a library's grid lists: the library's own (`Movie`, `Series`), or the
+/// The Jellyfin item types a library's grid lists: the library's own ([`MOVIE_TYPES`], `Series`), or the
 /// listing its TYPE menu chose by Plex `type=` number (3 seasons, 4 episodes, 18 collections).
 fn grid_types(kind: &str, plex_type: Option<&str>) -> &'static str {
     match (plex_type, kind) {
@@ -933,16 +929,18 @@ impl Backend for Shared {
     }
     fn library_hubs(&self, section_key: i64, count: i64) -> Option<MediaContainer> {
         let c = self.0.client()?;
-        let kind = c.library_kind(section_key)?;
+        let library = c.library(section_key)?;
+        let kind = library.kind.as_str();
         let size = if count > 0 { count } else { HOME_SHELF_SIZE };
         let shows = kind == "show";
+        let films = kind == "movie" && !library.is_other_videos();
         // Every shelf asked for at once, in the order Jellyfin's own clients show them: Continue
         // Watching, Next Up (shows), Recently Added, the suggestion rows (films), Favorites.
         let (resume, next_up, latest, suggested, favorites) = std::thread::scope(|s| {
             let resume = beside(s, "jf-hub", || c.continue_watching_in(section_key, 0, size));
             let next_up = beside(s, "jf-hub", || shows.then(|| c.next_up_in(section_key, 0, size)).flatten());
             let latest = beside(s, "jf-hub", || c.latest(section_key, size));
-            let suggested = beside(s, "jf-hub", || (kind == "movie").then(|| c.recommendations(section_key, size)).flatten());
+            let suggested = beside(s, "jf-hub", || films.then(|| c.recommendations(section_key, size)).flatten());
             // The last one asked on this thread, while the others are out.
             let favorites = c.favorites_in(section_key, 0, size);
             (resume.finish(), next_up.finish(), latest.finish(), suggested.finish(), favorites)
@@ -950,7 +948,7 @@ impl Backend for Shared {
         // A library none of whose requests answered is not one with nothing in it; and once a page has been
         // read whole, one that loses a shelf is a failure, which keeps what the page shows.
         let any = resume.is_some() || latest.is_some() || favorites.is_some() || next_up.is_some() || suggested.is_some();
-        let whole = resume.is_some() && latest.is_some() && favorites.is_some() && (!shows || next_up.is_some()) && (kind != "movie" || suggested.is_some());
+        let whole = resume.is_some() && latest.is_some() && favorites.is_some() && (!shows || next_up.is_some()) && (!films || suggested.is_some());
         if !any || !c.settled(&format!("library/{section_key}"), whole) {
             return None;
         }
@@ -1868,6 +1866,32 @@ mod resume_tests {
         assert_eq!(related_of_film(200, 404), hubs(&["similar"]), "a server before 12");
         assert_eq!(related_of_film(500, 200), hubs(&["collection.related"]));
         assert_eq!(related_of_film(500, 404), None, "nothing answered: the page can ask again");
+    }
+
+    /// A video library's page asks for no film suggestions, and stands without them.
+    #[test]
+    fn a_video_librarys_page_has_no_film_suggestions() {
+        use super::Backend;
+        let _serial = plx_base::testlock::serial();
+        let asked_for = |collection_type| {
+            let films = r#"{"Items":[{"Id":"f1","Name":"One","Type":"Movie"}],"TotalRecordCount":1}"#;
+            let views = match collection_type {
+                "movies" => r#"{"Items":[{"Id":"lib","Name":"L","Type":"CollectionFolder","CollectionType":"movies"}]}"#,
+                _ => r#"{"Items":[{"Id":"lib","Name":"L","Type":"CollectionFolder","CollectionType":"homevideos"}]}"#,
+            };
+            let (backend, server) = answering(vec![
+                ("/UserViews", 200, views),
+                ("/UserItems/Resume", 200, films),
+                ("/Items/Latest", 200, r#"[{"Id":"f1","Name":"One","Type":"Movie"}]"#),
+                ("/Movies/Recommendations", 200, "[]"),
+                ("/Items?", 200, films),
+            ]);
+            let shelves = backend.library_hubs(1, 0).unwrap().hub.len();
+            let suggestions = server.log.lock().unwrap().iter().any(|(path, ..)| path.starts_with("/Movies/Recommendations"));
+            (shelves, suggestions)
+        };
+        assert_eq!(asked_for("movies"), (3, true));
+        assert_eq!(asked_for("homevideos"), (3, false));
     }
 
     /// The verdict hook's answer for `film`, whose one source has a structured id, when the server

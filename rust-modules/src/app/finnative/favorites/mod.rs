@@ -1,4 +1,4 @@
-//! **The Favorites tab**: the Watchlist's page over the user's favourite movies, shows and collections. A
+//! **The Favorites tab**: the Watchlist's page over the user's favourite movies, videos, shows and collections. A
 //! Jellyfin server has no plex.tv list, so while its backend is installed `app/watchlist.rs` hands
 //! the page's feed and its requests here. The page, its Sort & Filter menu and its motion are
 //! upstream's; the list is [`list::FavoritesList`], which performs no IO.

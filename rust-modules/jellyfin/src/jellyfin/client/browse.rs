@@ -1,6 +1,7 @@
 //! Libraries, Home's shelves, library grids, people and search.
 
 use super::*;
+use super::paths::MOVIE_TYPES;
 
 /// How many names [`JfClient::library_letters`] reads at a time: a long library is read in pages, so
 /// a slow server answers each within an ordinary request's limit.
@@ -22,11 +23,16 @@ impl JfClient {
         Some(translate::sections(&views, &self.sections))
     }
 
-    /// A library's model type (`movie`, `show`, ...) from the last listing of the libraries,
-    /// listing them again when that one does not have it (or there was none).
+    /// A library from the last listing of the libraries, listing them again when that one does not
+    /// have it (or there was none).
+    pub fn library(&self, section_key: i64) -> Option<LibrarySection> {
+        let find = |c: MediaContainer| c.directory.into_iter().find(|d| d.key.parse() == Ok(section_key));
+        self.libraries_recent(Duration::MAX).and_then(find).or_else(|| self.libraries_recent(FRESH).and_then(find))
+    }
+
+    /// A library's model type (`movie`, `show`, ...).
     pub fn library_kind(&self, section_key: i64) -> Option<String> {
-        let kind_in = |c: MediaContainer| c.directory.into_iter().find(|d| d.key.parse() == Ok(section_key)).map(|d| d.kind);
-        self.libraries_recent(Duration::MAX).and_then(kind_in).or_else(|| self.libraries_recent(FRESH).and_then(kind_in))
+        self.library(section_key).map(|l| l.kind)
     }
 
 
@@ -104,21 +110,22 @@ impl JfClient {
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
-    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, shows
-    /// and collections are the Favorites tab's ([`Self::favorite_titles`]).
+    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, videos,
+    /// shows and collections are the Favorites tab's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
         self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films, shows and collections the user marked as favourites, across every library, the newest
-    /// on the server first: the Favorites tab's grid.
+    /// The films, videos, shows and collections the user marked as favourites, across every library,
+    /// the newest on the server first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Series,BoxSet", SortBy::DateCreated, start, size)
+        self.favorites_under(None, &format!("{MOVIE_TYPES},Series,BoxSet"), SortBy::DateCreated, start, size)
     }
 
-    /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
+    /// [`Self::favorites`] of one library, with its films, videos and shows too: a library's own
+    /// Favorites row.
     pub fn favorites_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Series,Episode", SortBy::Title, start, size)
+        self.favorites_under(Some(&self.section_guid(section_key)?), &format!("{MOVIE_TYPES},Series,Episode"), SortBy::Title, start, size)
     }
 
     fn favorites_under(&self, parent: Option<&str>, item_types: &str, sort: SortBy, start: i64, size: i64) -> Option<MediaContainer> {
@@ -168,7 +175,7 @@ impl JfClient {
     }
 
     /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, a shelf for each favorite
-    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie and TV library,
+    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie, TV and video library,
     /// then Playlists. The libraries stand in the order the user arranged their views (`OrderedViews`),
     /// without those they excluded from Latest (`LatestItemsExcludes`) and, if they hide watched content
     /// (`HidePlayedInLatest`), without what they've watched. A shelf that comes back empty is left out;
@@ -255,8 +262,9 @@ impl JfClient {
         Some((shelves, whole && now.is_some()))
     }
 
-    /// The Recently Added shelves Home shows: one for each of `libs` that holds films or shows, as
-    /// `config` orders and excludes them.
+    /// The Recently Added shelves Home shows: one for each of `libs` that holds films, shows or videos,
+    /// as `config` orders and excludes them. A video library's is known by its own number, so it is
+    /// titled by the library's name and never as the Movies one.
     fn latest_wanted(&self, libs: &MediaContainer, config: &UserHomeConfig) -> LatestWanted {
         let excluded: HashSet<String> = config.latest_items_excludes.iter().map(|g| normalize(g)).collect();
         let rank = |lib: &LibrarySection| {
@@ -270,8 +278,9 @@ impl JfClient {
             .filter(|lib| !excluded.contains(&self.sections.guid(lib.key.parse().unwrap_or_default()).unwrap_or_default()))
             .filter_map(|lib| {
                 let id = match lib.kind.as_str() {
-                    "movie" => "home.movies.recent",
-                    "show" => "home.television.recent",
+                    "movie" if lib.is_other_videos() => format!("movie.recentlyadded.{}", lib.key),
+                    "movie" => "home.movies.recent".into(),
+                    "show" => "home.television.recent".into(),
                     _ => return None,
                 };
                 Some((id, lib.key.parse().ok()?, lib.title.clone()))
@@ -319,8 +328,8 @@ impl JfClient {
         Some(hubs)
     }
 
-    /// A library's grid, one page (`Client::section_items_query`). Movies list movies; TV
-    /// libraries list shows.
+    /// A library's grid, one page (`Client::section_items_query`). Movie libraries list
+    /// films, video libraries videos and TV libraries shows.
     pub fn library_items(&self, section_key: i64, q: &LibraryPage<'_>) -> Option<MediaContainer> {
         let guid = self.section_guid(section_key)?;
         self.listing(&paths::items(self.user_id(), &grid_query(&guid, q)), Some(&guid))
@@ -356,7 +365,7 @@ impl JfClient {
         Some(translate::genre_rows(&page))
     }
 
-    /// Every film and show a person appears in, across every library, newest first
+    /// Every film, video and show a person appears in, across every library, newest first
     /// (`Client::person_media`). `person_id` is the person's id, the cast row's `tag_key`. Each
     /// title comes with its provider ids: its identity, which the Filmography page matches a
     /// credit to the library by.
@@ -372,7 +381,7 @@ impl JfClient {
             self.user_id(),
             &ItemsQuery {
                 person_ids: Some(person_id),
-                include_item_types: Some("Movie,Series"),
+                include_item_types: Some(&format!("{MOVIE_TYPES},Series")),
                 recursive: true,
                 sort_by: Some(paths::SortBy::PremiereDate),
                 descending: true,
@@ -506,7 +515,7 @@ fn mixed_hub(id: &str, title: &str, key: &str, items: MediaContainer) -> Hub {
 /// The Recently Added shelves of a Home: each one's hub id, library key and library title, in order.
 #[derive(PartialEq)]
 struct LatestWanted {
-    shelves: Vec<(&'static str, i64, String)>,
+    shelves: Vec<(String, i64, String)>,
     hide_played: bool,
 }
 

@@ -664,7 +664,7 @@ pub struct PlaybackReport<'a> {
 /// One page of a library grid.
 #[derive(Clone, Debug)]
 pub struct LibraryPage<'a> {
-    /// `Movie` for a movie library, `Series` for a TV library, or the listing the library's TYPE
+    /// [`paths::MOVIE_TYPES`] for a movie or video library, `Series` for a TV library, or the listing the library's TYPE
     /// menu chose: `Season`, `Episode` or `BoxSet`.
     pub item_types: &'a str,
     pub sort_by: SortBy,

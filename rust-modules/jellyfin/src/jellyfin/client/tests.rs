@@ -309,8 +309,8 @@ fn a_slow_answer_does_not_hold_the_others_back() {
     assert_eq!(answers, [true; 4]);
 }
 
-/// The Favorites page lists the films, shows and collections marked as favourites across every library,
-/// and a library's own row its films, shows and episodes.
+/// The Favorites page lists the films, videos, shows and collections marked as favourites across every
+/// library, and a library's own row its films, videos, shows and episodes.
 #[test]
 fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     let (c, fake) = signed_in(vec![
@@ -322,9 +322,9 @@ fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     assert!(c.favorites_in(1, 0, 24).is_some());
     let log = fake.log.lock().unwrap();
     let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
-    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
+    assert!(asked[0].contains("includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
     assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
-    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CSeries%2CEpisode&"), "{}", asked[1]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries%2CEpisode&"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,
@@ -790,7 +790,7 @@ fn a_persons_films_and_shows_come_from_every_library() {
     let rows: Vec<_> = mc.metadata.iter().map(|m| (m.rating_key.as_str(), m.kind.as_str())).collect();
     assert_eq!(rows, [("m1", "movie"), ("s1", "show")]);
     let path = &fake.log.lock().unwrap()[0].0;
-    for part in ["personIds=p1", "includeItemTypes=Movie%2CSeries", "recursive=true", "sortOrder=Descending"] {
+    for part in ["personIds=p1", "includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries", "recursive=true", "sortOrder=Descending"] {
         assert!(path.contains(part), "{part} in {path}");
     }
 }

@@ -76,6 +76,9 @@ id as `parentId`, though none names it as its parent. `--favorite-collections 3,
 per number, holding that many films (the generated library grows to hold them; `--titles` does not, so there
 it holds at most the titles given), each a favourite of the user's; without it none is.
 
+Videos: `--home-videos N` and `--music-videos N` each add a library, of N home videos or N music videos.
+The home videos sit among 40 newer photos, as a phone's do.
+
 Another client of the same user: `POST /_mock/favorite?item=ID` (`&on=0` to take it off; no token) marks a
 favourite as one would, and the socket carries the `UserDataChanged` every mark sends, the app's own included.
 
@@ -115,6 +118,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TICKS = 10_000_000  # Jellyfin's ticks per second
 EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated item date is an offset from it
+FILMS = ("Movie", "Video", "MusicVideo")
+PLAYABLE = (*FILMS, "Episode")  # the types that play, as against those that hold others
 QUICK_CONNECT_CODE = "123456"
 AUTH_PARAM = re.compile(r'(\w+)="([^"]*)"')  # one `Name="value"` of an Authorization header
 SERVER_VERSION = "12.0.0"
@@ -203,7 +208,8 @@ class Library:
 
     def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3",
-                 utc_offset: float = 0, titles: tuple[str, ...] = (), favorite_collections: tuple[int, ...] = ()) -> None:
+                 utc_offset: float = 0, titles: tuple[str, ...] = (), favorite_collections: tuple[int, ...] = (),
+                 home_videos: int = 0, music_videos: int = 0) -> None:
         if titles:
             movies = series = len(titles)
         else:
@@ -259,6 +265,18 @@ class Library:
                                "SeriesPrimaryImageTag": ser["ImageTags"]["Primary"],
                                "ParentBackdropItemId": ser["Id"],
                                "ParentBackdropImageTags": ser["BackdropImageTags"]})
+
+        for collection_type, kind, count in (("homevideos", "Video", home_videos), ("musicvideos", "MusicVideo", music_videos)):
+            if count:
+                view = self._add({"Id": w.id(f"view:{collection_type}"), "Name": w.word(f"view:{collection_type}"),
+                                  "Type": "CollectionFolder", "CollectionType": collection_type})
+                for v in range(count):
+                    label = f"{kind}{v}"
+                    self._add(self._video(label, kind, view, minutes=w.number(label, 1, 20), created=EPOCH + v * 86_400, year=2020))
+        if home_videos:  # a phone's camera roll: its photos are newer than its videos
+            for p in range(40):
+                self._add({"Id": w.id(f"photo{p}"), "Name": w.word(f"photo{p}"), "Type": "Photo", "MediaType": "Photo",
+                           "ParentId": w.id("view:homevideos"), "DateCreated": iso(EPOCH + (home_videos + p) * 86_400), "ImageTags": {}})
 
         self.channels = []
         for c in range(3):
@@ -331,7 +349,7 @@ class Library:
         entries = self.playlists[playlist_id]
         # a show or a season adds its episodes, as the server does
         ids = [leaf for i in ids if i in self.items
-               for leaf in ([i] if self.items[i]["Type"] in ("Movie", "Episode") else [e["Id"] for e in self.leaves(i)])]
+               for leaf in ([i] if self.items[i]["Type"] in PLAYABLE else [e["Id"] for e in self.leaves(i)])]
         entries.extend((self.w._hex(f"entry:{playlist_id}:{len(entries) + n}:{i}", 32), i) for n, i in enumerate(ids))
 
     def add_collections(self, movies: list[str], series: list[str]) -> None:
@@ -400,13 +418,13 @@ class Library:
         return out
 
     def leaves(self, parent_id: str) -> list[dict]:
-        return [i for i in self.descendants(parent_id) if i["Type"] in ("Movie", "Episode")]
+        return [i for i in self.descendants(parent_id) if i["Type"] in PLAYABLE]
 
     def episodes(self, series_id: str) -> list[dict]:
         return [i for i in self.descendants(series_id) if i["Type"] == "Episode"]
 
     def views(self) -> list[dict]:
-        return [self.view(self.movies_view["Id"]), self.view(self.shows_view["Id"])]
+        return [self.view(i) for i in self.order if self.items[i]["Type"] == "CollectionFolder"]
 
 
 def page(items: list[dict], start: int, limit: int | None) -> dict:
@@ -438,9 +456,11 @@ class MockJellyfin:
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
                  token_device: str = "", utc_offset: float = 0, playback_error: str = "",
                  titles: tuple[str, ...] = (), server_version: str = SERVER_VERSION,
-                 favorite_collections: tuple[int, ...] = (), video_transcoding: bool = True) -> None:
+                 favorite_collections: tuple[int, ...] = (), video_transcoding: bool = True,
+                 home_videos: int = 0, music_videos: int = 0) -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset,
-                           titles=titles, favorite_collections=favorite_collections)
+                           titles=titles, favorite_collections=favorite_collections,
+                           home_videos=home_videos, music_videos=music_videos)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -835,7 +855,10 @@ class MockJellyfin:
         parent = first(q, "parentId")
         limit = int(first(q, "limit", "16") or 16)
         hide = first(q, "isPlayed").lower() == "false"
-        pool = [i for i in lib.descendants(parent) if i["Type"] in ("Movie", "Series")] if parent else []
+        kinds = {t for t in first(q, "includeItemTypes").split(",") if t} or {*PLAYABLE, "Photo"}
+        if "Episode" in kinds:  # its episodes come grouped, as the show
+            kinds = kinds - {"Episode"} | {"Series"}
+        pool = [i for i in lib.descendants(parent) if i["Type"] in kinds] if parent else []
         if hide:
             pool = [i for i in pool if not lib.data(i["Id"])["Played"]]
         pool.sort(key=lambda i: i.get("DateCreated", ""), reverse=True)
@@ -1399,13 +1422,16 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"the version it reports; before {COLLECTIONS_OF_ITEM_SINCE}, /Items/{{id}}/Collections answers 404")
     ap.add_argument("--favorite-collections", type=lambda v: tuple(int(n) for n in v.split(",") if n), default=(),
                     metavar="N,N", help="one more collection per number, holding that many films, each a favourite")
+    ap.add_argument("--home-videos", type=int, default=0, metavar="N",
+                    help="one more library, of N home videos")
+    ap.add_argument("--music-videos", type=int, default=0, metavar="N", help="one more library, of N music videos")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
                        a.token_device, a.utc_offset, a.playback_error, a.titles, a.server_version, a.favorite_collections,
-                       not a.no_video_transcoding)
+                       not a.no_video_transcoding, a.home_videos, a.music_videos)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

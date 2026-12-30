@@ -75,7 +75,8 @@ pub fn kind_of(jf_type: &str) -> Option<&'static str> {
 /// The `collectionSort` a playlist states: its owner's own order (the Collection page's "Custom").
 const PLAYLIST_ORDER: i64 = 2;
 
-/// The library type the app keys its screens on, from a view's `CollectionType`.
+/// A view's section type, from its `CollectionType`. Home and music videos are `movie`, as Plex's
+/// Other Videos are; [`filed_by`] tells them apart.
 pub fn section_kind(collection_type: Option<&str>) -> &'static str {
     match collection_type.unwrap_or("") {
         "movies" | "homevideos" | "musicvideos" => "movie",
@@ -88,18 +89,31 @@ pub fn section_kind(collection_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The Plex agent and scanner that tell a library of home or music videos from one of films
+/// (`LibrarySection::is_other_videos`); empty for every other view.
+fn filed_by(collection_type: Option<&str>) -> (&'static str, &'static str) {
+    match collection_type {
+        Some("homevideos" | "musicvideos") => ("tv.plex.agents.none", "Plex Video Files"),
+        _ => ("", ""),
+    }
+}
+
 /// The user's libraries as sections. Views of kinds FinNative v1 doesn't browse (music, photos,
 /// live TV, playlists) are kept, so the caller can decide whether to list them greyed out.
 pub fn sections(views: &QueryResult<BaseItemDto>, ids: &SectionIds) -> MediaContainer {
     let directory: Vec<LibrarySection> = views
         .items
         .iter()
-        .map(|v| LibrarySection {
-            key: ids.key(&v.id).to_string(),
-            kind: section_kind(v.collection_type.as_deref()).to_string(),
-            title: v.name.clone(),
-            size: v.child_count.unwrap_or(0),
-            ..Default::default()
+        .map(|v| {
+            let (agent, scanner) = filed_by(v.collection_type.as_deref());
+            LibrarySection {
+                key: ids.key(&v.id).to_string(),
+                kind: section_kind(v.collection_type.as_deref()).to_string(),
+                title: v.name.clone(),
+                size: v.child_count.unwrap_or(0),
+                agent: agent.to_string(),
+                scanner: scanner.to_string(),
+            }
         })
         .collect();
     MediaContainer {
@@ -194,8 +208,8 @@ fn first_letter(name: &str) -> Option<char> {
     letter.to_uppercase().next().filter(|letter| letter.is_alphabetic())
 }
 
-/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies, shows
-/// and collections.
+/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies, videos,
+/// shows and collections.
 pub const FAVORITE_TITLES: &str = "favorites/titles";
 
 /// A bare array (`/Items/Latest`, `/Items/{id}/SpecialFeatures`) as a container.
@@ -1301,6 +1315,22 @@ mod tests {
         assert_eq!(got, [("1", "movie", "Movies"), ("2", "show", "Shows"), ("3", "artist", "Music")]);
         assert_eq!(c.directory[0].size, 300);
         assert_eq!(ids.guid(2).as_deref(), Some("t"));
+    }
+
+    /// Home and music videos go to the Videos tab; films, shows and the rest stay where they were.
+    #[test]
+    fn home_and_music_video_libraries_are_other_videos() {
+        let filed = |collection_type: &str| {
+            let views: QueryResult<BaseItemDto> = serde_json::from_str(&format!(
+                r#"{{"Items":[{{"Id":"v","Name":"n","Type":"CollectionFolder","CollectionType":"{collection_type}"}}]}}"#
+            ))
+            .unwrap();
+            sections(&views, &SectionIds::new()).directory[0].is_other_videos()
+        };
+        assert!(filed("homevideos") && filed("musicvideos"));
+        for other in ["movies", "tvshows", "music", "boxsets", "photos", "livetv", ""] {
+            assert!(!filed(other), "{other}");
+        }
     }
 
     #[test]
