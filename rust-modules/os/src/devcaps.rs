@@ -1365,7 +1365,7 @@ pub fn audio_codec_id(codec: &str) -> Cow<'_, str> {
         return Cow::Owned(audio_codec_id(&codec.to_ascii_lowercase()).into_owned());
     }
     match codec {
-        "dca" | "dca-ma" | "dca_ma" | "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dts:x" | "dtsx" => Cow::Borrowed("dts"),
+        "dca" | "dca-ma" | "dca_ma" | "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dts_hd_ma" | "dts-hd-ma" | "dts:x" | "dtsx" => Cow::Borrowed("dts"),
         "ec-3" => Cow::Borrowed("eac3"),
         // Every LPCM flavour the bundled FFmpeg decodes is one codec to the planner: PMS names the
         // media's `pcm` and the stream's `pcm_s16le`, `pcm_s24le`, … The flavour is the demuxer's
@@ -3690,7 +3690,10 @@ rank=0\n";
         assert!(hbr.receiver_takes("dtsma", 8, 48_000, true));
         assert_eq!(audio_codec_id("dtshd"), "dts");
         assert_eq!(audio_codec_id("DTSMA"), "dts");
-        for alias in ["dca-ma", "dca_ma", "DCA-MA", "dts-hd", "dts_hd", "dts-ma", "dts_ma", "dts:x", "dtsx"] {
+        for alias in [
+            "dca-ma", "dca_ma", "DCA-MA", "dts-hd", "dts_hd", "dts-ma", "dts_ma", "dts_hd_ma",
+            "dts-hd-ma", "DTS_HD_MA", "DTS-HD-MA", "dts:x", "dtsx",
+        ] {
             assert_eq!(audio_codec_id(alias), "dts", "alias {alias:?} must map to dts");
         }
         assert!(!hbr.receiver_takes("dca", 8, 96_000, false), "96 kHz plain DTS without EXSS stays refused");
