@@ -902,6 +902,7 @@ pub struct Stream {
     /// Delivery path — present ONLY on external/sidecar streams (a downloaded .srt has
     /// key=/library/streams/{id}; embedded container streams carry no key). The client
     /// renderer uses this to exclude sidecars from the embedded-subtitle mapping.
+    /// An [`extracted`](Self::extracted) track has a key too, and that mapping still counts it.
     #[serde(default)]
     pub key: String,
     /// The container's own text track, keyed as the file its server extracts from it: drawn as a

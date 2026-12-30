@@ -970,13 +970,14 @@ pub struct Stream {
     /// external/sidecar stream (downloaded .srt etc. — NOT inside the container). The DEMUXER
     /// cannot reach it; on direct play a TEXT sidecar is fetched and drawn by `player::sidecar`
     /// instead ([`Stream::sidecar_renderable`]), and a transcode burns it.
+    /// An [`extracted`](Self::extracted) track is external too, though the container holds it.
     pub external: bool,
-    /// An `external` track the container holds too ([`plx_plex::plex::Stream::extracted`]), so
-    /// [`sub_render_ordinal`] counts it among the tracks the demuxer enumerates.
+    /// An `external` track the container holds too ([`plx_plex::plex::Stream::extracted`]).
     #[serde(default, skip_serializing_if = "is_false")]
     pub extracted: bool,
     /// PMS `Stream.key` — the sidecar's delivery path (`/library/streams/{id}`). Empty for every
-    /// embedded stream, which is exactly how `external` is derived.
+    /// embedded stream, which is exactly how `external` is derived (an [`extracted`](Self::extracted)
+    /// one has a key, and is `external` for it).
     pub key: String,
     /// PMS `Stream.selected` — the server's CURRENT pick for this part, i.e. the track a user
     /// chose on ANY Plex client (phone, web, another TV) and the one `select_streams` writes.
@@ -1006,6 +1007,11 @@ pub(crate) fn is_zero(n: &i64) -> bool {
 }
 
 impl Stream {
+    /// Is this one of the container's own tracks, which the demuxer enumerates?
+    pub fn in_container(&self) -> bool {
+        !self.external || self.extracted
+    }
+
     /// Can the CLIENT draw this sidecar on direct play? Only a TEXT format: `player::sidecar`
     /// preserves ASS/SSA scripts for native styled rendering and asks PMS for other formats
     /// as UTF-8 SubRip (with SubRip/WebVTT parsing fallbacks). An image sidecar
@@ -2786,7 +2792,7 @@ fn convert_streams(streams: &[plx_plex::plex::Stream]) -> Streams {
             forced: s.forced != 0,
             default: s.is_default != 0,
             title: s.title.clone(),
-            // embedded container streams carry no delivery key; sidecars do
+            // embedded container streams carry no delivery key; sidecars do (and extracted tracks)
             external: s.stream_type == 3 && !s.key.is_empty(),
             extracted: s.extracted,
             key: s.key.clone(),
@@ -3621,7 +3627,7 @@ pub fn sub_render_ordinal(subs: &[Stream], i: usize) -> i32 {
     let me = (s0.index, i);
     subs.iter()
         .enumerate()
-        .filter(|(j, s)| (!s.external || s.extracted) && (s.index, *j) < me)
+        .filter(|(j, s)| s.in_container() && (s.index, *j) < me)
         .count() as i32
 }
 
