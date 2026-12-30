@@ -34,6 +34,8 @@ From `ui/CLAUDE.md` rule 1, enforced in `rust-modules/ui/src/theme.rs`:
 No raw colour literal, anywhere. Need a shade that does not exist? Add a role with a doc line saying
 what job it does. The two layers mirror the external PlxNative Design System project
 (`tokens/primitives.css` plus `tokens/colors.css`), so a palette decision is one edit in each place.
+For web mock-ups, `cargo run -p plx_ui --example design_tokens_css` prints the roles and the size,
+space and layout scales as CSS custom properties, from the compiled values.
 
 ## Size is a scale
 

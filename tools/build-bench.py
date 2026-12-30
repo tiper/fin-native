@@ -272,14 +272,32 @@ def parse_swap_pct(swapusage: str) -> float | None:
     return round(100.0 * used / total, 1) if total > 0 else 0.0
 
 
+def parse_proc_meminfo_swap_pct(meminfo: str) -> float | None:
+    """`/proc/meminfo` (`SwapTotal:` / `SwapFree:` in kB) -> used / total in percent."""
+    tot = re.search(r"^SwapTotal:\s*(\d+)\s*kB", meminfo, re.M)
+    free = re.search(r"^SwapFree:\s*(\d+)\s*kB", meminfo, re.M)
+    if not tot or not free:
+        return None
+    total, avail = int(tot.group(1)), int(free.group(1))
+    if total <= 0:
+        return 0.0
+    used = max(0, total - avail)
+    return round(100.0 * used / total, 1)
+
+
 def sample_machine(env: dict[str, str]) -> dict:
     def out(*cmd: str) -> str:
         try:
             return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20).stdout
         except (OSError, subprocess.SubprocessError):
             return ""
-    return {"load1": parse_load(out("uptime")),
-            "swap_used_pct": parse_swap_pct(out("sysctl", "-n", "vm.swapusage"))}
+    swap = parse_swap_pct(out("sysctl", "-n", "vm.swapusage"))
+    if swap is None and platform.system() == "Linux":
+        try:
+            swap = parse_proc_meminfo_swap_pct(Path("/proc/meminfo").read_text(errors="replace"))
+        except OSError:
+            swap = None
+    return {"load1": parse_load(out("uptime")), "swap_used_pct": swap}
 
 
 def noise_warnings(state: dict, cores: int) -> list[str]:
@@ -824,6 +842,12 @@ def host_info(cores: int) -> dict:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             cpu = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
                                  text=True, timeout=10).stdout.strip()
+    elif platform.system() == "Linux":
+        with contextlib.suppress(OSError):
+            for line in Path("/proc/cpuinfo").read_text(errors="replace").splitlines():
+                if line.startswith("model name") and ":" in line:
+                    cpu = line.split(":", 1)[1].strip()
+                    break
     return {"os": f"{platform.system()} {platform.release()}", "machine": cpu or platform.machine(),
             "cores": cores}
 

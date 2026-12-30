@@ -101,6 +101,7 @@
   "browse.search.results": "VÝSLEDKY HLEDÁNÍ",
   "browse.search.your_server": "váš server",
   "browse.search.shared_server": "sdílený server",
+  "browse.search.catalog": "Katalog Plex",
   "browse.home.loading": "Načítání vaší knihovny…",
   "browse.login.failed": "Přihlášení se nezdařilo",
   "browse.login.finding": "Vyhledávání vašeho serveru…",
@@ -334,5 +335,14 @@
     "few": "{count} kanály",
     "many": "{count} kanálu",
     "other": "{count} kanálů"
-  }
+  },
+  "browse.kind.other_videos": "Ostatní videa",
+  "browse.kind.videos": "Videa",
+  "browse.library.videos": {
+    "one": "{count} video",
+    "few": "{count} videa",
+    "many": "{count} videa",
+    "other": "{count} videí"
+  },
+  "browse.library.no_videos": "V knihovně {library} nejsou žádná videa"
 }

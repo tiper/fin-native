@@ -50,20 +50,25 @@ pub enum Scope<'a> {
 }
 
 /// The per-library Recently Added hub identifiers' prefixes (`movie.recentlyadded.<id>`,
-/// `show.recentlyadded.<id>`, `tv.recentlyadded.<id>`): the ONE list, read by
+/// `show.recentlyadded.<id>`, `tv.recentlyadded.<id>`, `video.recent.<id>`): the ONE list, read by
 /// [`is_recently_added_hub`] here and by `library_order::hub_library`, which parses the library out
 /// of the same identifiers.
-pub const PER_LIBRARY_PREFIXES: [&str; 3] = ["movie.recentlyadded.", "show.recentlyadded.", "tv.recentlyadded."];
+pub const PER_LIBRARY_PREFIXES: [&str; 4] = [
+    "movie.recentlyadded.",
+    "show.recentlyadded.",
+    "tv.recentlyadded.",
+    "video.recent.",
+];
 
 /// The "Recently Added" hubIdentifier family: the whole-server `home.*.recent` hubs AND the
-/// per-library `movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>`
-/// ones (`docs/plex-openapi.json`: `movie.recentlyadded.1` → "Recently Added in Movies" on Home,
-/// plain "Recently Added" on a section's own `/hubs/sections/{id}` — see [`Scope`]). They are the
-/// same shape, not two: `home_keeps_recently_added_rows_for_two_same_type_libraries`
-/// (`pms_multi_source_merge_tests.rs`) measured PMS minting a SEPARATE `home.television.recent`
-/// hub per TV library, with the library's name folded into `title` ("Recently Added in TV" vs
-/// "…in TV HDR") — a whole-server hub only when a household happens to own exactly one library
-/// of that type.
+/// per-library `movie.recentlyadded.<id>` / `show.recentlyadded.<id>` / `tv.recentlyadded.<id>` /
+/// `video.recent.<id>` ones (`docs/plex-openapi.json`: `movie.recentlyadded.1` → "Recently Added
+/// in Movies" on Home, plain "Recently Added" on a section's own `/hubs/sections/{id}` — see
+/// [`Scope`]). They are the same shape, not two:
+/// `home_keeps_recently_added_rows_for_two_same_type_libraries` (`pms_multi_source_merge_tests.rs`)
+/// measured PMS minting a SEPARATE `home.television.recent` hub per TV library, with the library's
+/// name folded into `title` ("Recently Added in TV" vs "…in TV HDR") — a whole-server hub only
+/// when a household happens to own exactly one library of that type.
 pub fn is_recently_added_hub(hub_identifier: &str) -> bool {
     const WHOLE_SERVER: [&str; 5] = [
         "home.movies.recent",
@@ -126,5 +131,40 @@ pub fn localized_hub_title(scope: Scope<'_>, hub_identifier: &str, pms_title: &s
         (Scope::Home { .. }, "home.ondeck" | "home.onDeck") => msg::browse_home_hub_on_deck().to_string(),
         (Scope::Home { .. }, "home.playlists") => msg::browse_home_hub_recent_playlists().to_string(),
         _ => pms_title.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A library's own `video.recent.<id>` shelf (the Other Videos family: Plex names it `video.*`,
+    /// not `movie.recentlyadded.*`) is worded by the catalogue like its sibling families. Otherwise
+    /// the server's partially localised title shows (`be` is the known weak case, issue #12).
+    #[test]
+    fn video_recent_section_hub_is_titled_by_the_catalogue() {
+        let _guard = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+        assert!(is_recently_added_hub("video.recent.3"));
+        assert_eq!(
+            localized_hub_title(Scope::Section, "video.recent.3", "Kürzlich hinzugefügt!"),
+            msg::browse_library_hub_recently_added(),
+            "the server's own wording is replaced inside the library"
+        );
+        assert_eq!(
+            localized_hub_title(Scope::Home { library: "Home Clips", identifier_is_unique: true }, "video.recent.3", "x"),
+            msg::browse_home_hub_recently_added_in("Home Clips"),
+            "on Home it is the per-library form, there being no per-type one"
+        );
+        assert!(!is_recently_added_hub("video.inprogress.3") && !is_recently_added_hub("video.unwatched.random.3"));
+    }
+
+    /// The whole-server hub keeps its per-type wording.
+    #[test]
+    fn the_whole_server_videos_hub_keeps_its_per_type_title() {
+        let _guard = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+        assert_eq!(
+            localized_hub_title(Scope::Home { library: "Home Clips", identifier_is_unique: true }, "home.videos.recent", "x"),
+            msg::browse_home_hub_recently_added_videos()
+        );
     }
 }

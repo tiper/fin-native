@@ -380,7 +380,7 @@ fn server_selected_external_srt_is_enhanced_remux_sidecar_unaffected() {
     // made a freshly searched subtitle 404 at the next playback start (docs/pms-api.md, 2026-10-06).
     assert_eq!(selection_subtitles(&r.requests), vec!["77"], "{:?}", r.requests);
     assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "the wire says the app draws it: {}", r.plan.url);
-    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("0"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), None, "{}", r.plan.url);
     assert_eq!(r.plan.sub_sid, 77, "the sidecar stays the session's subtitle");
     plx_plex::plex::reset_servers_for_test();
 }
@@ -548,7 +548,7 @@ fn cold_start_whose_selection_put_failed_asks_for_no_carried_track() {
     assert_eq!(r.plan.sub_render_ordinal, Some(0), "the app still draws the track");
     assert_eq!(r.plan.asked_carried_ordinal, None, "and the open is told of no carried one");
     assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
-    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("0"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), None, "{}", r.plan.url);
     assert_eq!(selection_subtitles(&r.requests), vec!["9"], "fixture: the PUT was sent: {:?}", r.requests);
     plx_plex::plex::reset_servers_for_test();
 }
@@ -1142,7 +1142,7 @@ fn cold_start_over_the_bound_keeps_the_stand_in() {
 #[cfg(feature = "devtriggers")]
 fn cold_reresolve_with_a_client_drawn_subtitle_sends_no_burn() {
     // A sidecar is the app's own fetch; an embedded track rides inside the remux.
-    for (drawn, wire, id) in [(Some(-1), "none", "0"), (Some(0), "embedded", "77")] {
+    for (drawn, wire, id) in [(Some(-1), "none", None), (Some(0), "embedded", Some("77"))] {
         let mut ps = PlaybackSession::IDLE;
         let _g = fresh_registry(&mut ps);
         let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
@@ -1157,7 +1157,7 @@ fn cold_reresolve_with_a_client_drawn_subtitle_sends_no_burn() {
             });
         assert!(r.plan.contract.remux, "{drawn:?}: {}", r.plan.url);
         assert_eq!(query_param(&r.plan.url, "subtitles"), Some(wire), "{drawn:?}: {}", r.plan.url);
-        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some(id), "{drawn:?}: {}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), id, "{drawn:?}: {}", r.plan.url);
         for d in transcode_decisions(&r.requests) {
             assert!(!d.contains("subtitles=burn"), "{drawn:?}: {d}");
         }
@@ -1509,6 +1509,31 @@ fn q_top_b_a_refused_forced_burn_keeps_the_remembered_subtitle() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+/// Issue #1908 (Greptile P1): a refused enhancement on a forced burn over a server-selected
+/// embedded SRT (no track memory, `env.sub_sid == 0`, cannot direct play) must keep `subtitles=burn`
+/// for that track on the rebuilt decision and `start.mkv` instead of degrading to `subtitles=none`
+/// while `plan.sub_sid` still names it.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn refused_forced_burn_keeps_server_selected_subtitle() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(&mut ps, MDE_TRANSCODE_COPY, EnhMode::Refuse, 0, MKV, "truehd",
+        |sid| fourk_item_with_subs(sid, vec![track(1, "truehd", 8, true)], vec![selected_sub(9, "srt")]),
+        |_, client| client.set_link(plx_plex::plex::probe::Location::Remote));
+    assert!(r.plan.url.contains("start.mkv"), "setup: the server still encodes: {}", r.plan.url);
+    assert_eq!(r.plan.enhancement, EnhancementOutcome::Refused);
+    assert!(!r.plan.contract.remux, "setup: the forced burn was a re-encode");
+    assert_eq!(r.plan.sub_sid, 9);
+    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("9"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+    let decs = transcode_decisions(&r.requests);
+    let fallback_dec = decs.last().expect("fallback transcode decision");
+    assert_eq!(query_param(fallback_dec, "subtitleStreamID"), Some("9"), "{decs:?}");
+    assert_eq!(query_param(fallback_dec, "subtitles"), Some("burn"), "{decs:?}");
+    plx_plex::plex::reset_servers_for_test();
+}
+
 /// **Both enhancement toggles off, the route is not forced into a burn.** `enhancement_route` says
 /// what the enhancement WOULD take where it is offered (Plex Pass, an analysed track, an embedded
 /// subtitle on screen: `Burn`), and says it whether or not the viewer turned anything on. The forced
@@ -1737,3 +1762,535 @@ fn a_preview_under_original_is_unchanged() {
 
 #[path = "plan_carried_subtitle_finnative_tests.rs"]
 mod carried_subtitle_finnative_tests;
+
+/// Issue #1908: starting a transcode on an item with no subtitles (viewer never chose Off) must
+/// omit `subtitleStreamID` from `PUT /library/parts/{id}` so PMS/Ether do not persist an explicit
+/// manual Off, and must send `subtitles=none` on `/decision` and `start.mkv`.
+#[test]
+fn transcode_start_with_no_subtitles_omits_subtitle_stream_id_and_sends_subtitles_none() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(
+        &mut ps,
+        MDE_TRANSCODE,
+        EnhMode::Honor("ac3"),
+        0,
+        MKV,
+        "ac3",
+        ac3_item,
+        |env, _| {
+            env.quality = Quality::P720;
+            env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+        },
+    );
+    let puts: Vec<&String> = r.requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 1, "one selection PUT for audio: {puts:?}");
+    assert_eq!(query_param(puts[0], "audioStreamID"), Some("1"), "{puts:?}");
+    assert_eq!(query_param(puts[0], "subtitleStreamID"), None, "must not send subtitleStreamID=0 when viewer never chose Off: {puts:?}");
+    let decs = transcode_decisions(&r.requests);
+    assert_eq!(decs.len(), 1, "{decs:?}");
+    assert_eq!(query_param(decs[0], "subtitles"), Some("none"), "decision must say subtitles=none: {decs:?}");
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "start url must say subtitles=none: {}", r.plan.url);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (PMS 1.43.6 auto-select case): starting a transcode on an item whose subtitles are
+/// unselected (viewer never chose Off) must omit `subtitleStreamID` on the PUT and send
+/// `subtitles=none` on `/decision` and `start.mkv` so PMS does not lock subtitles Off or burn an
+/// auto-selected track.
+#[test]
+fn transcode_start_with_unselected_subtitles_omits_subtitle_stream_id_and_sends_subtitles_none() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(
+        &mut ps,
+        MDE_TRANSCODE,
+        EnhMode::Honor("ac3"),
+        0,
+        MKV,
+        "ac3",
+        |sid| {
+            let mut sub1 = selected_sub(11, "srt");
+            sub1.selected = false;
+            let mut sub2 = selected_sub(12, "srt");
+            sub2.selected = false;
+            fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![sub1, sub2])
+        },
+        |env, _| {
+            env.quality = Quality::P720;
+            env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+        },
+    );
+    let puts: Vec<&String> = r.requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 1, "one selection PUT for audio: {puts:?}");
+    assert_eq!(query_param(puts[0], "audioStreamID"), Some("1"), "{puts:?}");
+    assert_eq!(query_param(puts[0], "subtitleStreamID"), None, "must not send subtitleStreamID=0 when viewer never chose Off: {puts:?}");
+    let decs = transcode_decisions(&r.requests);
+    assert_eq!(decs.len(), 1, "{decs:?}");
+    assert_eq!(query_param(decs[0], "subtitles"), Some("none"), "decision must say subtitles=none: {decs:?}");
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "start url must say subtitles=none: {}", r.plan.url);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908: an explicit viewer Off (`SubPick::Off`) on an item with subtitles STILL sends
+/// `subtitleStreamID=0` on the start PUT (clearing a selected subtitle), while `subtitles=none`
+/// rides `/decision` and `start.mkv`.
+#[test]
+fn transcode_start_with_explicit_viewer_off_sends_subtitle_stream_id_zero() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(
+        &mut ps,
+        MDE_TRANSCODE,
+        EnhMode::Honor("ac3"),
+        0,
+        MKV,
+        "ac3",
+        |sid| {
+            let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(11, "srt")]);
+            item.sub_choice = plx_data::metadata::SubPick::Off;
+            item
+        },
+        |env, _| {
+            env.quality = Quality::P720;
+            env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+        },
+    );
+    let puts: Vec<&String> = r.requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(query_param(puts[0], "audioStreamID"), Some("1"), "{puts:?}");
+    assert_eq!(query_param(puts[0], "subtitleStreamID"), Some("0"), "explicit viewer Off must send subtitleStreamID=0: {puts:?}");
+    assert_eq!(r.plan.put_subtitle, plx_plex::plex::SubtitleSelection::Off);
+    let decs = transcode_decisions(&r.requests);
+    assert_eq!(query_param(decs[0], "subtitles"), Some("none"), "{decs:?}");
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908: a live retranscode (`select_streams_for_encode`, e.g. quality switch / audio switch
+/// / Auto HLS fallback) on a playback where the viewer never chose subtitles Off must omit
+/// `subtitleStreamID` on the PUT and send `subtitles=none` on `/decision`.
+#[test]
+fn live_retranscode_with_untouched_subtitles_omits_subtitle_stream_id_and_sends_subtitles_none() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, done, server) = enhancement_pms(MDE_TRANSCODE, EnhMode::Honor("ac3"), 0);
+    let sid = plx_plex::plex::register_for_test("re-pms", "127.0.0.1", port, "token", "re-client");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    client.set_link(plx_plex::plex::probe::Location::Local);
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-re");
+    env.quality = Quality::P720;
+    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    env.cached_item = Some(ac3_item(sid));
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-re", MKV, "hevc", "ac3", &env);
+    assert_eq!(plan.put_subtitle, plx_plex::plex::SubtitleSelection::Unchanged);
+    apply_plan(&mut ps, plan, "rk-re");
+    let ticket = worker_ticket();
+    let inputs = prepare_retranscode_inputs(&ps, &ticket, 30).expect("live retranscode inputs");
+    let off = plx_base::task::OffFrame::for_test();
+    let mut puts_trail = super::super::server_selection::PutTrail::default();
+    puts_trail.note(select_streams_for_encode(&off, &inputs));
+    let prepared = request_retranscode(&off, &inputs, &puts_trail, ps.cur_contract).expect("retranscode prepared");
+    assert_eq!(query_param(&prepared.url, "subtitles"), Some("none"), "{}", prepared.url);
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let puts: Vec<&String> = requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 2, "cold start PUT + retranscode PUT: {puts:?}");
+    for put in &puts {
+        assert_eq!(query_param(put, "subtitleStreamID"), None, "neither PUT may send subtitleStreamID=0: {puts:?}");
+    }
+    let decs = transcode_decisions(&requests);
+    assert_eq!(decs.len(), 2, "{decs:?}");
+    for dec in &decs {
+        assert_eq!(query_param(dec, "subtitles"), Some("none"), "every /decision must say subtitles=none: {decs:?}");
+    }
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (retry/reconfigure): when an item with unselected subtitles lands with no subtitle
+/// chosen (`cur_sub_put == Unchanged`), a subsequent retry (`current_retry_context` + `apply_retry`)
+/// must still omit `subtitleStreamID` on the PUT and carry `subtitles=none` on `/decision` and
+/// `start.mkv` instead of mistaking `subtitle_override == Some(0)` for an explicit viewer Off.
+#[test]
+fn retry_after_untouched_landing_omits_subtitle_stream_id_and_sends_subtitles_none() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, done, server) = enhancement_pms(MDE_TRANSCODE, EnhMode::Honor("ac3"), 0);
+    let sid = plx_plex::plex::register_for_test("retry-pms", "127.0.0.1", port, "token", "retry-client");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    client.set_link(plx_plex::plex::probe::Location::Local);
+    let item = || {
+        let mut sub = selected_sub(11, "srt");
+        sub.selected = false;
+        fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![sub])
+    };
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let mut env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-retry");
+    env.quality = Quality::P720;
+    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    env.cached_item = Some(item());
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-retry", MKV, "hevc", "ac3", &env);
+    assert_eq!(plan.put_subtitle, plx_plex::plex::SubtitleSelection::Unchanged);
+    apply_plan(&mut ps, plan, "rk-retry");
+    assert_eq!(ps.cur_sub_put, plx_plex::plex::SubtitleSelection::Unchanged);
+
+    let retry = current_retry_context(&ps, 0);
+    assert_eq!(
+        retry.selection.map(|h| h.sub_put),
+        Some(plx_plex::plex::SubtitleSelection::Unchanged),
+        "untouched landing carries Unchanged across retry"
+    );
+    let mut retry_env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-retry");
+    retry_env.quality = Quality::P720;
+    retry_env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    retry_env.cached_item = Some(item());
+    apply_retry(&mut retry_env, retry);
+    let retry_plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-retry", MKV, "hevc", "ac3", &retry_env);
+    assert_eq!(retry_plan.put_subtitle, plx_plex::plex::SubtitleSelection::Unchanged);
+    assert_eq!(query_param(&retry_plan.url, "subtitles"), Some("none"), "{}", retry_plan.url);
+
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let puts: Vec<&String> = requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 2, "cold start PUT + retry PUT: {puts:?}");
+    for put in &puts {
+        assert_eq!(query_param(put, "subtitleStreamID"), None, "retry must not synthesize subtitleStreamID=0: {puts:?}");
+    }
+    let decs = transcode_decisions(&requests);
+    assert_eq!(decs.len(), 2, "{decs:?}");
+    for dec in &decs {
+        assert_eq!(query_param(dec, "subtitles"), Some("none"), "{decs:?}");
+    }
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (retry after explicit Off): an explicit viewer Off (`SubPick::Off`) survives both a
+/// normal retry and a refused retry (`begin_track_selection` + refused `apply_plan`), so the next
+/// retry still PUTs `subtitleStreamID=0`.
+#[test]
+fn retry_after_explicit_off_preserves_subtitle_stream_id_zero_even_after_refusal() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, done, server) = enhancement_pms(MDE_TRANSCODE, EnhMode::Honor("ac3"), 0);
+    let sid = plx_plex::plex::register_for_test("off-retry-pms", "127.0.0.1", port, "token", "off-retry");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    client.set_link(plx_plex::plex::probe::Location::Local);
+    let item_with_off = || {
+        let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(11, "srt")]);
+        item.sub_choice = plx_data::metadata::SubPick::Off;
+        item
+    };
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let mut env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-off");
+    env.quality = Quality::P720;
+    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    env.cached_item = Some(item_with_off());
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-off", MKV, "hevc", "ac3", &env);
+    assert_eq!(plan.put_subtitle, plx_plex::plex::SubtitleSelection::Off);
+    apply_plan(&mut ps, plan, "rk-off");
+    assert_eq!(ps.cur_sub_put, plx_plex::plex::SubtitleSelection::Off);
+
+    // First retry is refused before landing — Off must survive on the session and carried_selection.
+    let retry1 = current_retry_context(&ps, 0);
+    begin_track_selection(&mut ps, Some(retry1));
+    assert_eq!(ps.cur_sub_put, plx_plex::plex::SubtitleSelection::Off);
+    apply_plan(
+        &mut ps,
+        Plan {
+            verdict: Some(PlayVerdict::Server("temporary refusal".into(), DecisionCodes::default())),
+            ..Default::default()
+        },
+        "rk-off",
+    );
+    assert_eq!(ps.cur_sub_put, plx_plex::plex::SubtitleSelection::Off);
+
+    // Second retry resolves against a fresh item (without preplay SubPick::Off) and still PUTs 0.
+    let retry2 = current_retry_context(&ps, 0);
+    assert_eq!(retry2.selection.map(|h| h.sub_put), Some(plx_plex::plex::SubtitleSelection::Off));
+    let mut retry_env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-off");
+    retry_env.quality = Quality::P720;
+    retry_env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    retry_env.cached_item = Some(fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(11, "srt")]));
+    apply_retry(&mut retry_env, retry2);
+    let retry_plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-off", MKV, "hevc", "ac3", &retry_env);
+    assert_eq!(retry_plan.put_subtitle, plx_plex::plex::SubtitleSelection::Off);
+
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let puts: Vec<&String> = requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 2, "{puts:?}");
+    for put in &puts {
+        assert_eq!(query_param(put, "subtitleStreamID"), Some("0"), "explicit Off must survive retry: {puts:?}");
+    }
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908: a stale `PlayingItem::sub_choice == SubPick::Off` on a cached item must NOT trigger
+/// `subtitleStreamID=0` when a retry is in `SubMode::ForcedOnly` (e.g. viewer picked Off on Detail,
+/// switched to Forced only during playback with no matching forced track, and then retried).
+#[test]
+fn retry_under_forced_only_with_stale_preplay_off_omits_subtitle_stream_id() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve(
+        &mut ps,
+        MDE_TRANSCODE,
+        EnhMode::Honor("ac3"),
+        0,
+        MKV,
+        "ac3",
+        |sid| {
+            let ext = plx_data::metadata::Stream {
+                id: 77,
+                codec: "srt".into(),
+                key: "/library/streams/77".into(),
+                external: true,
+                selected: false,
+                ..Default::default()
+            };
+            let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![ext]);
+            item.sub_choice = plx_data::metadata::SubPick::Off;
+            item
+        },
+        |env, _| {
+            env.quality = Quality::P720;
+            env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+            env.subtitle_override = Some(0);
+            env.subtitle_override_put = Some(plx_plex::plex::SubtitleSelection::Unchanged);
+            env.sub_mode = SubMode::ForcedOnly;
+        },
+    );
+    let puts: Vec<&String> = r.requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(query_param(puts[0], "subtitleStreamID"), None, "ForcedOnly retry must ignore stale SubPick::Off: {puts:?}");
+    assert_eq!(r.plan.put_subtitle, plx_plex::plex::SubtitleSelection::Unchanged);
+    let decs = transcode_decisions(&r.requests);
+    assert_eq!(query_param(decs[0], "subtitles"), Some("none"), "{decs:?}");
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (Greptile P1): during a live 720p transcode on a Part carrying an external
+/// subtitle, an EXPLICIT viewer Forced-only pick (`commit_forced_only_pick(..., changed: true)`)
+/// must send its matched subtitle stream id (or `0` when none matched) on the transcode rebuild
+/// PUT so PMS switches away from its previously selected subtitle; a subsequent DERIVED Forced-only
+/// update over that external Part (`follow_audio_with_forced_only`) still preserves W5 protection
+/// (`SubtitleSelection::Unchanged`).
+#[test]
+fn live_forced_only_pick_over_external_part_sends_selection_put_on_transcode_rebuild() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, done, server) = enhancement_pms(MDE_TRANSCODE, EnhMode::Honor("ac3"), 0);
+    let sid = plx_plex::plex::register_for_test("fo-pms", "127.0.0.1", port, "token", "fo-client");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    client.set_link(plx_plex::plex::probe::Location::Local);
+    let eng_aud = track(1, "ac3", 2, true);
+    let mut jpn_aud = track(2, "ac3", 2, false);
+    jpn_aud.lang_code = "jpn".into();
+    let old_sub = selected_sub(55001, "srt");
+    let mut forced_eng = selected_sub(55002, "srt");
+    forced_eng.selected = false;
+    forced_eng.forced = true;
+    let mut forced_jpn = selected_sub(55003, "srt");
+    forced_jpn.selected = false;
+    forced_jpn.forced = true;
+    forced_jpn.lang_code = "jpn".into();
+    let ext_sub = plx_data::metadata::Stream {
+        id: 55004,
+        codec: "srt".into(),
+        key: "/library/streams/55004".into(),
+        external: true,
+        selected: false,
+        ..Default::default()
+    };
+    let item = fourk_item_with_subs(sid, vec![eng_aud, jpn_aud], vec![old_sub, forced_eng, forced_jpn, ext_sub]);
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-fo");
+    env.quality = Quality::P720;
+    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    env.cached_item = Some(item);
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-fo", MKV, "hevc", "ac3", &env);
+    apply_plan(&mut ps, plan, "rk-fo");
+
+    // Viewer explicitly picks Forced only during the live 720p transcode -> matched embedded forced track 55002.
+    memory::commit_forced_only_pick(&mut ps, 1, 55002, true, "eng", true);
+    assert_eq!(session_put_subtitle(&ps), plx_plex::plex::SubtitleSelection::Stream(55002));
+    let ticket = worker_ticket();
+    let inputs = prepare_retranscode_inputs(&ps, &ticket, 30).expect("retranscode inputs");
+    let off = plx_base::task::OffFrame::for_test();
+    let mut puts_trail = super::super::server_selection::PutTrail::default();
+    puts_trail.note(select_streams_for_encode(&off, &inputs));
+    let _ = request_retranscode(&off, &inputs, &puts_trail, ps.cur_contract).expect("retranscode prepared");
+
+    // Later, an automatic audio-follow under Forced only over this external Part withholds the PUT (W5).
+    memory::follow_audio_with_forced_only(&mut ps, 2);
+    assert_eq!(ps.cur_sub_sid, 55003);
+    assert_eq!(session_put_subtitle(&ps), plx_plex::plex::SubtitleSelection::Unchanged);
+
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let puts: Vec<&String> = requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 2, "cold start PUT + Forced-only rebuild PUT: {puts:?}");
+    assert_eq!(query_param(puts[0], "subtitleStreamID"), None, "cold start omitted subtitleStreamID: {puts:?}");
+    assert_eq!(
+        query_param(puts[1], "subtitleStreamID"),
+        Some("55002"),
+        "explicit Forced-only pick must PUT 55002 so PMS does not burn old 55001: {puts:?}"
+    );
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (Greptile P2): a URI Original landing that applies a remembered `SubtitleMemo::Off`
+/// over a selected embedded subtitle must record `put_subtitle = SubtitleSelection::Off` so a
+/// subsequent URI-to-Feed retry PUTs `subtitleStreamID=0` instead of leaving PMS's subtitle selected.
+#[test]
+fn uri_landing_with_remembered_off_carries_off_into_feed_retry() {
+    use crate::route::uri_preflight::{ProductEvidence, ResolvePort};
+    use plx_playback_contract::Capabilities;
+    use plx_plex::plex::session::prefs::{SubtitleMemo, TrackMemoryEntry};
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, done, server) = enhancement_pms(MDE_TRANSCODE, EnhMode::Honor("ac3"), 0);
+    let sid = plx_plex::plex::register_for_test("uri-off-pms", "127.0.0.1", port, "token", "uri-off");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    client.set_link(plx_plex::plex::probe::Location::Local);
+    let episode = || {
+        let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(11, "srt")]);
+        item.kind = "episode".into();
+        item.show_rk = "show-1".into();
+        item.duration_ms = Some(7_200_000);
+        item
+    };
+    let all_caps = Capabilities {
+        progressive_uri: true,
+        hls_uri: false,
+        packet_feed: true,
+        pause: true,
+        seek: true,
+        audio_track: true,
+        subtitle_track: true,
+        audio_off: false,
+        subtitle_off: true,
+    };
+    let uri_port = ResolvePort::new(
+        ProductEvidence {
+            display: plx_playback_contract::uri::DisplayEvidence::ready("test"),
+            callable: all_caps,
+            certified: all_caps,
+        },
+        std::sync::Arc::new(crate::route::uri_preflight::CarrierQualifier),
+    );
+    let meta = plx_data::stores::metadata::MetadataStore::default();
+    let mut env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-uri-off");
+    env.quality = Quality::Original;
+    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    env.uri_engine = plx_plex::plex::session::UriEngine::On;
+    env.backends = plx_playback_contract::BackendSet::BOTH;
+    env.uri_preflight_port = Some(uri_port);
+    env.feed_original_eligible = false;
+    env.memory = vec![TrackMemoryEntry::new("uri-off-pms", "show-1", None, Some(SubtitleMemo::Off))];
+    env.cached_item = Some(episode());
+    let uri_plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-uri-off", MKV, "hevc", "ac3", &env);
+    assert!(uri_plan.uri_original.is_some(), "setup: must land on URI Original");
+    assert_eq!(uri_plan.put_subtitle, plx_plex::plex::SubtitleSelection::Off, "URI landing must retain remembered Off");
+    apply_plan(&mut ps, uri_plan, "rk-uri-off");
+    assert_eq!(ps.cur_sub_put, plx_plex::plex::SubtitleSelection::Off);
+
+    // Fall back to a Feed 720p transcode retry -> must carry explicit Off and PUT subtitleStreamID=0.
+    let retry = current_retry_context(&ps, 0);
+    assert_eq!(retry.selection.map(|h| h.sub_put), Some(plx_plex::plex::SubtitleSelection::Off));
+    let mut retry_env = ResolveEnv::snapshot(&ps, meta.view(), sid, "rk-uri-off");
+    retry_env.quality = Quality::P720;
+    retry_env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+    retry_env.uri_preflight_port = None;
+    retry_env.cached_item = Some(episode());
+    apply_retry(&mut retry_env, retry);
+    let feed_plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-uri-off", MKV, "hevc", "ac3", &retry_env);
+    assert_eq!(feed_plan.put_subtitle, plx_plex::plex::SubtitleSelection::Off);
+
+    done.send(()).unwrap();
+    let requests = server.join().unwrap();
+    let puts: Vec<&String> = requests.iter().filter(|req| req.starts_with("PUT /library/parts/")).collect();
+    assert_eq!(puts.len(), 1, "Feed retry PUT: {puts:?}");
+    assert_eq!(
+        query_param(puts[0], "subtitleStreamID"),
+        Some("0"),
+        "URI-to-Feed retry must carry remembered Off as subtitleStreamID=0: {puts:?}"
+    );
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// Issue #1908 (Greptile P1): when a retry's metadata fetch fails (`plan.playing` has empty
+/// streams or is `None`), a carried explicit Off (`subtitle_override_put == Some(Off)`) must still
+/// send `subtitleStreamID=0` and retain `plan.put_subtitle == SubtitleSelection::Off` on a
+/// playable transcode, while an untouched retry (`Some(Unchanged)`) must still omit
+/// `subtitleStreamID`.
+#[test]
+fn retry_with_failed_metadata_fetch_preserves_explicit_off_put() {
+    for (label, put_override, expected_put_subs) in [
+        ("explicit off without metadata", plx_plex::plex::SubtitleSelection::Off, vec!["0"]),
+        ("untouched without metadata", plx_plex::plex::SubtitleSelection::Unchanged, Vec::<&str>::new()),
+    ] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        assert!(plx_net::net::global_init() && crate::curlio::available());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port() as i32;
+        listener.set_nonblocking(true).unwrap();
+        let (done, stop) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            loop {
+                match plx_base::testnet::accept(&listener) {
+                    Ok((mut socket, _)) => {
+                        let line = drain_http(&mut socket);
+                        if line.starts_with("GET /library/metadata/") {
+                            write_status(&mut socket, 500);
+                        } else if line.contains("/decision?") && line.contains("hasMDE=1") {
+                            write_json(&mut socket, MDE_DIRECTPLAY);
+                        } else if line.contains("/decision?") {
+                            write_json(&mut socket, MDE_TRANSCODE);
+                        } else {
+                            write_json(&mut socket, EMPTY_MC);
+                        }
+                        requests.push(line);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.try_recv().is_ok() { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("fixture accept: {e}"),
+                }
+            }
+            requests
+        });
+        let sid = plx_plex::plex::register_for_test("meta-fail", "127.0.0.1", port, "token", "meta-fail-client");
+        plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+        let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-enh");
+        env.cached_item = None;
+        env.quality = Quality::P720;
+        env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+        env.audio_sid = 1;
+        env.sub_sid = 0;
+        env.subtitle_override = Some(0);
+        env.subtitle_override_put = Some(put_override);
+        env.sub_mode = SubMode::Off;
+        let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-enh", MKV, "hevc", "ac3", &env);
+        done.send(()).unwrap();
+        let requests = server.join().unwrap();
+        assert!(
+            plan.playing.as_ref().is_none_or(|p| p.audio.is_empty() && p.subs.is_empty()),
+            "{label}: setup expects failed metadata fetch with no streams"
+        );
+        assert!(plan.url.contains("start.mkv"), "{label}: playable transcode: {}", plan.url);
+        assert_eq!(plan.put_subtitle, put_override, "{label}");
+        let put_subs: Vec<&str> = requests
+            .iter()
+            .filter(|req| req.starts_with("PUT /library/parts/"))
+            .filter_map(|req| query_param(req, "subtitleStreamID"))
+            .collect();
+        assert_eq!(
+            put_subs,
+            expected_put_subs,
+            "{label}: PUTs={requests:?}",
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+}

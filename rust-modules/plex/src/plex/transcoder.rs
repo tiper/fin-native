@@ -16,7 +16,7 @@
 //! HTTP, deadline and transport causes for route policy.
 use super::client::{Client, JsonDeadlineOutcome, JsonStatusOutcome, QueryBuilder, StreamUrl};
 use super::models::MediaContainer;
-use super::params::{Ceiling, TranscodeDelivery, TranscodeSource, TranscodeSpec};
+use super::params::{Ceiling, TranscodeDelivery, TranscodeSource, TranscodeSpec, TranscodeSubtitles};
 use super::probe::Location;
 
 // `DP_AUDIO_CODECS` — the AUDIO codec set the buffer-feed pipeline decodes — is defined in
@@ -265,14 +265,14 @@ fn profile_for_delivery(caps: &plx_os::devcaps::Caps, delivery: TranscodeDeliver
     finnative::widened(profile_with(caps, delivery, false, false))
 }
 
-/// The text subtitle codecs a remux may carry INSIDE its MKV ([`TranscodeSpec::embed_subtitle_id`]).
+/// The text subtitle codecs a remux may carry INSIDE its MKV ([`TranscodeSubtitles::Embedded`]).
 /// SubRip only: an ASS track needs the fonts attached to the original file, which a remux drops,
 /// and the picture formats have not been measured on this path.
 const EMBED_SUBTITLE_CODECS: &str = "srt,subrip";
 
 /// [`profile_for_delivery`] for one transcode request: a remux that carries its subtitle says so.
 fn profile_for_spec(s: &TranscodeSpec) -> String {
-    finnative::widened(profile_with(s.caps, s.contract.delivery, false, s.embed_subtitle_id > 0))
+    finnative::widened(profile_with(s.caps, s.contract.delivery, false, s.subtitles.is_embedded()))
 }
 
 /// [`profile_for_delivery`], with `dts_fed_as_core` saying whether a DTS track the server leaves alone
@@ -634,19 +634,24 @@ impl Client {
         if s.contract.audio.normalize_loudness {
             q = q.int("normalizeLoudness", 1);
         }
-        if s.subtitle_stream_id > 0 {
-            // burned in (Plex's default decision for our profile — no soft-sub support advertised)
-            q = q
-                .int("subtitleStreamID", s.subtitle_stream_id)
-                .int("subtitleSize", 100)
-                .str("subtitles", "burn");
-        } else if s.embed_subtitle_id > 0 {
-            // carried as a text track inside the remux; the app draws it (docs/pms-api.md M11)
-            q = q.int("subtitleStreamID", s.embed_subtitle_id).str("subtitles", "embedded");
-        } else if s.client_subtitles {
-            // UNMEASURED on a transcode leg (docs/pms-api.md M8): the spelling is the MDE
-            // handshake's client-rendered mode (`mde_decision`), not a value first sent here.
-            q = q.int("subtitleStreamID", 0).str("subtitles", "none");
+        match s.subtitles {
+            TranscodeSubtitles::Burn(id) if id > 0 => {
+                // burned in (Plex's default decision for our profile — no soft-sub support advertised)
+                q = q
+                    .int("subtitleStreamID", id)
+                    .int("subtitleSize", 100)
+                    .str("subtitles", "burn");
+            }
+            TranscodeSubtitles::Embedded(id) if id > 0 => {
+                // carried as a text track inside the remux; the app draws it (docs/pms-api.md M11)
+                q = q.int("subtitleStreamID", id).str("subtitles", "embedded");
+            }
+            _ => {
+                // Measured on PMS 1.43.6 (2026-12-29): `subtitles=none` suppresses burning any
+                // server-selected or auto-selected subtitle across remux, re-encode, and HLS, and
+                // keeps video `copy` on `start.mkv` without needing `PUT subtitleStreamID=0`.
+                q = q.str("subtitles", "none");
+            }
         }
         q = q
             .str("session", s.encoder_session)
@@ -678,9 +683,8 @@ impl Client {
     ///
     /// `subtitles=none` is the client-rendered mode. Omitting it leaves PMS on `auto`, and
     /// 1.43.4 HTTP 400s `hasMDE`+`directPlay` when the part already has a selected subtitle
-    /// (`invalid subtitle setting 'auto'`). That `None` fail-closes Original into remux and a
-    /// PUT `subtitleStreamID=0` (unless the selected subtitle is a sidecar the app draws, whose
-    /// id the start keeps). `burn` would force a transcode.
+    /// (`invalid subtitle setting 'auto'`). That `None` fail-closes Original into remux.
+    /// `burn` would force a transcode.
     ///
     /// `caps` is the attempt's capability value: the profile the server reads is built from it, so
     /// it is the value the plan that asks this question chose its track from.
@@ -927,12 +931,33 @@ impl Client {
             _ => None,
         }
     }
+
+    /// Deadline-bounded twin of [`Client::transcode_session_present`]: passes `deadline` down to
+    /// [`Client::get_status_until`] so a slow `/ping` cannot outlast a caller-owned cleanup budget.
+    #[track_caller]
+    pub fn transcode_session_present_until(
+        &self,
+        session: &str,
+        deadline: std::time::Instant,
+    ) -> Option<bool> {
+        if session.is_empty() || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        crate::alt!(b => b.transcode_session_present(session));
+        let q = QueryBuilder::new("/video/:/transcode/universal/ping").str("session", session);
+        match self.get_status_until(&q.build(), deadline)? {
+            200..=299 => Some(true),
+            404 => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         link_policy, Ceiling, Client, LinkPolicy, Location, TranscodeDelivery, TranscodeSource, TranscodeSpec,
+        TranscodeSubtitles,
     };
     use plx_os::devcaps::Caps;
     use crate::plex::{AudioEnhancements, EncodeContract, Origin, ServerId};
@@ -994,9 +1019,7 @@ mod tests {
             },
             caps: assumed_caps(),
             audio_stream_id: 0,
-            subtitle_stream_id: 0,
-            client_subtitles: false,
-            embed_subtitle_id: 0,
+            subtitles: TranscodeSubtitles::None,
             offset: crate::plex::TranscodeOffset::Fresh,
         }
     }
@@ -1083,6 +1106,77 @@ mod tests {
             );
         }
         server.join().unwrap();
+    }
+
+    // Dev-only: see the comment on `transcode_ping_distinguishes_present_absent_and_unknown_cleanup_state`.
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn transcode_ping_until_respects_deadline_and_maps_status() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (client, rx, server) =
+            loopback_pms(&["200 OK", "404 Not Found", "500 Internal Server Error"]);
+        let live_deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(client.transcode_session_present_until("", live_deadline), None);
+        assert_eq!(
+            client.transcode_session_present_until("expired", Instant::now()),
+            None,
+            "an already-expired deadline must return None without contacting PMS",
+        );
+        assert_eq!(client.transcode_session_present_until("enc-1", live_deadline), Some(true));
+        assert_eq!(client.transcode_session_present_until("enc-2", live_deadline), Some(false));
+        assert_eq!(client.transcode_session_present_until("enc-3", live_deadline), None);
+        for expected in ["enc-1", "enc-2", "enc-3"] {
+            let line = rx.recv().expect("captured ping");
+            assert!(
+                line.contains(&format!(
+                    "/video/:/transcode/universal/ping?session={expected}&X-Plex-Token=tok"
+                )),
+                "{line}",
+            );
+        }
+        server.join().unwrap();
+
+        // A stalled `/ping` must abort at the caller deadline instead of waiting out the default timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port() as i32;
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let stalled_server = std::thread::spawn(move || {
+            let (stream, _) = plx_base::testnet::accept_within(
+                &listener,
+                plx_base::testnet::CLIENT_WAIT,
+            )
+            .expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+        let slow_client = Client::new(
+            ServerId::from_raw(2),
+            "mach",
+            Origin::http("127.0.0.1", port),
+            "tok",
+            "cid",
+        );
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(120);
+        assert_eq!(slow_client.transcode_session_present_until("stalled", deadline), None);
+        let elapsed = start.elapsed();
+        let _ = done_tx.send(());
+        stalled_server.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stalled /ping must stop near the 120 ms deadline, took {elapsed:?}",
+        );
     }
 
     /// A physical `/stop` is not enough to return the bandwidth PMS charged to this playback.
@@ -1218,22 +1312,25 @@ mod tests {
         assert!(!q.contains("directStream=0"), "{q}");
     }
 
-    /// A remux whose subtitle the app draws names none: `subtitleStreamID=0&subtitles=none` (the
-    /// MDE handshake's client-rendered spelling) and never `burn`. A burn keeps its id.
+    /// `TranscodeSubtitles::None` always says `subtitles=none` (never omits it, and never sends
+    /// `subtitleStreamID=0` on the transcode query), suppressing any server-selected burn across
+    /// remux, re-encode, and HLS; `Burn(id)` keeps its id and `subtitles=burn`.
     #[test]
-    fn a_client_drawn_subtitle_over_a_remux_says_none_and_a_burn_still_burns() {
-        let mut s = spec(true, false);
-        s.client_subtitles = true;
-        let q = a_client().transcode_query(&s);
-        assert!(q.contains("subtitleStreamID=0"), "{q}");
+    fn transcode_subtitles_none_says_none_and_burn_still_burns() {
+        let q = a_client().transcode_query(&spec(true, false));
         assert!(q.contains("subtitles=none"), "{q}");
+        assert!(!q.contains("subtitleStreamID="), "{q}");
         assert!(!q.contains("subtitles=burn"), "{q}");
         let mut b = spec(false, false);
-        b.subtitle_stream_id = 77;
+        b.subtitles = TranscodeSubtitles::Burn(77);
         let q = a_client().transcode_query(&b);
         assert!(q.contains("subtitleStreamID=77") && q.contains("subtitles=burn"), "{q}");
-        let q = a_client().transcode_query(&spec(true, false));
-        assert!(!q.contains("subtitleStreamID") && !q.contains("subtitles="), "no subtitle, no params: {q}");
+        assert!(!q.contains("subtitles=none"), "{q}");
+        // Non-positive Burn id normalizes to None (`subtitles=none`).
+        let mut zero = spec(false, false);
+        zero.subtitles = TranscodeSubtitles::Burn(0);
+        let q = a_client().transcode_query(&zero);
+        assert!(q.contains("subtitles=none") && !q.contains("subtitleStreamID="), "{q}");
     }
 
     /// A remux that carries its subtitle names the track, asks for `embedded` and advertises the
@@ -1242,13 +1339,12 @@ mod tests {
     #[test]
     fn a_remux_that_carries_its_subtitle_asks_for_it_embedded_in_an_mkv() {
         let mut s = spec(true, false);
-        s.client_subtitles = true;
         let target = |s: &TranscodeSpec| {
             super::profile_for_spec(s).split("add-transcode-target").nth(1).unwrap().to_string()
         };
         let plain = target(&s);
         assert!(plain.contains("&container=matroska&") && !plain.contains("subtitleCodec"), "{plain}");
-        s.embed_subtitle_id = 77;
+        s.subtitles = TranscodeSubtitles::Embedded(77);
         let q = a_client().transcode_query(&s);
         assert!(q.contains("subtitleStreamID=77") && q.contains("subtitles=embedded"), "{q}");
         assert!(!q.contains("subtitles=none") && !q.contains("subtitles=burn"), "{q}");

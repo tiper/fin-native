@@ -308,6 +308,16 @@ pub fn fail_for_test(stream_id: i64, age: Duration) {
     st.failed = Some((want, Failure::Empty, Instant::now().checked_sub(age).unwrap_or_else(Instant::now)));
 }
 
+/// Block until any in-flight sidecar download worker has gone idle so a subsequent mock PMS
+/// registered in the same server slot cannot receive a late fetch from the previous step.
+#[cfg(any(test, feature = "test-support"))]
+pub fn wait_download_for_test() {
+    let (st, timeout) = SETTLED
+        .wait_timeout_while(state(), Duration::from_secs(30), |st| st.running)
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(!timeout.timed_out() && !st.running, "sidecar worker finished");
+}
+
 /// A new item is starting: nothing of the previous one's may survive. MAIN THREAD.
 pub fn reset() {
     let mut st = state();

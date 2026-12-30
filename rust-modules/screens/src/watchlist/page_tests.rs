@@ -1555,3 +1555,15 @@ fn a_returned_page_that_seats_another_card_lifts_it_under_the_dips_image() {
     h.run(120);
     assert!((h.scale(next).unwrap() - h.focus_scale()).abs() < 1.0e-3, "{:?}", h.scale(next));
 }
+
+#[test]
+fn every_strip_destination_is_pressable_from_the_watchlist_page() {
+    use crate::registry::HomeTab;
+    let mut h = Harness::new(tiles(3));
+    for tab in HomeTab::ALL {
+        let (fx, _) = h.step_fx(plx_ui::screen::ScreenEvent::Activate(tab.strip_key()));
+        let want = if tab == HomeTab::Watchlist { vec![] } else { vec![WatchlistOut::Tab(tab)] };
+        assert_eq!(requests(fx), want, "{tab:?}");
+    }
+}
+

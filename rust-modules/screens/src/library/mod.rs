@@ -119,12 +119,12 @@ fn value_row_kind(kind: SecKind, listed: plx_data::browse::LibraryType) -> Optio
     use plx_data::browse::LibraryType::{Collections, Episodes, Primary, Seasons};
     use plx_data::pms::{KIND_EPISODE, KIND_MOVIE, KIND_SEASON, KIND_SHOW};
     match (kind, listed) {
-        (SecKind::Movie | SecKind::Show, Collections) => None,
-        (SecKind::Movie, Primary) => Some(KIND_MOVIE),
+        (SecKind::Movie | SecKind::Show | SecKind::Video, Collections) => None,
+        (SecKind::Movie | SecKind::Video, Primary) => Some(KIND_MOVIE),
         (SecKind::Show, Primary) => Some(KIND_SHOW),
         (SecKind::Show, Seasons) => Some(KIND_SEASON),
         (SecKind::Show, Episodes) => Some(KIND_EPISODE),
-        (SecKind::Movie, Seasons | Episodes) => None,
+        (SecKind::Movie | SecKind::Video, Seasons | Episodes) => None,
     }
 }
 
@@ -147,8 +147,10 @@ fn sort_values_show_on_the_four_listings_with_the_switch_on_and_a_sort_worded_fo
     let show_seasons = "show.titleSort,index";
     let show_episodes = "show.titleSort,season.index:nullsLast,episode.index:nullsLast,episode.originallyAvailableAt:nullsLast,episode.titleSort,episode.id";
     // (library kind, listing, the sorts that show a value there, the ones that do not)
-    let table: [(SecKind, LibraryType, &[&str], &[&str]); 4] = [
+    let table: [(SecKind, LibraryType, &[&str], &[&str]); 5] = [
         (SecKind::Movie, Primary, &["addedAt", "movie.addedAt:desc", "rating", "duration", "year"],
+            &["titleSort", "random", "futureServerSort", "episode.addedAt", "episode.addedAt:desc", "unviewedLeafCount"]),
+        (SecKind::Video, Primary, &["addedAt", "movie.addedAt:desc", "rating", "duration", "year"],
             &["titleSort", "random", "futureServerSort", "episode.addedAt", "episode.addedAt:desc", "unviewedLeafCount"]),
         (SecKind::Show, Primary, &["addedAt", "show.addedAt:desc", "audienceRating", "unviewedLeafCount"],
             &["titleSort", "random", "futureServerSort", "episode.addedAt", "episode.addedAt:desc"]),
@@ -165,19 +167,19 @@ fn sort_values_show_on_the_four_listings_with_the_switch_on_and_a_sort_worded_fo
         for key in plain { assert!(!shows_sort_values(kind, listed, true, Some(key)), "{kind:?} {listed:?} {key} keeps its captions"); }
         assert!(!shows_sort_values(kind, listed, true, None), "{kind:?} {listed:?}: no sort declared yet");
     }
-    // A section's collections never show one, whatever the sort; a movie library lists no seasons or episodes.
-    for kind in [SecKind::Movie, SecKind::Show] {
+    // A section's collections never show one, whatever the sort; a movie or Other Videos library lists no seasons or episodes.
+    for kind in [SecKind::Movie, SecKind::Video, SecKind::Show] {
         for key in ["addedAt", "titleSort", "random", "rating"] {
             assert!(!shows_sort_values(kind, Collections, true, Some(key)), "{kind:?} collections {key}");
         }
     }
-    for listed in [Seasons, Episodes] {
-        assert!(!shows_sort_values(SecKind::Movie, listed, true, Some("addedAt")), "a movie library has no {listed:?}");
+    for (kind, listed) in [SecKind::Movie, SecKind::Video].into_iter().flat_map(|k| [Seasons, Episodes].map(move |l| (k, l))) {
+        assert!(!shows_sort_values(kind, listed, true, Some("addedAt")), "a {kind:?} library has no {listed:?}");
     }
     // The four listings hold four kinds of row.
-    assert_eq!([value_row_kind(SecKind::Movie, Primary), value_row_kind(SecKind::Show, Primary),
+    assert_eq!([value_row_kind(SecKind::Movie, Primary), value_row_kind(SecKind::Video, Primary), value_row_kind(SecKind::Show, Primary),
         value_row_kind(SecKind::Show, Seasons), value_row_kind(SecKind::Show, Episodes), value_row_kind(SecKind::Show, Collections)],
-        [Some(plx_data::pms::KIND_MOVIE), Some(plx_data::pms::KIND_SHOW), Some(plx_data::pms::KIND_SEASON),
+        [Some(plx_data::pms::KIND_MOVIE), Some(plx_data::pms::KIND_MOVIE), Some(plx_data::pms::KIND_SHOW), Some(plx_data::pms::KIND_SEASON),
             Some(plx_data::pms::KIND_EPISODE), None]);
 }
 
@@ -1103,17 +1105,8 @@ impl LibraryScreen {
             fx.push(Fx::App(AppFx::Loop(req)));
             return Handled::Yes;
         }
-        use plx_ui::widgets::{TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST};
-        let req = match elem {
-            TAB_KEY_HOME => Some(LibraryReq::Tab(HomeTab::Home)),
-            TAB_KEY_MOVIES => Some(LibraryReq::Tab(HomeTab::Movies)),
-            TAB_KEY_SHOWS => Some(LibraryReq::Tab(HomeTab::Shows)),
-            TAB_KEY_SEARCH => Some(LibraryReq::Tab(HomeTab::Search)),
-            TAB_KEY_WATCHLIST => Some(LibraryReq::Tab(HomeTab::Watchlist)),
-            plx_ui::widgets::TAB_KEY_LIVETV => Some(LibraryReq::Tab(HomeTab::LiveTv)),
-            TAB_KEY_CHIP => Some(LibraryReq::Account),
-            _ => None,
-        };
+        let req = if elem == plx_ui::widgets::TAB_KEY_CHIP { Some(LibraryReq::Account) }
+            else { HomeTab::from_strip_key(elem).map(LibraryReq::Tab) };
         if let Some(req) = req { fx.push(Fx::App(AppFx::Library(req))); return Handled::Yes; }
         if elem == RETRY && self.readout == Readout::Failed
             && super::plaintext_question::asks(self.plaintext.verdict())
@@ -1831,8 +1824,8 @@ impl<H: LibraryLike> Screen<H> for LibraryScreen {
 impl LogicalState for LibraryScreen {
     fn write(&self, c: &mut Canon) {
         c.u32(self.entry.0).u32(self.instance.0);
-        c.u32(match self.kind { SecKind::Movie => 0, SecKind::Show => 1 });
-        c.option(self.wanted_kind, |c, kind| { c.u32(match kind { SecKind::Movie => 0, SecKind::Show => 1 }); });
+        c.u32(self.kind.canon());
+        c.option(self.wanted_kind, |c, kind| { c.u32(kind.canon()); });
         c.f32(self.scroll.pos).f32(self.scroll.vel).f32(self.scroll_target);
         c.option(self.restore_scroll, |c, value| { c.f32(value); });
         c.bool(self.live).bool(self.initial);

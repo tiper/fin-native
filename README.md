@@ -43,7 +43,7 @@ page. The shelves live on Recommended: what you're partway through, with the tim
 the focused card, and what just landed
 ([pictured here](docs/screenshots/ux-library-grid.jpg)).
 Settings → Libraries → Under posters also has a **Sort value** switch (on by default, per
-profile). In a movie or TV show library sorted by something other than Title or Random (its movies, shows, seasons or
+profile). In a movie, TV show, or Other Videos library sorted by something other than Title or Random (its movies, shows, videos, seasons or
 episodes), every card shows the value it is sorted by on one line under it (a score, a length, a date as Today,
 Yesterday, 27 Oct or Oct 2024), in place of the title and details line; a sort with no value to show, such as
 the Show order of Seasons and Episodes, keeps the usual captions. It uses the existing sort menu; other poster

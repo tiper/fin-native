@@ -498,6 +498,7 @@ impl AccountClient {
     /// service, and the request carries it anyway, as every call of this transport does. Logs name
     /// the endpoint shape only, never the query. See [`search_from`] for what is kept.
     pub fn catalog_search(&self, query: &str, limit: u32, req: WatchTransport) -> Result<Vec<WatchItem>, WatchlistError> {
+        crate::alt!(_b => Ok(Vec::new())); // Plex's own catalog: another server's searches never go to plex.tv
         let path = QueryBuilder::new("/library/search")
             .str("query", query)
             .str("searchTypes", "movies,tv")

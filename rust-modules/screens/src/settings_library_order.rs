@@ -269,11 +269,12 @@ fn order_form(shown: &[LibraryOrderRow], mode: &Mode, reset_offered: bool, keys:
     Form::new().section(libraries).section(reset)
 }
 
-/// The plural kind word of a library's header ("Movies", "TV Shows").
+/// The plural kind word of a library's header ("Movies", "TV Shows", "Videos").
 fn kind_word(kind: SecKind) -> &'static str {
     match kind {
         SecKind::Movie => plx_os::i18n::msg::browse_kind_movies(),
         SecKind::Show => plx_os::i18n::msg::browse_kind_tv_shows(),
+        SecKind::Video => plx_os::i18n::msg::browse_kind_videos(),
     }
 }
 

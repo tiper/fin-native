@@ -278,6 +278,7 @@ fn automatic_forced_subtitles_keep_a_selected_download_in_direct_play() {
         srt(55004, 4, "jpn", true, false),
     ], Vec::new());
     case.automatic_forced_subtitles = true;
+    case.extra = 1; // the sidecar file itself
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     crate::player::sidecar::reset();
@@ -287,8 +288,8 @@ fn automatic_forced_subtitles_keep_a_selected_download_in_direct_play() {
         apply_plan(ps, plan, "rk-4k");
         assert_eq!(cur_sub_sid(ps), 55009);
         assert!(crate::player::sidecar::selected());
-        crate::player::sidecar::reset();
     });
+    crate::player::sidecar::reset();
     assert_eq!(puts(&requests), 0);
 }
 
@@ -843,10 +844,10 @@ fn q_top_b_a_copy_remux_is_not_re_encoded_for_the_subtitle() {
     let (plan, requests, log) = resolve_logged(case);
     assert!(plan.url.contains("start.mkv") && plan.contract.remux, "setup: a copy remux: {}", plan.url);
     for line in [transcode_decision(&requests).as_str(), plan.url.as_str()] {
-        assert_ne!(query_param(line, "subtitles"), Some("burn"), "{line}");
-        assert_eq!(query_param(line, "subtitleStreamID").unwrap_or("0"), "0", "no subtitle id rides: {line}");
+        assert_eq!(query_param(line, "subtitles"), Some("none"), "{line}");
+        assert_eq!(query_param(line, "subtitleStreamID"), None, "no subtitle id rides: {line}");
     }
-    assert_eq!(put_subtitle(&requests), Some("0"), "{requests:?}");
+    assert_eq!(put_subtitle(&requests), None, "start PUT omits subtitleStreamID when viewer never chose Off: {requests:?}");
     assert_eq!(plan.sub_sid, 0);
     assert!(plan.memory_note);
     assert_eq!(plan.write_back, None, "the pick is not on screen, so it is not written back");
@@ -937,10 +938,10 @@ fn q_top_b_an_account_auto_pick_on_a_fixed_rung_is_still_not_burned() {
     let (plan, requests, _) = resolve_logged(case);
     assert!(plan.url.contains("start.mkv") && !plan.contract.remux, "setup: an encode: {}", plan.url);
     for line in [transcode_decision(&requests).as_str(), plan.url.as_str()] {
-        assert_ne!(query_param(line, "subtitles"), Some("burn"), "{line}");
-        assert_eq!(query_param(line, "subtitleStreamID").unwrap_or("0"), "0", "no subtitle id rides: {line}");
+        assert_eq!(query_param(line, "subtitles"), Some("none"), "{line}");
+        assert_eq!(query_param(line, "subtitleStreamID"), None, "no subtitle id rides: {line}");
     }
-    assert_eq!(put_subtitle(&requests), Some("0"), "{requests:?}");
+    assert_eq!(put_subtitle(&requests), None, "start PUT omits subtitleStreamID when viewer never chose Off: {requests:?}");
     assert_eq!((plan.sub_sid, plan.memory_note), (0, false));
 }
 
@@ -961,7 +962,7 @@ fn u10_a_retry_carrying_a_subtitle_on_a_re_encode_reports_it_in_the_plan() {
 
 /// N2 is scoped to a real re-encode. A retry carrying `env.sub_sid` onto a copy remux the app does
 /// not draw keeps main's plan (`sub_sid` 0): reporting the id would make every later rebuild
-/// (`transcode_spec` rewrites a remux contract's id to `(0, client_subtitles)`) switch the burn off
+/// (`transcode_spec` rewrites a remux contract's subtitles to `TranscodeSubtitles::None`) switch the burn off
 /// while the checkmark and the timeline still named it. The remux-carried seek is a follow-up.
 #[test]
 #[cfg(feature = "devtriggers")]
@@ -986,7 +987,7 @@ fn n2_a_seek_after_a_remembered_burn_still_names_the_subtitle() {
     let mut case = Case::episode(two_subs(), memory(None, Some(english_track())));
     case.quality = Some(Quality::P720);
     case.mde = MDE_TRANSCODE;
-    case.extra = 2; // the selection PUT, and the seek's own decision
+    case.extra = 3; // the selection PUT, the seek's own decision, and the stop of the encoder it replaces
     let ((installed, seek_url), requests, _) = resolve_in(&mut ps, case, |ps, plan| {
         assert_eq!(plan.sub_sid, 55001, "setup: the resolve reports the burn");
         apply_plan(ps, plan, "rk-4k");
@@ -1885,7 +1886,8 @@ fn over_a_capped_copy_remux(case: Case) -> Case {
 /// Resolve and land `case`, which must draw the sidecar `id`: the start URL, the requests the server
 /// saw and the mode it landed in.
 #[cfg(feature = "devtriggers")]
-fn land_drawn_sidecar(case: Case, id: i64) -> (String, Vec<String>, SubMode) {
+fn land_drawn_sidecar(mut case: Case, id: i64) -> (String, Vec<String>, SubMode) {
+    case.extra += 1; // the sidecar file itself
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     crate::player::sidecar::reset();

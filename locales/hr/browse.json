@@ -100,6 +100,7 @@
   "browse.search.results": "REZULTATI PRETRAŽIVANJA",
   "browse.search.your_server": "vaš poslužitelj",
   "browse.search.shared_server": "dijeljeni poslužitelj",
+  "browse.search.catalog": "Plexov katalog",
   "browse.home.loading": "Učitavanje vaše biblioteke…",
   "browse.login.failed": "Prijava nije uspjela",
   "browse.login.finding": "Traženje poslužitelja…",
@@ -321,5 +322,13 @@
     "one": "{count} kanal",
     "few": "{count} kanala",
     "other": "{count} kanala"
-  }
+  },
+  "browse.kind.other_videos": "Ostali videozapisi",
+  "browse.kind.videos": "Video",
+  "browse.library.videos": {
+    "one": "{count} videozapis",
+    "few": "{count} videozapisa",
+    "other": "{count} videozapisa"
+  },
+  "browse.library.no_videos": "Nema videozapisa u biblioteci {library}"
 }

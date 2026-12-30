@@ -567,3 +567,56 @@ fn an_open_cache_keeps_using_its_directory_after_a_rename() {
     cache.clear();
     assert!(!moved.join(&second.name).exists());
 }
+
+#[test]
+fn eviction_replacement_and_removal_release_retained_write_descriptors() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = TestDir::new();
+    let cache = dir.cache(10, 2 * (HEADER_LEN + 16) as u64);
+    let assert_all_retained_linked = |expected_len: usize| {
+        let index = cache.index.lock().unwrap();
+        assert_eq!(index.recent_writes.len(), expected_len);
+        for (name, file) in &index.recent_writes {
+            assert!(
+                index.entries.contains_key(name),
+                "evicted or removed entry {name} must not stay open in recent_writes"
+            );
+            let open_meta = file.metadata().unwrap();
+            assert_eq!(
+                open_meta.nlink(),
+                1,
+                "unlinked cache file must not stay open in recent_writes"
+            );
+            let disk_meta = fs::metadata(dir.0.join(name)).unwrap();
+            assert_eq!(
+                open_meta.ino(),
+                disk_meta.ino(),
+                "replaced cache file must not keep the superseded inode open"
+            );
+        }
+    };
+
+    assert!(cache.write_at(0, &poster(0), &[0; 16]));
+    assert!(cache.write_at(0, &poster(1), &[1; 16]));
+    assert_all_retained_linked(2);
+
+    // Replacing an entry unlinks the previous inode; its descriptor must close immediately.
+    assert!(cache.write_at(0, &poster(1), &[2; 16]));
+    assert_all_retained_linked(2);
+
+    // Repeated byte-cap evictions must release each evicted descriptor immediately rather than
+    // pinning unlinked disk blocks until RECENT_WRITE_CAP overflows.
+    for id in 2..6 {
+        assert!(cache.write_at(0, &poster(id), &[id as u8; 16]));
+        assert_all_retained_linked(2);
+    }
+    assert!(cache.read_at(0, &poster(0)).is_none());
+
+    // Explicit removal must close the retained descriptor too.
+    cache.remove_at(0, &poster(4));
+    assert_all_retained_linked(1);
+
+    cache.clear();
+    assert_all_retained_linked(0);
+}

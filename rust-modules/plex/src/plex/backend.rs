@@ -222,7 +222,7 @@ pub trait Backend: Send + Sync {
     /// Ask the server for what [`Self::video_transcoding_off`] answers, where that may be out of date.
     fn refresh_video_transcoding(&self) {}
     /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,
-    /// as a stream of its own (`TranscodeSpec::embed_subtitle_id`).
+    /// as a stream of its own (`TranscodeSubtitles::Embedded`).
     fn conversion_carries_subtitles(&self) -> bool {
         false
     }

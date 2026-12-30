@@ -1505,6 +1505,20 @@ mod tests {
         assert_eq!(accepted, Err(std::io::ErrorKind::WouldBlock), "a Plex probe reached the server");
     }
 
+    /// Search asks Plex's own catalog beside the servers, over the account's transport. With Jellyfin
+    /// installed it answers no titles and makes no request, so nothing typed is sent to plex.tv.
+    #[test]
+    fn a_search_never_asks_the_plex_catalog() {
+        if !plx_base::testlock::fresh_process(module_path!(), "a_search_never_asks_the_plex_catalog") {
+            return;
+        }
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::backend::install(Box::new(Shared(Arc::new(JfBackend::default()))));
+        let account = plx_plex::plex::account::AccountClient::new("device", Some("token"));
+        let hits = account.catalog_search("a film", 20, &mut |_| panic!("a search reached plex.tv"));
+        assert_eq!(hits, Ok(Vec::new()));
+    }
+
     /// A picture larger than the disk cache keeps is refused for good, not a fetch to try again.
     #[test]
     fn a_picture_over_the_cache_limit_is_too_large() {

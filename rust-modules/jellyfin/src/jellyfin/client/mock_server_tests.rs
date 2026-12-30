@@ -278,7 +278,7 @@ fn a_server_that_must_convert_says_why() {
 #[test]
 fn a_verdict_is_for_the_audio_track_it_was_read_for() {
     use crate::jellyfin::{playback_info::Encoders, transcode, translate::stream_id};
-    use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
+    use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec, TranscodeSubtitles};
     let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
     let c = signed_in(&m);
     let film = films(&c, 1).remove(0);
@@ -296,9 +296,7 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
             contract: EncodeContract { remux: false, delivery: TranscodeDelivery::ProgressiveMkv, no_video_copy: false, ceiling: None, audio: AudioEnhancements::NONE },
             media_index: 0,
             audio_stream_id: audio,
-            subtitle_stream_id: 0,
-            client_subtitles: false,
-            embed_subtitle_id: 0,
+            subtitles: TranscodeSubtitles::None,
             offset: TranscodeOffset::Fresh,
         };
         transcode::plan(films(&c, 1).remove(0), &spec, &dev).unwrap()

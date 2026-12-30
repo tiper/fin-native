@@ -358,6 +358,36 @@ class FlakyTest(unittest.TestCase):
                 self.assertEqual(s.main(["--history", str(hist), "--quarantine", str(quar), "--out", str(out), "--now", stamp(NOW)]), 0)
             self.assertEqual([f["status"] for f in json.loads(out.read_text())["flaky"]], ["Quarantined"])
 
+    def test_bench_runner_switch_does_not_compare_across_operating_systems(self):
+        def rec(days_ago, median, os_name, arch):
+            t = NOW - timedelta(days=days_ago)
+            return {
+                "date": t.strftime("%Y-%m-%d"),
+                "at": stamp(t),
+                "commit": f"sha{days_ago:02d}",
+                "runner": {"os": os_name, "arch": arch},
+                "rows": {"leaf": {"label": "plx_base", "median": median}},
+            }
+
+        bench = {"records": [
+            rec(34, 80.0, "macOS", "ARM64"),
+            rec(33, 82.0, "macOS", "ARM64"),
+            rec(32, 81.0, "macOS", "ARM64"),
+            rec(10, 80.0, "macOS", "ARM64"),
+            rec(9, 82.0, "macOS", "ARM64"),
+            rec(8, 81.0, "macOS", "ARM64"),
+            rec(3, 140.0, "Linux", "X64"),
+            rec(2, 142.0, "Linux", "X64"),
+            rec(1, 141.0, "Linux", "X64"),
+        ]}
+        doc = s.summarize({"ci": []}, bench, NOW)
+        leaf = next(m for m in doc["metrics"] if m["id"] == "bench.leaf")
+        self.assertEqual(leaf["now"], 141.0)
+        self.assertIsNone(leaf["prev7"])
+        self.assertIsNone(leaf["d30"])
+        self.assertEqual(leaf["state"], "new")
+        self.assertEqual(doc["regressions"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

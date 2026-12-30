@@ -1,10 +1,11 @@
 # The DAILY build-time measurement behind the live page https://plyn.tv/ci/.
 #
-# Once a day this builds the tip of main on GitHub-hosted macOS runners with the repository's own
-# benchmark (`make build-bench`, tools/build-bench.py) and appends one record to build-history.json
-# on the orphan `ci-metrics` branch (tools/build-history.py), next to ci-history.json, which
-# ci-metrics.yml keeps. The page reads both, so "what do I wait for on my machine, and is it getting
-# slower" is a chart that updates itself, not a number somebody pasted into a pull request.
+# Once a day this builds the tip of main on GitHub-hosted Linux runners (`ubuntu-latest`) with the
+# repository's own benchmark (`make build-bench`, tools/build-bench.py) and appends one record to
+# build-history.json on the orphan `ci-metrics` branch (tools/build-history.py), next to
+# ci-history.json, which ci-metrics.yml keeps. The page reads both, so "what do I wait for on my
+# machine, and is it getting slower" is a chart that updates itself, not a number somebody pasted
+# into a pull request.
 #
 # WHAT IS MEASURED (every row a median of 3 runs, with min and max, in seconds), on THREE runners that
 # work side by side so a day takes the longest of them, not the sum:
@@ -28,7 +29,14 @@
 # cargo see it as changed, so every edit row was followed by a rebuild of the crates it had just timed
 # before the next row could start. The benchmark now puts the file back with its original mtime (see
 # EditGuard in tools/build-bench.py), which removes those 11 minutes from every leg, and the legs split
-# what remains: the base leg takes 9-14 minutes and the top leg 9-10, in parallel (a rehearsal on this runner image, run 37703389591: 9.4 and 9.7 minutes of job time; the first real dispatch, 37707989110: 14.0 and 9.1, because that runner was about 1.5x slower on every row, plx_base 135 s against 89 s). Every row still has 3 runs.
+# what remains in parallel. Every row still has 3 runs.
+#
+# WHY LINUX (`ubuntu-latest`). None of the benchmarked scenarios (`noop`, edit-rebuilds, default unit
+# suite, `make check`) test macOS-specific behaviour, and requesting three GitHub-hosted `macos-latest`
+# arm64 runners per day repeatedly hit GitHub's 15-minute runner acquisition cutoff under macOS arm64
+# capacity limits. Running on `ubuntu-latest` tracks the same daily build-time trend without contending
+# for the macOS pool; the record carries the runner image, OS, and CPU, so the switch shows cleanly as
+# a step in the series.
 #
 # A RED STEP IS A RED RUN. The gate job is not `continue-on-error`: when `make check` fails on the
 # runner the job, and so the run in the Actions list, is red, and the log carries the failing steps'
@@ -47,10 +55,10 @@
 # toolchain update shows up as a step in the series: the record carries the image name and the rustc
 # version for exactly that reason.
 #
-# WHAT THE NUMBERS ARE FOR: the TREND of one fixed runner type (3 vCPUs of an Apple M1 virtual machine,
-# shared with other tenants), not the absolute time on a developer's Mac, which has more and faster
-# cores. A row whose runs differ by more than half its median (and by at least 2 s) is recorded with
-# `noisy: true` and drawn ringed (tools/build-history.py), not dropped; the min-max band says how far to trust a point.
+# WHAT THE NUMBERS ARE FOR: the TREND of one fixed runner type (a shared GitHub-hosted Linux virtual
+# machine), not the absolute time on a developer's machine, which has more and faster cores. A row
+# whose runs differ by more than half its median (and by at least 2 s) is recorded with `noisy: true`
+# and drawn ringed (tools/build-history.py), not dropped; the min-max band says how far to trust a point.
 #
 # COST: a public repository's runner minutes are free; every job is bounded by timeout-minutes below.
 # It runs for the default branch of THIS repository only (a fork's copy, or a dispatch from another
@@ -83,9 +91,9 @@ concurrency:
 
 jobs:
   measure:
-    name: Time the build on a macOS runner (${{ matrix.leg }})
+    name: Time the build on a Linux runner (${{ matrix.leg }})
     if: github.repository == 'plyn-tv/plyn' && github.ref_name == github.event.repository.default_branch
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     strategy:
       # A leg that fails must not cancel the other: its rows are still worth having.
       fail-fast: false
@@ -141,9 +149,11 @@ jobs:
 
       - name: Install what the host build links
         if: steps.plan.outputs.only != ''
-        # Same packages as the macOS simulator job; bounded because macOS runners have no timeout(1).
+        # Same cached, bounded apt path as ci.yml and simulators.yml.
         timeout-minutes: 15
-        run: brew install sdl2_ttf cmake pkg-config
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev cmake pkg-config
 
       - name: Install the pinned Rust toolchain the Makefile names
         if: steps.plan.outputs.only != ''
@@ -173,15 +183,14 @@ jobs:
           retention-days: 3
 
   gate:
-    name: Time the whole host gate on a macOS runner
+    name: Time the whole host gate on a Linux runner
     # Not for a narrowed manual run (`only`), which asked for something else.
     if: github.repository == 'plyn-tv/plyn' && github.ref_name == github.event.repository.default_branch && !inputs.only
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Expected 15-21 minutes, by how fast the day's runner is (14.6 and 21.1 in two rehearsals, 15.0 in the first real
-    # dispatch, 37707989110): setup ~1, then the gate once, its cargo branch (lint, unit suites, hostsim), harness and python
-    # steps side by side on 3 cores. 40 leaves a slower day or a cache miss room.
+    # Expected 10-20 minutes: setup ~1, then the gate once, its cargo branch (lint, unit suites, hostsim), harness and python
+    # steps side by side. 40 leaves a slower day or a cache miss room.
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,7 +204,9 @@ jobs:
 
       - name: Install what the host build links
         timeout-minutes: 15
-        run: brew install sdl2_ttf cmake pkg-config
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev cmake pkg-config
 
       - name: Install the pinned Rust toolchain the Makefile names
         uses: ./.github/actions/rust-toolchain

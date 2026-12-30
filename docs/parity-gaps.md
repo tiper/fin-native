@@ -483,9 +483,9 @@ player, transport and tracks auditors, and is counted once in the themes above.
   Plex Discover/catalog results and optional `sectionId` scoping remain outside that surface.
 
 - **Library sections past the 4th were unreachable from Home** — **closed 2026-09-01.**
-  The global row is `Home`, one pill per type, the Watchlist bookmark, then `Search`; Movies and TV Shows name
+  The global row is `Home`, one pill per library type (`Movies`, `TV Shows`, `Videos`), `Live TV` when available and pinned, the Watchlist bookmark, then `Search` (`app/chrome.rs::strip_keys`); `Movies`, `TV Shows` and `Videos` name
   types rather than individual Plex sections. (Its VOCABULARY is permanent, its LENGTH is not: since
-  2026-09-05 a type with no favourite library draws no pill, so the row holds three to five stops (the bookmark and Search always draw) and
+  2026-09-05 a type with no favourite library draws no pill, so the row holds three to seven stops today (the bookmark and Search always draw) and
   a pill's index is not its identity — store a `Pill`.) The Library Source panel selects additional owned or
   shared sections of that type, so discovery no longer changes the row and no section is hidden by
   a tab cap.
@@ -827,7 +827,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   The official Library screen shows a section's collections as poster cards that drill into the collection's children, its type dropdown offers Collections, and a movie's detail page links to its collection. What now exists: `plex/collections.rs` has typed reads for `GET /library/sections/{k}/collections` (`section_collections`), a collection's own metadata (`collection`) and its members (`collection_children`), each returning a `CollectionOutcome` that keeps a denied section, a missing collection and a transport failure apart. A collection row parses to its own `KIND_COLLECTION` kind, so it never opens a fake Detail page, offers Play, or scrobbles (#270). The Library header's Collections control (shown once the section is known to have collections) pushes the Collections page for movie and TV libraries (`all?type=18`, the poster grid under a "Films > Collections" crumb, an "N films" / "N shows" caption under the focused tile, a smart-collection mark, a neutral glyph-and-name tile for a collection without artwork), and OK on a collection card opens the collection page.
   Still missing: a `collection=<tag>` facet in the filter menu, and the detail-page link from a movie to the collections it belongs to (see "Collections the item belongs to are never shown" above, which covers that half).
   *Where:* the filter menu (`screens/library/menu.rs`) and Detail.
-  *Verified:* `LibraryType::offered` lists Collections for both section kinds and `LibraryType::plex_type` sends `type=18`; the filter menu still offers only Unwatched and Genre.
+  *Verified:* `LibraryType::offered` lists Collections for every `SecKind` (`Movie`, `Show`, `Video`) and `LibraryType::plex_type` sends `type=18`; the filter menu still offers only Unwatched and Genre.
 
 - **No "Categories" browse (by genre / year / director / actor / country / content rating)** — `major` / `large`
   The official client's Categories tab is a browsable index: pick an axis (Genre, Year, Decade, Director, Actor, Country, Content Rating, Studio, Resolution…), see the values as tiles, drill into one to get the filtered grid. We only ever fetch ONE axis (`genre`) and only as a flat single-select filter list — there is no category browse view, and no other axis is reachable at all.
@@ -866,7 +866,7 @@ player, transport and tracks auditors, and is counted once in the themes above.
   through the Source panel. There is no longer a one-pill-per-section cap.
 
 - **Adjacent catalog: no Plex Discover / "Movies & Shows on Plex"** — `major` / `large` — **the Watchlist half closed 2026-10.**
-  The official client's sidebar carries the free ad-supported Movies & Shows catalog and the user's Watchlist, and its search returns catalog + Discover results alongside server results. The Watchlist now exists (the bookmark tab, its page, the Discover client and the catalog page for a Discover-only title; `docs/watchlist.md`). **Still open:** the "Movies & Shows on Plex" catalog, which needs a second content-source abstraction through `route.rs`, and catalog + Discover hits in Search. The Search screen is server-only **by decision**: those hits need their own client, store and failure modes, not a wider `limit=` on `/hubs/search` (`docs/search.md` §6).
+  The official client's sidebar carries the free ad-supported Movies & Shows catalog and the user's Watchlist, and its search returns catalog + Discover results alongside server results. The Watchlist now exists (the bookmark tab, its page, the Discover client and the catalog page for a Discover-only title; `docs/watchlist.md`). Search now ends with a Plex Catalog row: the catalog titles none of the servers holds, opening the catalog page (`docs/search.md` §1, §2). **Still open:** the "Movies & Shows on Plex" streaming catalog, which needs a second content-source abstraction through `route.rs`; the catalog hits in Search are one read per query with their own lane and failure modes, not a wider `limit=` on `/hubs/search` (`docs/search.md` §6).
   *Where:* `plex/discover.rs` (person bios and the Watchlist's transport) and `plex/watchlist.rs` exist beside `plex/account.rs`; a catalog browser would be a new screen plus a playback source branch in `route.rs`, whose stream URL builder assumes a PMS part key.
   *Verified:* The playback decision chain (`transcoder.rs` `/video/:/transcode/universal/decision`) is PMS-only and nothing models a non-PMS content source; the catalog page plays nothing.
 

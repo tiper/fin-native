@@ -51,17 +51,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: simulator-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Pull requests cancel superseded pushes on the same ref; pushes to `main`/`release/v*` run in
+  # their own group without cancelling an in-flight push, because `macos-changes` filters each
+  # `main` push on its own diff and cancelling a macOS-gated push for a newer non-macOS push would
+  # silently drop its macOS verification and cache save.
+  group: simulator-ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
-  # Decides whether the `macos` job runs on pull requests. On `push` to `main`/`release/v*` and
-  # `workflow_dispatch`, `gated` is always 'true'. On pull requests, `macos` runs only when the
-  # diff touches a path in `ci/macos-paths.txt` (macOS-specific Rust/C/build/packaging inputs);
-  # ordinary PRs get all cross-platform simulator coverage (build, desktop feature-set link,
-  # committed replay fixtures, 1080p smoke capture, and bundled FFmpeg/ASS tests) on
-  # `ubuntu-latest` without contending for GitHub's hosted macOS arm64 runner pool. FAIL CLOSED:
-  # any API/evaluation error, empty list, or 3000-file cap sets `gated` to 'true'.
+  # Decides whether the `macos` job runs on pull requests and pushes to `main`. On `push` to
+  # `release/v*` and `workflow_dispatch`, `gated` is always 'true'. On pull requests and pushes to
+  # `main`, `macos` runs only when the diff touches a path in `ci/macos-paths.txt` (macOS-specific
+  # Rust/C/build/packaging inputs); ordinary changes get all cross-platform simulator coverage
+  # (build, desktop feature-set link, committed replay fixtures, 1080p smoke capture, and bundled
+  # FFmpeg/ASS tests) on `ubuntu-latest` without contending for GitHub's hosted macOS arm64 runner
+  # pool. FAIL CLOSED: any API/evaluation error, missing base SHA, empty list, or API file-list cap
+  # (3000 for PR files, 300 for push compare) sets `gated` to 'true'.
   macos-changes:
     name: which macOS simulator gates apply
     runs-on: ubuntu-latest
@@ -83,6 +88,9 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -97,6 +105,21 @@ jobs:
               gated=$out
             else
               echo '::warning::could not decide from the changed files; running macOS simulator gate'
+            fi
+            echo "changed-file lines: $(wc -l < files.txt 2>/dev/null || echo unknown)"
+          elif [ "$EVENT" = push ] && [ "$REF_NAME" = main ]; then
+            if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
+               && gh api "repos/$REPO/compare/${BEFORE}...${SHA}" > compare.json \
+               && [ "$(jq -r '.status' compare.json)" = ahead ] \
+               && count=$(jq -r '.files | length' compare.json) \
+               && [ "$count" -gt 0 ] && [ "$count" -lt 300 ] \
+               && jq -r '.files[] | .filename, (.previous_filename // empty)' compare.json > files.txt \
+               && [ "$(wc -l < files.txt)" -gt 0 ] \
+               && out=$(python3 ci/ci_paths.py --patterns ci/macos-paths.txt < files.txt) \
+               && { [ "$out" = true ] || [ "$out" = false ]; }; then
+              gated=$out
+            else
+              echo '::warning::could not decide from the pushed files; running macOS simulator gate'
             fi
             echo "changed-file lines: $(wc -l < files.txt 2>/dev/null || echo unknown)"
           fi

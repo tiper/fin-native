@@ -66,6 +66,7 @@ fn the_crumb_root_is_the_librarys_own_name_then_collections() {
     // Only a directory with no section to name falls back to what the library holds.
     assert_eq!(root_of("", SecKind::Movie), "Films");
     assert_eq!(root_of("", SecKind::Show), "Shows");
+    assert_eq!(root_of("", SecKind::Video), "Videos");
     let (root, name) = (part(&layout, Slot::CrumbRoot).unwrap(), part(&layout, Slot::CrumbPage).unwrap());
     assert_eq!(root.text.x, 96.0);
     assert!(name.plate.x > root.plate.x + root.plate.w - 8.0);
@@ -77,7 +78,7 @@ fn the_crumb_and_the_sort_control_never_meet_in_any_shipped_language() {
     let mut bad = Vec::new();
     for l in Language::SHIPPED {
         let _g = language_on_this_thread_for_test(Preference::from_tag(l.tag()));
-        for kind in [SecKind::Movie, SecKind::Show] {
+        for kind in [SecKind::Movie, SecKind::Show, SecKind::Video] {
             let (_, layout) = row("Movies", kind, 2, "Title added (newest first)", &m);
             let name = part(&layout, Slot::CrumbPage).unwrap().plate;
             let gap = part(&layout, Slot::Right(0)).unwrap().plate.x - (name.x + name.w);

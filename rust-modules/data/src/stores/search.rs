@@ -245,6 +245,14 @@ impl SearchStore {
         self.bump();
     }
 
+    /// Land a catalog shelf for the query on screen ([`crate::search::SearchState::publish_catalog_for_test`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_catalog_for_test(&mut self, hits: Vec<crate::search::catalog::CatalogHit>,
+        art: Option<plx_plex::plex::ServerId>) {
+        self.state.publish_catalog_for_test(hits, art);
+        self.bump();
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn publish_shelves_over_directory_for_test(&mut self, shelves: Vec<crate::search::Shelf>,
         directory: crate::stores::browse::DirectoryView<'_>) {

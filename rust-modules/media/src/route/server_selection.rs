@@ -147,7 +147,7 @@ impl FlightSelection {
         };
         if let Some((audio, subtitle)) = self.before.and_then(|before| before.restore_of(&owed)) {
             crate::player::log("select streams: restoring the selection a refused or failed pick had written");
-            if queue_selection(self.sid, sent.part_id, audio, subtitle, false) {
+            if queue_selection(self.sid, sent.part_id, audio, plx_plex::plex::SubtitleSelection::from_wire_id(subtitle), false) {
                 ps.server_selection = Some(ServerSelection::after(current, ServerSelection::put(sent.part_id, audio, subtitle)));
                 return true;
             }
@@ -204,7 +204,7 @@ impl FlightSelection {
         }
         crate::player::log("select streams: the retry plays the pick a failed start had taken back; writing it again");
         let audio = audio.unwrap_or(0);
-        if queue_selection(self.sid, sent.part_id, audio, subtitle, false) {
+        if queue_selection(self.sid, sent.part_id, audio, plx_plex::plex::SubtitleSelection::from_wire_id(subtitle), false) {
             ps.server_selection = Some(ServerSelection::after(Some(current), ServerSelection::put(sent.part_id, audio, subtitle)));
         }
     }

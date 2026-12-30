@@ -219,15 +219,16 @@ and `Directory[].key` — **confirmed** (Directory items are `librarySection`, n
   |---|---|---|---|---|---|
   | `partId` | path | yes | **integer** | yes (parsed from part key) | ✅ |
   | `audioStreamID` | query | no | integer | only when audio switched, or an applied remembered audio is written back | ✅ |
-  | `subtitleStreamID` | query | no | integer | when the selection names one (0 = subs off); omitted by an audio-only write-back with no subtitle selected | ✅ |
+  | `subtitleStreamID` | query | no | integer | when explicitly Off (`0`) or a positive track id (`SubtitleSelection::Off` / `Stream(id)`); omitted (`SubtitleSelection::Unchanged`) whenever subtitles are untouched so PMS keeps the Part's selection and `autoSelectSubtitle` intact | ✅ |
   | `allParts` | query | no | integer(0/1) | yes (`1`) | ✅ |
 
 - **Response:** no body (200) / 400 if the stream doesn't belong to the part.
 - **App reads:** only the HTTP status. Confirmed.
 - **Divergences:** none. This is the **correct** mechanism for stream selection. Transcode
-  start/decision GETs still copy the same ids (they match this PUT); MDE GETs use them as
-  load-bearing query names — **D-7**. `partId` is an integer in the spec — keep parsing it as
-  numeric.
+  start/decision GETs do not mirror the PUT's `subtitleStreamID`; they send `subtitles=none` (no
+  `subtitleStreamID`) when neither burning nor carrying an embedded track, or
+  `subtitleStreamID=<id>&subtitles=burn|embedded` when they are; MDE GETs use them as load-bearing
+  query names — **D-7**. `partId` is an integer in the spec — keep parsing it as numeric.
 
 ### 9. `transcodeDecision` — register/handshake a transcode session
 - **Method / canonical path:** `GET /{transcodeType}/:/transcode/universal/decision`
@@ -247,7 +248,7 @@ and `Directory[].key` — **confirmed** (Directory items are `librarySection`, n
   | `videoResolution` | query | no | string | `1920x1080` | ✅ |
   | `offset` | query | no | number | seconds, on seek/retranscode | ✅ |
   | `subtitleSize` | query | no | integer | `100` | ✅ |
-  | `subtitles` | query | no | enum(auto/burn/none/sidecar/embedded/segmented/unknown) | `burn` on transcode; `none` on MDE | ✅ |
+  | `subtitles` | query | no | enum(auto/burn/none/sidecar/embedded/segmented/unknown) | `none` / `embedded` / `burn` on transcode; `none` on MDE | ✅ |
   | `videoBitrate` / `peakBitrate` | query | no | integer | — | app instead sends `maxVideoBitrate` (D-6a) |
   | `transcodeSessionId` | query | no | string | — | app instead sends `session` (D-6b) |
   | `audioStreamID` / `subtitleStreamID` | — | — | — | app sends them | **not documented on this op** (D-7) |
@@ -277,7 +278,10 @@ and `Directory[].key` — **confirmed** (Directory items are `librarySection`, n
       Always `subtitles=none` (client-rendered). Omitting it leaves PMS on `auto`, which 1.43.4
       HTTP 400s when the part already has a selected subtitle. Not safe to drop.
     - **Transcode** start/decision (`directPlay=0`): PUT `/library/parts/{id}`
-      (`libraryPutPartsPart`) remains the selection API; GET copies match that PUT.
+      (`libraryPutPartsPart`) remains the selection API (omitting `subtitleStreamID` unless
+      explicitly Off or a positive track); GET carries `subtitles=none` (no `subtitleStreamID`)
+      when neither burning nor carrying an embedded track, or
+      `subtitleStreamID=<id>&subtitles=burn|embedded` when it is.
 
 ### 10. `transcodeStart` — the actual transcoded MKV stream
 - **Method / canonical path:** `GET /{transcodeType}/:/transcode/universal/start.*`
@@ -392,7 +396,7 @@ These documented operations cover things the app currently improvises or doesn't
 | **D-6a** | transcode decision/start | `maxVideoBitrate` → spec name `videoBitrate` (or `peakBitrate`). | low |
 | **D-6b** | transcode decision/start | `session=` → spec name `transcodeSessionId` (+ `X-Plex-Session-Identifier` header). | low |
 | **D-6c** | transcode decision/start | `X-Plex-*` sent as query params; spec declares them as **headers** (`X-Plex-Client-Identifier` required). | low |
-| **D-7** | transcode decision/start | Undocumented `audioStreamID`/`subtitleStreamID` on the GET. **MDE** (`hasMDE=1`, `directPlay=1`): load-bearing (smart-DP sibling; `subtitleStreamID=0` so a sidecar does not burn; `subtitles=none` so a selected subtitle does not 400) — do not drop. **Transcode** (`directPlay=0`): PUT `libraryPutPartsPart` is the selection API; GET copies match that PUT. | low |
+| **D-7** | transcode decision/start | Undocumented `audioStreamID`/`subtitleStreamID` on the GET. **MDE** (`hasMDE=1`, `directPlay=1`): load-bearing (smart-DP sibling; `subtitleStreamID=0` so a sidecar does not burn; `subtitles=none` so a selected subtitle does not 400) — do not drop. **Transcode** (`directPlay=0`): PUT `libraryPutPartsPart` is the selection API (omitting `subtitleStreamID` unless explicitly Off or a positive track); GET carries `subtitles=none` when not burning/embedding, or `subtitleStreamID=<id>&subtitles=burn|embedded` when it is. | low |
 | **D-8a** | `/:/timeline` | App uses **GET**; spec verb is **POST** (`timelinePostSlash`). | medium |
 | **D-8b** | `/:/timeline` | `X-Plex-Client-Identifier` sent as query; spec = required **header**. | low |
 | **D-9** | `/video/:/transcode/universal/stop` | Undocumented endpoint (works); no spec drop-in. Nearest: `statusPostTerminate`. | low |

@@ -65,7 +65,7 @@ use plx_ui::art_fit::Derive;
 use plx_ui::tex::{self, Decoded, PosterError, PosterReady, Tex, Uploader, Warm};
 use std::os::raw::{c_int, c_uint};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -88,6 +88,17 @@ const PT_CAP: usize = 64;
 /// Existing active decodes can exceed this threshold; no further demand work starts until
 /// the upload queue drains. This prevents a fast disk from queuing 64 large backdrops.
 const DECODE_BACKLOG_MAX: usize = 8 * 1024 * 1024;
+/// Tighter decoded-pixel backlog on low-RAM sets (`MemTotal < 1.5 GiB`, e.g. 1 GiB webOS TV Lite
+/// with `swappiness=100` `eswap`). Still holds ~10 queued 250×375 posters so uploads never starve
+/// while halving transient RGBA heap bursts.
+const DECODE_BACKLOG_LOW_RAM_MAX: usize = 4 * 1024 * 1024;
+/// Maximum artwork transcode request box on low-RAM sets (`MemTotal < 1.5 GiB`). Normalizing
+/// oversized backdrop requests (Detail's `1920×1080` = 8.29 MiB RGBA) down to `1280×720`
+/// (3.68 MiB) keeps single-image decodes inside [`DECODE_BACKLOG_LOW_RAM_MAX`], cuts VRAM and
+/// upload work by 2.25×, and shares the exact cache key with Home's `1280×720` hero backdrops.
+const LOW_RAM_ART_W: c_int = 1280;
+const LOW_RAM_ART_H: c_int = 720;
+static LOW_RAM: AtomicBool = AtomicBool::new(false);
 static BACKLOG_PEAK: AtomicU64 = AtomicU64::new(0);
 
 fn decoded_slot_bytes(slots: &[Pslot; PT_CAP]) -> usize {
@@ -95,8 +106,13 @@ fn decoded_slot_bytes(slots: &[Pslot; PT_CAP]) -> usize {
         .map(|s| s.pw.max(0) as usize * s.ph.max(0) as usize * 4).sum()
 }
 
+fn decode_admitted_under(slots: &[Pslot; PT_CAP], pending_bytes: usize, limit: usize) -> bool {
+    decoded_slot_bytes(slots).saturating_add(pending_bytes) < limit
+}
+
+#[cfg(test)]
 fn decode_admitted(slots: &[Pslot; PT_CAP], pending_bytes: usize) -> bool {
-    decoded_slot_bytes(slots).saturating_add(pending_bytes) < DECODE_BACKLOG_MAX
+    decode_admitted_under(slots, pending_bytes, DECODE_BACKLOG_MAX)
 }
 
 fn note_backlog(slots: &[Pslot; PT_CAP]) -> usize {
@@ -462,6 +478,7 @@ struct Store {
     clock: c_uint,
     frame: c_uint,
     quit: bool,
+    decode_backlog_max: usize,
     workers: Vec<JoinHandle<()>>,
 }
 impl Store {
@@ -472,6 +489,7 @@ impl Store {
             clock: 0,
             frame: 0,
             quit: false,
+            decode_backlog_max: DECODE_BACKLOG_MAX,
             workers: Vec::new(),
         }
     }
@@ -628,6 +646,24 @@ pub(crate) fn resident_art_survives_for_test(sid: ServerId, change: impl FnOnce(
     hit
 }
 
+/// Normalize an artwork transcode request box for the active memory tier. On standard sets
+/// (`>= 1.5 GiB`) every box passes through untouched. On low-RAM sets (`< 1.5 GiB`) any box
+/// exceeding `LOW_RAM_ART_W × LOW_RAM_ART_H` (`1280×720`) scales down proportionally so
+/// Detail (`1920×1080`) shares Home's `1280×720` cache key and fits [`DECODE_BACKLOG_LOW_RAM_MAX`].
+fn effective_art_box(w: c_int, h: c_int, low_ram: bool) -> (c_int, c_int) {
+    if !low_ram || w <= 0 || h <= 0 || (w <= LOW_RAM_ART_W && h <= LOW_RAM_ART_H) {
+        return (w, h);
+    }
+    let (w64, h64) = (w as i64, h as i64);
+    let (mw, mh) = (LOW_RAM_ART_W as i64, LOW_RAM_ART_H as i64);
+    let (nw, nh) = if w64 * mh >= h64 * mw {
+        (mw, ((h64 * mw + w64 / 2) / w64).max(1))
+    } else {
+        (((w64 * mh + h64 / 2) / h64).max(1), mh)
+    };
+    (nw as c_int, nh as c_int)
+}
+
 /// The built request path for `(srv, path, w, h, png)` — the store key — memoised. `None` for an
 /// unknown server or an empty path. The calling thread's own memo ([`KEY_MEMO`]); the key comes
 /// back as a reference count, so the memo is not borrowed once this returns. There is no length
@@ -636,6 +672,7 @@ fn built_key(srv: ServerId, path: &str, w: c_int, h: c_int, png: bool) -> Option
     if path.is_empty() {
         return None;
     }
+    let (w, h) = effective_art_box(w, h, low_ram());
     if srv == ServerId::UNSET {
         let key = KEY_MEMO.with(|memo| memo.borrow_mut().get_or_build(srv.raw(), path, w, h, png, 0,
             || if content_png(path).is_some() || bundled_file(path).is_some() { path.to_owned() } else { String::new() }));
@@ -894,12 +931,14 @@ fn logo_key(srv: ServerId, logo: &str) -> Option<Rc<str>> {
     built_key(srv, &path, LOGO_REQ_W, LOGO_REQ_H, true)
 }
 
-/// The prefetch twin of [`logo_src`] — starts the same fetch, takes no texture and no LRU
-/// protection. A hero page whose logo misses draws its title as HERO TEXT and then pops to the
-/// logotype the moment it lands; warming kills that pop the same way it kills the backdrop's.
+/// The prefetch twin of [`logo_src`] — starts the same fetch through [`Touch::Ahead`] so warming
+/// both carousel neighbours (`+1` and `-1`) in a full 64-slot store never recycles one neighbour's
+/// slot for the other (`Touch::Warm` stamps `use_ = 0`, which made `victim()` ping-pong the two
+/// neighbour logos against each other at `fps / 2` on idle Home), while still protecting the
+/// `AHEAD_PROTECT` on-screen slots and yielding to drawn demand.
 fn logo_warm(srv: ServerId, logo: &str) -> Warm {
     logo_key(srv, logo)
-        .map(|k| lookup(srv, &k, Touch::Warm).1)
+        .map(|k| lookup(srv, &k, Touch::Ahead).1)
         .unwrap_or(Warm::Known)
 }
 
@@ -2134,13 +2173,14 @@ fn decode_owned_rgba(bytes: &[u8]) -> Option<(c_int, c_int, Box<[u8]>)> {
 }
 
 fn poster_worker() {
+    plx_base::task::lower_priority(10);
     loop {
         let (idx, key_s, srv, gen, cache_gen, token_gen, grant_epoch, derive) = {
             let mut g = store();
             let idx = loop {
                 if g.quit { return; }
                 note_backlog(&g.slots);
-                if decode_admitted(&g.slots, tex::pending_bytes()) {
+                if decode_admitted_under(&g.slots, tex::pending_bytes(), g.decode_backlog_max) {
                     if let Some(i) = next_wanted(&g.slots) { break i; }
                 }
                 g = CV.wait_timeout(g, Duration::from_millis(50))
@@ -2287,6 +2327,10 @@ const WORKERS_ROOMY: usize = 3;
 const ROOMY_CORES: usize = 4;
 /// The RAM (`MemTotal`, in KiB) from which a set gets [`WORKERS_ROOMY`]: 2 GiB.
 const ROOMY_MEM_KIB: u64 = 2 * 1024 * 1024;
+/// The RAM (`MemTotal`, in KiB) below which a set runs the low-RAM artwork tier: 1.5 GiB.
+/// Targets 1 GiB webOS TV Lite chassis (e.g. `k6lp` `rtd288o`, `MemTotal ≈ 1091 MiB`,
+/// `swappiness=100` `eswap`) without narrowing 2 GiB+ sets.
+const LOW_RAM_MEM_KIB: u64 = 1536 * 1024;
 
 /// How many poster workers a set gets: three on a set with at least [`ROOMY_CORES`] cores and
 /// [`ROOMY_MEM_KIB`] of RAM, two on anything smaller or anything that could not be read.
@@ -2295,6 +2339,27 @@ fn workers_for(cores: Option<usize>, mem_total_kib: Option<u64>) -> usize {
         (Some(c), Some(m)) if c >= ROOMY_CORES && m >= ROOMY_MEM_KIB => WORKERS_ROOMY,
         _ => WORKERS_DEFAULT,
     }
+}
+
+/// Whether the host reports less than [`LOW_RAM_MEM_KIB`] of RAM. Unreadable `/proc/meminfo`
+/// (macOS/Windows/tests) stays on the standard tier so only confirmed low-RAM sets tighten caps.
+fn is_low_ram(mem_total_kib: Option<u64>) -> bool {
+    mem_total_kib.is_some_and(|m| m < LOW_RAM_MEM_KIB)
+}
+
+const fn decode_backlog_for(low_ram: bool) -> usize {
+    if low_ram { DECODE_BACKLOG_LOW_RAM_MAX } else { DECODE_BACKLOG_MAX }
+}
+
+/// Whether `init()` classified this set as low-RAM (`MemTotal < 1.5 GiB`). Lock-free so
+/// per-frame key construction ([`built_key`]) never acquires the store mutex.
+pub(crate) fn low_ram() -> bool {
+    LOW_RAM.load(Ordering::Relaxed)
+}
+
+/// Defer background stale-image revalidation while layout motion is active.
+pub(crate) fn note_motion(now_ms: u64) {
+    refresh::note_motion(now_ms);
 }
 
 /// `MemTotal` in KiB from the text of `/proc/meminfo`.
@@ -2308,16 +2373,23 @@ fn mem_total_kib(meminfo: &str) -> Option<u64> {
 /// (`plx_plex::plex::install` or a `register` must have run before a fetch can resolve).
 pub(crate) fn init() {
     tex::install(&SOURCE);
-    {
-        let mut g = store();
-        g.quit = false;
-        g.slots = [Pslot::ZERO; PT_CAP];
-        g.workers.clear();
-    }
     let cores = std::thread::available_parallelism().ok().map(std::num::NonZeroUsize::get);
     let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| mem_total_kib(&t));
     let workers = workers_for(cores, mem);
-    plx_base::eventlog::log(&format!("posters: workers={workers} cores={cores:?} mem_kib={mem:?}"));
+    let low_ram = is_low_ram(mem);
+    let backlog_max = decode_backlog_for(low_ram);
+    LOW_RAM.store(low_ram, Ordering::Relaxed);
+    {
+        let mut g = store();
+        g.quit = false;
+        g.decode_backlog_max = backlog_max;
+        g.slots = [Pslot::ZERO; PT_CAP];
+        g.workers.clear();
+    }
+    plx_base::eventlog::log(&format!(
+        "posters: workers={workers} cores={cores:?} mem_kib={mem:?} low_ram={low_ram} backlog_mib={}",
+        backlog_max >> 20
+    ));
     // filter_map, not map: a refused worker is one fewer decoder, not a dead app. Artwork degrades
     // to whatever the survivors can fetch (and to nothing at all if every one is refused).
     let handles: Vec<JoinHandle<()>> = (0..workers)
@@ -4403,6 +4475,131 @@ mod tests {
         assert_eq!(mem_total_kib("MemFree: 1 kB\n"), None);
         assert_eq!(mem_total_kib("MemTotal: lots kB\n"), None);
         assert_eq!(mem_total_kib(""), None);
+    }
+
+    #[test]
+    fn low_ram_tier_triggers_below_1_5_gib_and_tightens_budgets() {
+        assert!(is_low_ram(Some(1_117_824)), "1.07 GiB k6lp webOS TV Lite");
+        assert!(is_low_ram(Some(LOW_RAM_MEM_KIB - 1)), "just below 1.5 GiB");
+        assert!(!is_low_ram(Some(LOW_RAM_MEM_KIB)), "1.5 GiB is the standard floor, inclusive");
+        assert!(!is_low_ram(Some(2_678_680)), "2.7 GiB C1");
+        assert!(!is_low_ram(None), "unreadable meminfo stays on standard tier");
+
+        assert_eq!(decode_backlog_for(true), DECODE_BACKLOG_LOW_RAM_MAX);
+        assert_eq!(decode_backlog_for(false), DECODE_BACKLOG_MAX);
+
+        let mut slots = [Pslot::ZERO; PT_CAP];
+        slots[0].state = P_DECODED;
+        slots[0].pw = 1024;
+        slots[0].ph = 1024; // 4 MiB decoded
+        assert!(decode_admitted_under(&slots, 0, DECODE_BACKLOG_MAX), "4 MiB fits 8 MiB standard ceiling");
+        assert!(!decode_admitted_under(&slots, 0, DECODE_BACKLOG_LOW_RAM_MAX), "4 MiB fills low-RAM ceiling");
+    }
+
+    /// **Regression test for the Home idle `fps/2` upload loop.** `HomeScreen::prefetch` warms
+    /// two neighbour hero clearLogos in a loop whenever the store is idle. In a full 64-slot
+    /// store (e.g. returning from Library to Home), plain `Touch::Warm` stamped `use_ = 0`, so
+    /// once neighbour +1 landed (`P_READY`), warming neighbour -1 immediately picked +1's slot
+    /// as the `victim`, recycling +1 and -1 against each other at `fps / 2` forever until the
+    /// hero rotated.
+    #[test]
+    fn two_neighbour_logo_warms_in_a_full_store_do_not_evict_each_other() {
+        let (_fresh, sid, _) = one_server();
+        let cache_gen = plx_os::imgcache::generation();
+        let (token_gen, grant_epoch) = plx_plex::plex::client_for(sid)
+            .map_or((0, 0), |c| (c.token_gen(), c.grant_epoch()));
+        {
+            let mut g = store();
+            g.frame = 100;
+            g.clock = 100;
+            for i in 0..PT_CAP {
+                let s = &mut g.slots[i];
+                *s = Pslot::ZERO;
+                s.srv = sid;
+                s.state = P_READY;
+                s.cache_gen = cache_gen;
+                s.token_gen = token_gen;
+                s.grant_epoch = grant_epoch;
+                set_key(s, &format!("/library/metadata/{i}/thumb/1"));
+                // Slots 0..32 are older off-screen Library posters; 32..64 are on-screen Home cards.
+                s.use_ = (i as u32) + 1;
+                s.frame = if i >= 32 { 100 } else { 10 };
+                s.visible = i >= 32;
+            }
+        }
+
+        const LOGO_A: &str = "/library/metadata/9001/clearLogo/1";
+        const LOGO_B: &str = "/library/metadata/9002/clearLogo/1";
+
+        assert_eq!(logo_warm(sid, LOGO_A), Warm::Claimed, "first neighbour logo claims an off-screen slot");
+        // Simulate worker completing LOGO_A -> P_READY.
+        let slot_a = {
+            let mut g = store();
+            let idx = (0..PT_CAP).find(|&i| g.slots[i].state == P_WANT).expect("slot for LOGO_A");
+            g.slots[idx].state = P_READY;
+            g.frame += 1;
+            idx
+        };
+
+        assert_eq!(logo_warm(sid, LOGO_A), Warm::Known, "first neighbour logo is already resident");
+        assert_eq!(logo_warm(sid, LOGO_B), Warm::Claimed, "second neighbour logo claims a different off-screen slot");
+        let slot_b = {
+            let mut g = store();
+            let idx = (0..PT_CAP).find(|&i| g.slots[i].state == P_WANT).expect("slot for LOGO_B");
+            g.slots[idx].state = P_READY;
+            g.frame += 1;
+            idx
+        };
+
+        assert_ne!(slot_a, slot_b, "warming neighbour -1 must not recycle neighbour +1's slot");
+        assert_eq!(logo_warm(sid, LOGO_A), Warm::Known, "neighbour +1 must stay known after warming neighbour -1");
+        assert_eq!(logo_warm(sid, LOGO_B), Warm::Known, "neighbour -1 must stay known");
+
+        store().slots = [Pslot::ZERO; PT_CAP];
+        reset_key_memo();
+    }
+
+    #[test]
+    fn low_ram_caps_oversized_backdrop_boxes_and_shares_home_detail_keys() {
+        // Standard tier leaves every request box untouched.
+        assert_eq!(effective_art_box(1920, 1080, false), (1920, 1080));
+        assert_eq!(effective_art_box(1280, 720, false), (1280, 720));
+        assert_eq!(effective_art_box(250, 375, false), (250, 375));
+
+        // Low-RAM tier normalizes oversized boxes proportionally into 1280×720, leaving
+        // posters, logos, Home backdrops, and invalid sizes untouched.
+        assert_eq!(effective_art_box(1920, 1080, true), (1280, 720));
+        assert_eq!(effective_art_box(3840, 2160, true), (1280, 720));
+        assert_eq!(effective_art_box(2560, 1080, true), (1280, 540));
+        assert_eq!(effective_art_box(800, 1200, true), (480, 720));
+        assert_eq!(effective_art_box(1280, 720, true), (1280, 720));
+        assert_eq!(effective_art_box(250, 375, true), (250, 375));
+        assert_eq!(effective_art_box(600, 240, true), (600, 240));
+        assert_eq!(effective_art_box(0, 1080, true), (0, 1080));
+
+        // Under low-RAM, Detail (1920×1080) and Home (1280×720) build the identical key so
+        // opening Detail from Home hits the already-cached backdrop without refetch/redecode.
+        struct RestoreLowRam(bool);
+        impl Drop for RestoreLowRam {
+            fn drop(&mut self) {
+                LOW_RAM.store(self.0, Ordering::Relaxed);
+                reset_key_memo();
+            }
+        }
+        let (_fresh, sid, _) = one_server();
+        let _guard = RestoreLowRam(LOW_RAM.swap(false, Ordering::Relaxed));
+        reset_key_memo();
+        const ART: &str = "/library/metadata/42/art/1";
+        let std_home = built_key(sid, ART, 1280, 720, false).expect("std home key");
+        let std_detail = built_key(sid, ART, 1920, 1080, false).expect("std detail key");
+        assert_ne!(std_home, std_detail, "standard tier keeps full 1080p Detail backdrops");
+
+        LOW_RAM.store(true, Ordering::Relaxed);
+        reset_key_memo();
+        let low_home = built_key(sid, ART, 1280, 720, false).expect("low-RAM home key");
+        let low_detail = built_key(sid, ART, 1920, 1080, false).expect("low-RAM detail key");
+        assert_eq!(low_home, low_detail, "low-RAM Detail shares Home's 1280×720 cache key");
+        assert_eq!(low_home, std_home, "Home's 1280×720 key itself is unchanged");
     }
 
     /// The prefetch gate sees every stage of a fetch. If this ever loosens, the prefetch quietly

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn `tools/build-bench.py --json` documents into ONE record per day of build-history.json.
 
-The daily job (.github/workflows/build-bench.yml) measures the tip of main on a GitHub macOS runner,
+The daily job (.github/workflows/build-bench.yml) measures the tip of main on a GitHub Linux runner,
 and this is the step that files the result on the `ci-metrics` branch, beside ci-history.json:
 
     python3 tools/build-history.py --bench bench.json [--bench check.json ...] \\
@@ -31,7 +31,7 @@ What it guarantees, each pinned by ci/test_build_history.py:
   `noisy` when its spread is above NOISY_SPREAD and the runs differ by at least NOISY_MIN_RANGE seconds
   (a 0.9 s spread on a 0.3 s no-op build is not noise worth a mark). A row of one run has no spread. The
   load-average and swap warnings the benchmark prints are kept as the raw count `warnings` and decide
-  nothing: on a 3-core runner running a parallel build the load always exceeds the core count. The
+  nothing: on a shared CI runner running a parallel build the load always exceeds the core count. The
   rule is applied again to every stored row each time the file is written, so retuning the constants
   retunes the history, and a record written before the rule existed gains the fields;
 * nothing identifying: the runner block is the CPU brand string, core count, OS name, architecture

@@ -200,7 +200,8 @@ brief's `Remove Show from Watchlist`.
 **plex.tv unreachable.** With no list landed, the page shows the full-screen read-out with Retry. A list that
 has landed, populated or empty, is never blanked: an empty Watchlist keeps its empty read-out and its item-menu
 rows. Detail, Home hero and catalog controls draw the outline face when membership is unknown.
-Membership-aware menus omit the Watchlist row without a face. Filmography offers its idempotent
+Membership-aware menus omit the Watchlist row without a face, the catalog rows included (a Search
+Plex Catalog title held while the list cannot be read offers *Go to* alone). Filmography offers its idempotent
 Add action whenever the credit has a valid catalog ID. A refused press flips then reverts. Reproduce with
 `/tmp/plxnative-nowan` or the failing-closure tests.
 
@@ -281,7 +282,9 @@ card, the Sort & Filter pill) is not in the lens.
 
 ## The catalog page
 
-`CatalogScreen` (`ContentArg::Catalog { hex }`) is the page for a Discover-only title. It is not a
+`CatalogScreen` (`ContentArg::Catalog { hex }`) is the page for a Discover-only title: OK on a
+Watchlist tile no server holds, the hold menu's *Go to* row, and OK on a title of Search's Plex Catalog
+row (`docs/search.md` §1) open it. It is not a
 Detail mode: it never reads `metadata::current()`, so it has no Play, Restart, Also available, Mark
 watched, extras, seasons, cast or Related. `CatalogStore` owns the one `GET discover
 /library/metadata/<hex>`, takes the same `WatchlistAuth` from the Bridge's input, and reads membership from the

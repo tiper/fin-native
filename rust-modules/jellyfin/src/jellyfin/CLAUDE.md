@@ -100,7 +100,7 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track
   the side reader is not admitted to read carries that one track (`SubtitleMethod=Embed`, from
-  `TranscodeSpec::embed_subtitle_id`), in any format the app draws, and the player publishes its cues under
+  `TranscodeSubtitles::Embedded`), in any format the app draws, and the player publishes its cues under
   the track's own number (`CarriedAsk::as_is`) instead of the server burning it in. A pick of another such
   track rebuilds the remux; until it lands the picture carries the earlier track, which is not drawn. No
   selection PUT is involved: the request names the track, so `PutTrail::holds_subtitle` passes without one.

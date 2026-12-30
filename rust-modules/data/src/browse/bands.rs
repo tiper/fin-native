@@ -200,9 +200,10 @@ impl BandFamily {
     /// kinds, as the server lists it for both (a show with no rating has all its items in the
     /// unlabelled region).
     pub fn of_sort(key: &str, descending: bool, kind: SecKind, listing: LibraryType) -> Option<BandFamily> {
-        // Exhaustive on purpose, like `kind_offers_plays_sort`: a third kind must decide here.
+        // Exhaustive on purpose, like `kind_offers_plays_sort`: a new kind must decide here.
+        // An Other Videos section is wire-type `movie` and lists the same movie-shaped fields.
         let (movie, show) = match kind {
-            SecKind::Movie => (true, false),
+            SecKind::Movie | SecKind::Video => (true, false),
             SecKind::Show => (false, true),
         };
         // Exhaustive on purpose too: a fifth type must decide here.

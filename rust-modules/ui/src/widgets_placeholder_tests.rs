@@ -212,3 +212,30 @@ fn the_placeholder_tokens_keep_their_default_values() {
     assert_eq!(theme::CARD_PLACEHOLDER, [31.0 / 255.0, 33.0 / 255.0, 41.0 / 255.0, 1.0]);
     assert_eq!(theme::SKELETON_BOT, [20.0 / 255.0, 23.0 / 255.0, 28.0 / 255.0, 1.0]);
 }
+
+/// A Poster or Still with `TileFacts::blur` still counts as `Reason::CardSkeleton` while waiting,
+/// and counts nothing while dissolving (`t != 0 && shown < 1.0`). The end-to-end paint-pass check
+/// (confirming `blur` changes the `rect_sheened` stops in shipping builds and is ignored under
+/// `placeholder-sentinel`) lives in `frame::backdrop_tests` beside the other glass-discovery tests.
+#[test]
+fn card_skeleton_with_ultrablur_keeps_placeholder_accounting_while_waiting_and_dissolving() {
+    let blur = [[0.85, 0.25, 0.15], [0.75, 0.30, 0.15], [0.10, 0.25, 0.70], [0.15, 0.20, 0.65]];
+    let tinted = TileFacts {
+        thumb: "/library/metadata/11/thumb/1",
+        still: "/library/metadata/11/still/1",
+        blur: Some(blur),
+        ..TileFacts::default()
+    };
+    let dissolving = ArtImage { tex: 77, w: 16.0, h: 24.0, backdrop: 0, ink: None, shown: 0.5 };
+
+    for art in [Art::Poster(Some(tinted)), Art::Still(Some(tinted))] {
+        let waiting = drawn(art);
+        assert_eq!((waiting.count, waiting.of(Reason::CardSkeleton)), (1, 1), "{waiting:?}");
+
+        let arriving = placeholder::capture_declared(|| {
+            card_fitted(Painter::root(), frame_rect(), art, None, 8.0, false, 1.0, 0.0, Some(dissolving), ArtFit::Cover)
+        })
+        .1;
+        assert_eq!(arriving.count, 0, "dissolving card must not count as a placeholder: {arriving:?}");
+    }
+}

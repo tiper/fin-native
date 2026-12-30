@@ -1050,6 +1050,19 @@ pub(crate) fn execute_search_command(
             let Some(target) = search_target(&item, &request) else { return AppCommandOutcome::Refused };
             bridge::nav_push_with_return(pages, target, ret);
         }
+        // A catalog title: its catalog page, or on a hold its Watchlist menu, for the title the page
+        // still shows at the press's focus (by catalog id, never by position).
+        SearchReq::Catalog { hex } => {
+            let Some((hit, _)) = rig.search_catalog_selection(pages, entry, ret.focus).filter(|(hit, _)| hit.hex == *hex)
+                else { return AppCommandOutcome::Refused };
+            bridge::open_catalog(pages, hit.hex, Some(ret));
+        }
+        SearchReq::CatalogMenu { hex } => {
+            let Some((hit, opener)) = rig.search_catalog_selection(pages, entry, ret.focus).filter(|(hit, _)| hit.hex == *hex)
+                else { return AppCommandOutcome::Refused };
+            let arg = rig.search_catalog_menu_arg(&hit, entry, ret.focus, opener.rect);
+            bridge::open_item_menu(pages, arg);
+        }
         SearchReq::ItemMenu { sid, rk } => {
             let Some((plx_data::search::Item::Media(item), opener)) = rig.search_selection(pages, entry, ret.focus)
                 else { return AppCommandOutcome::Refused };
@@ -1367,12 +1380,7 @@ fn home_tab_available(
     tab: HomeTab,
 ) -> bool {
     if tab == HomeTab::LiveTv { return live_tv; }
-    let kind = match tab {
-        HomeTab::Movies => Some(plx_data::stores::browse::SecKind::Movie),
-        HomeTab::Shows => Some(plx_data::stores::browse::SecKind::Show),
-        _ => None,
-    };
-    kind.is_none_or(|kind| directory.tab_of_kind(kind).is_some())
+    tab.section().is_none_or(|kind| directory.tab_of_kind(kind).is_some())
 }
 
 /// **The Library pages' publication gate**: may the store land the hubs it staged, this frame?
@@ -1630,9 +1638,26 @@ mod library_publication_tests {
 
         assert!(home_tab_available(directory.view(), false, HomeTab::Movies));
         assert!(!home_tab_available(directory.view(), false, HomeTab::Shows));
+        assert!(!home_tab_available(directory.view(), false, HomeTab::Videos));
         assert!(home_tab_available(directory.view(), false, HomeTab::Home));
         assert!(!home_tab_available(directory.view(), false, HomeTab::LiveTv));
         assert!(home_tab_available(directory.view(), true, HomeTab::LiveTv));
+        let with_videos = plx_data::stores::browse::DirectorySnapshot::fixture(7, 0, vec![
+            plx_data::stores::browse::SectionView {
+                sid: Some(sid),
+                key: 12,
+                kind: plx_data::stores::browse::SecKind::Video,
+                row: plx_data::stores::browse::SrcRow {
+                    section: 0,
+                    title: "Other Videos".into(),
+                    pinned: true,
+                    current: true,
+                    ..Default::default()
+                },
+            },
+        ]);
+        assert!(home_tab_available(with_videos.view(), false, HomeTab::Videos));
+        assert!(!home_tab_available(with_videos.view(), false, HomeTab::Movies));
     }
 
     #[test]

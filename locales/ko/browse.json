@@ -101,6 +101,7 @@
   "browse.search.results": "검색 결과",
   "browse.search.your_server": "내 서버",
   "browse.search.shared_server": "공유 서버",
+  "browse.search.catalog": "Plex 카탈로그",
   "browse.home.loading": "라이브러리를 불러오는 중…",
   "browse.login.failed": "로그인하지 못했습니다",
   "browse.login.finding": "서버를 찾는 중…",
@@ -295,5 +296,11 @@
   "browse.delete.changed": "프로필이나 서버 연결이 변경되었습니다. 삭제하려면 항목 메뉴를 다시 여세요.",
   "browse.livetv.channel_count": {
     "other": "채널 {count}개"
-  }
+  },
+  "browse.kind.other_videos": "기타 동영상",
+  "browse.kind.videos": "동영상",
+  "browse.library.videos": {
+    "other": "동영상 {count}개"
+  },
+  "browse.library.no_videos": "{library}에 동영상이 없습니다"
 }

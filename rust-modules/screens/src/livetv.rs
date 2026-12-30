@@ -1518,18 +1518,11 @@ impl LiveTvScreen {
     /// A press on the shared strip: the other tabs and the chip are requests; the Live TV pill is
     /// the page the reader is already on.
     fn strip_press(elem: u32) -> Option<Option<HomeReq>> {
-        use plx_ui::widgets::{
-            TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_LIVETV, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST,
-        };
-        match elem {
-            TAB_KEY_HOME => Some(Some(HomeReq::Tab(HomeTab::Home))),
-            TAB_KEY_MOVIES => Some(Some(HomeReq::Tab(HomeTab::Movies))),
-            TAB_KEY_SHOWS => Some(Some(HomeReq::Tab(HomeTab::Shows))),
-            TAB_KEY_SEARCH => Some(Some(HomeReq::Tab(HomeTab::Search))),
-            TAB_KEY_WATCHLIST => Some(Some(HomeReq::Tab(HomeTab::Watchlist))),
-            TAB_KEY_CHIP => Some(Some(HomeReq::Account)),
-            TAB_KEY_LIVETV => Some(None),
-            _ => None,
+        match HomeTab::from_strip_key(elem) {
+            Some(HomeTab::LiveTv) => Some(None),
+            Some(tab) => Some(Some(HomeReq::Tab(tab))),
+            None if elem == plx_ui::widgets::TAB_KEY_CHIP => Some(Some(HomeReq::Account)),
+            None => None,
         }
     }
 

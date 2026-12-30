@@ -1668,7 +1668,7 @@ fn no_landing_on_a_search_row_ever_moves_the_card_under_the_focus() {
 #[test]
 fn a_slid_row_names_its_cards_by_listing_position() {
     let window = plx_data::search::Window { start: 12, before: true, after: true };
-    let slid = cards::RowCards { policy: crate::registry::captions::policy(), kind: Kind::Movie, elems: &[], items: &[], sources: &[], window, epoch: 1 };
+    let slid = cards::RowCards { policy: crate::registry::captions::policy(), kind: Kind::Movie, elems: &[], items: &[], hits: &[], art: None, sources: &[], window, epoch: 1 };
     assert_eq!(plx_ui::cards::CardSource::<HostFixture>::global(&slid, 11), 23);
     let opening = cards::RowCards { window: Default::default(), ..slid };
     assert_eq!(plx_ui::cards::CardSource::<HostFixture>::global(&opening, 11), 11);
@@ -1694,7 +1694,7 @@ fn a_poster_result_is_worded_by_the_under_posters_builder() {
     }];
     let label_of = |kind, item: Item, sources: &[ScopeSource]| {
         let items = [item];
-        let cards = cards::RowCards { policy: crate::registry::captions::policy(), kind, elems: &[7], items: &items, sources, window: Default::default(), epoch: 0 };
+        let cards = cards::RowCards { policy: crate::registry::captions::policy(), kind, elems: &[7], items: &items, hits: &[], art: None, sources, window: Default::default(), epoch: 0 };
         plx_ui::cards::CardSource::<HostFixture>::label(&cards, 0)
     };
     let heat = || Item::Media(PmsMovie { title: "Heat".into(), year: 1995, genre: Some("Crime".into()), ..Default::default() });
@@ -1775,4 +1775,231 @@ fn search_damages_the_page_when_the_under_posters_setting_moved_under_a_cover() 
     assert!(!uncover_under(UnderPosters::DEFAULT), "control: an unchanged setting damages nothing");
     assert!(uncover_under(FIXTURE_TITLE_ON), "the Title switch moved the caption policy");
     assert!(!uncover_under(FIXTURE_TITLE_ON), "...once");
+}
+
+#[test]
+fn every_strip_destination_is_pressable_from_the_search_page() {
+    use crate::registry::HomeTab;
+    let _guard = plx_base::testlock::serial();
+    let fixture = Fixture::new();
+    let mut screen = fixture.screen();
+    for tab in HomeTab::ALL {
+        let (handled, out, _) = deliver(&mut screen, &fixture, None, ScreenEvent::Activate(tab.strip_key()));
+        let asked = out.iter().any(|effect| matches!(&effect.fx,
+            Fx::App(AppFx::Search(SearchReq::Tab(asked))) if *asked == tab));
+        if tab == HomeTab::Search {
+            assert!(handled == Handled::Yes && !asked, "the Search mark is this page");
+        } else {
+            assert!(handled == Handled::Yes && asked, "{tab:?} asks for its page");
+        }
+    }
+}
+
+// ---- the Plex catalog row (discussion #1659) -------------------------------------------------
+
+/// A catalog title the lane found that no server holds.
+fn catalog_hit(n: u8, title: &str) -> plx_data::search::catalog::CatalogHit {
+    use plx_data::watchlist::model::{Kind as WatchKind, TileState};
+    let hex = [n; 12];
+    plx_data::search::catalog::CatalogHit {
+        hex, guid: plx_data::watchlist::guid_of(WatchKind::Movie, &hex), kind: WatchKind::Movie,
+        title: title.into(), year: Some(2024), thumb: format!("https://image.example/{n}.jpg"),
+        state: TileState::NotOnAnyServer,
+    }
+}
+
+impl Fixture {
+    fn catalog(&mut self, hits: Vec<plx_data::search::catalog::CatalogHit>, art: Option<plx_plex::plex::ServerId>) -> &mut Self {
+        self.store.publish_catalog_for_test(hits, art);
+        self.capture()
+    }
+}
+
+fn row_of(screen: &SearchScreen, kind: Kind) -> Option<usize> {
+    screen.rows.iter().position(|row| row.kind == kind)
+}
+
+/// **The catalog row is the page's last**: after every server shelf, a row of its own kind
+/// (`Kind::Catalog`, `catalog.card.<n>`), and ▼ from the servers' last row reaches it.
+#[test]
+fn the_catalog_row_follows_the_server_rows_and_down_reaches_it() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune").shelves(vec![shelf(Kind::Movie, "dune", 2)]);
+    fixture.catalog(vec![catalog_hit(1, "Dune: Prophecy"), catalog_hit(2, "Dune: Part Three")], Some(plx_plex::plex::ServerId::from_raw(1)));
+    let mut screen = fixture.screen();
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Movie, Kind::Catalog]);
+    let catalog = row_of(&screen, Kind::Catalog).unwrap();
+    assert_eq!(screen.rows[catalog].elems.len(), 2);
+    let mut engine = seated(&screen, &fixture);
+    let movie = step_dir(&mut screen, &fixture, &mut engine, Dir::Down).unwrap();
+    assert_eq!(Some(movie.elem), screen.rows[0].elems.first().copied());
+    let title = step_dir(&mut screen, &fixture, &mut engine, Dir::Down).unwrap();
+    assert_eq!(Some(title.elem), screen.rows[catalog].elems.first().copied(), "▼ from the servers' row reaches the catalog row");
+    assert_eq!(screen.probe(Some(title)).0, "Results");
+    assert!(screen.probe(Some(title)).4, "a catalog title is a card");
+    assert_eq!(step_dir(&mut screen, &fixture, &mut engine, Dir::Up).map(|k| k.elem), Some(movie.elem));
+}
+
+/// **No server match: the catalog row is the only one**, so ▼ from the field lands on it (board v3,
+/// "hold": the catalog is the first shelf, above the keyboard).
+#[test]
+fn with_no_server_match_the_catalog_row_is_the_first_stop_under_the_field() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("hold").shelves(Vec::new());
+    fixture.catalog(vec![catalog_hit(3, "The Holdovers")], None);
+    let mut screen = fixture.screen();
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Catalog]);
+    let mut engine = seated(&screen, &fixture);
+    let title = step_dir(&mut screen, &fixture, &mut engine, Dir::Down).unwrap();
+    assert_eq!(Some(title.elem), screen.rows[0].elems.first().copied());
+}
+
+/// **OK opens the title's catalog page and a hold its Watchlist menu**, both by catalog id; neither
+/// names a server.
+#[test]
+fn ok_on_a_catalog_title_asks_for_its_page_and_a_hold_for_its_menu() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune").shelves(Vec::new());
+    fixture.catalog(vec![catalog_hit(4, "Dune: Prophecy"), catalog_hit(5, "Jodorowsky's Dune")], None);
+    let mut screen = fixture.screen();
+    let elem = screen.rows[0].elems[1];
+    let key = Some(screen.key(elem));
+    let asked = |out: &[Stamped<HostFixture>]| out.iter().filter_map(|e| match &e.fx {
+        Fx::App(AppFx::Search(req)) => Some(req.clone()), _ => None }).collect::<Vec<_>>();
+    let (_, out, _) = deliver(&mut screen, &fixture, key, ScreenEvent::Activate(elem));
+    assert_eq!(asked(&out), [SearchReq::Catalog { hex: [5; 12] }]);
+    let cx = fixture.cx(key);
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let handled = screen.activate(elem, true, &cx, &mut Effects::new(&mut out, MachineId::Instance(INSTANCE), &mut present));
+    assert_eq!(handled, Handled::Yes);
+    assert_eq!(asked(&out), [SearchReq::CatalogMenu { hex: [5; 12] }]);
+    assert!(StackPage::<HostFixture>::card_has_menu(&screen, &cx, Sec::Row(Kind::Catalog, screen.rows_gen), &elem),
+        "a hold on a catalog title opens a menu, so the hold hint offers it");
+    assert_eq!(screen.selected_hit(key, &cx).map(|h| h.hex), Some([5; 12]));
+    assert!(screen.selected_item(key, &cx).is_none(), "a catalog title is no server's result");
+}
+
+/// **The poster is the catalog's absolute URL, rendered by the art server's photo transcoder** (the
+/// Watchlist's rule for a title no server holds); with no server answered yet, the skeleton.
+#[test]
+fn a_catalog_poster_goes_through_the_art_server_and_skeletons_without_one() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune").shelves(Vec::new());
+    let art = plx_plex::plex::ServerId::from_raw(3);
+    fixture.catalog(vec![catalog_hit(6, "Dune: Prophecy")], Some(art));
+    let screen = fixture.screen();
+    let src = screen.row_cards(fixture.search.view(), 0, crate::registry::captions::policy()).unwrap();
+    match plx_ui::cards::CardSource::<HostFixture>::art(&src, 0) {
+        plx_ui::widgets::Art::Poster(Some(m)) => {
+            assert_eq!((m.src, m.thumb), (art.raw(), "https://image.example/6.jpg"));
+            assert_eq!(m.kind, plx_ui::tile::TileKind::Movie);
+        }
+        _ => panic!("a catalog title with an art server draws its poster"),
+    }
+    assert_eq!(plx_ui::cards::CardSource::<HostFixture>::subject(&src, 0).as_deref(),
+        Some(plx_data::watchlist::guid_of(plx_data::watchlist::model::Kind::Movie, &[6; 12]).as_str()));
+    fixture.catalog(vec![catalog_hit(6, "Dune: Prophecy")], None);
+    let screen = fixture.screen();
+    let src = screen.row_cards(fixture.search.view(), 0, crate::registry::captions::policy()).unwrap();
+    assert!(matches!(plx_ui::cards::CardSource::<HostFixture>::art(&src, 0), plx_ui::widgets::Art::Poster(None)));
+}
+
+/// **The catalog row's heading is the catalog's name, with no count**, and a title is worded by the
+/// one Under posters builder over what the catalog says of it.
+#[test]
+fn the_catalog_row_is_headed_by_its_name_and_worded_like_every_poster() {
+    use crate::registry::captions::TEST_UNDER_POSTERS;
+    use plx_plex::plex::session::{UnderPosters, UnderPostersLadder as Details};
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune").shelves(vec![shelf(Kind::Movie, "dune", 1)]);
+    fixture.catalog(vec![catalog_hit(7, "Dune: Prophecy")], None);
+    let mut screen = fixture.screen();
+    <SearchScreen as Screen<HostFixture>>::prepare(&mut screen, &mut Budget::default(), &fixture.cx(None));
+    let slot = layout::ordinal(Kind::Catalog) as usize;
+    assert_eq!(screen.render.titles[slot].to_str().unwrap(), "Plex Catalog");
+    assert!(screen.render.counts[slot].as_bytes().is_empty(), "the catalog heading has no count");
+    let row = row_of(&screen, Kind::Catalog).unwrap();
+    TEST_UNDER_POSTERS.with(|cell| cell.set(Some(UnderPosters { title: true, details: Details::YearLength.movie_parts(),
+        show_details: Details::YearLength.show_parts(), sort_value: false })));
+    let src = screen.row_cards(fixture.search.view(), row, crate::registry::captions::policy()).unwrap();
+    let label = plx_ui::cards::CardSource::<HostFixture>::label(&src, 0);
+    TEST_UNDER_POSTERS.with(|cell| cell.set(None));
+    let text = |c: &Option<std::ffi::CString>| c.as_ref().map(|c| c.to_string_lossy().into_owned());
+    assert_eq!([text(&label.title), text(&label.caption)], [Some("Dune: Prophecy".into()), Some("2024".into())]);
+}
+
+/// **A query change drops the catalog row with the server rows**, and the page asks the catalog for
+/// nothing itself: the row comes and goes with the store's publication.
+#[test]
+fn a_new_query_drops_the_catalog_row() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune").shelves(Vec::new());
+    fixture.catalog(vec![catalog_hit(8, "Dune: Prophecy")], None);
+    let mut screen = fixture.screen();
+    assert_eq!(screen.rows.len(), 1);
+    fixture.query("arrival");
+    let field = Some(screen.key(FIELD));
+    deliver(&mut screen, &fixture, field, ScreenEvent::StoreChanged(StoreId::Search.ord(), 1));
+    assert!(row_of(&screen, Kind::Catalog).is_none(), "the old query's catalog titles are gone");
+}
+
+/// **A catalog row that lands while a server is still out is drawn, not just focusable**: with no
+/// server results yet the store holds `Searching` (no "no results" while a source is pending), and the
+/// page's content fade used to wait on that alone, so the row was there for ▼ and OK at alpha 0.
+#[test]
+fn a_catalog_row_that_lands_before_any_server_answers_fades_in() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune");
+    assert_eq!(fixture.search.view().state(), plx_data::search::State::Searching, "no server has answered");
+    let mut screen = fixture.screen();
+    assert_eq!(screen.fade.alpha(), 0.0, "nothing to show yet, so the page waits at 0");
+    fixture.catalog(vec![catalog_hit(7, "Dune: Prophecy")], None);
+    assert_eq!(fixture.search.view().state(), plx_data::search::State::Searching, "the servers are still out");
+    let field = Some(screen.key(FIELD));
+    deliver(&mut screen, &fixture, field, ScreenEvent::StoreChanged(StoreId::Search.ord(), 0));
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Catalog]);
+    for i in 40..80 { deliver(&mut screen, &fixture, field, ScreenEvent::Tick(tick(i))); }
+    assert_eq!(screen.fade.alpha(), 1.0, "the landed catalog row is on screen");
+}
+
+/// **Shelves that land above a focused catalog row do not move it** (screens/src/AGENTS.md, "A
+/// landing must not move ground somebody is looking at"): the catalog answered first and the viewer
+/// is on it; a slow server's rows then land above. The focused poster stands where it stood in the
+/// landing frame, and the page then eases only as far as its end allows, never off screen.
+#[test]
+fn server_rows_landing_above_a_focused_catalog_row_do_not_move_it() {
+    let _serial = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    fixture.query("dune");
+    fixture.catalog(vec![catalog_hit(8, "Dune: Prophecy"), catalog_hit(9, "Jodorowsky's Dune")], None);
+    let mut screen = fixture.screen();
+    let mut engine = seated(&screen, &fixture);
+    let title = step_dir(&mut screen, &fixture, &mut engine, Dir::Down).unwrap();
+    assert_eq!(row_of(&screen, Kind::Catalog).map(|row| screen.rows[row].elems[0]), Some(title.elem));
+    for i in 40..80 { deliver(&mut screen, &fixture, Some(title), ScreenEvent::Tick(tick(i))); }
+    let y = |screen: &SearchScreen, fixture: &Fixture| {
+        <SearchScreen as Focusable<HostFixture>>::place(screen, &title.elem, &fixture.cx(Some(title)), At::Drawn)
+            .map(|placed| placed.rect.y).expect("the focused poster is placed")
+    };
+    let before = y(&screen, &fixture);
+    fixture.shelves(vec![shelf(Kind::Movie, "dune", 6), shelf(Kind::Show, "dune", 4)]);
+    deliver(&mut screen, &fixture, Some(title), ScreenEvent::StoreChanged(StoreId::Search.ord(), 1));
+    assert_eq!(screen.rows.iter().map(|row| row.kind).collect::<Vec<_>>(), [Kind::Movie, Kind::Show, Kind::Catalog]);
+    assert!((y(&screen, &fixture) - before).abs() < 1.0, "the landing frame leaves the focused poster where it was");
+    let mut last = y(&screen, &fixture);
+    for i in 80..140 {
+        deliver(&mut screen, &fixture, Some(title), ScreenEvent::Tick(tick(i)));
+        let now = y(&screen, &fixture);
+        assert!((now - last).abs() < 40.0, "the page eases, it does not jump ({last} -> {now} at tick {i})");
+        assert!(now + plx_ui::consts::CARD_H <= plx_ui::consts::SCR_H, "the focused poster stays on screen ({now})");
+        last = now;
+    }
 }

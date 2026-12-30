@@ -112,7 +112,7 @@ fn a_watchlist_tile_card_keeps_its_one_remove_row() {
 const GUID: &str = "plex://movie/abababababababababababab";
 
 fn catalog(state: TileState, member: Membership) -> Menu {
-    menu(build_catalog(state, Kind::Movie, "", GUID, member))
+    menu(build_catalog(state, Kind::Movie, "", GUID, Some(member)))
 }
 
 #[test]
@@ -155,8 +155,19 @@ fn identity_is_in_the_action_not_read_at_press_time() {
 
 #[test]
 fn a_catalog_guid_without_an_id_offers_no_add() {
-    let m = menu(build_catalog(TileState::ComingSoon, Kind::Movie, "", "g", Membership::Off));
+    let m = menu(build_catalog(TileState::ComingSoon, Kind::Movie, "", "g", Some(Membership::Off)));
     assert_eq!(m.ids(), [ItemRow::GoToCatalog]);
+}
+
+/// A catalog menu opened with no face (the list could not be read, so membership is not known)
+/// offers no membership row: it used to read "on the list" and offer Remove, which is a Watchlist
+/// tile's truth and not a Search catalog result's.
+#[test]
+fn a_catalog_menu_with_no_face_offers_no_membership_row() {
+    for state in [TileState::NotOnAnyServer, TileState::Unknown, TileState::ComingSoon] {
+        let m = menu(build_catalog(state, Kind::Show, "", GUID, None));
+        assert_eq!(m.ids(), [ItemRow::GoToCatalog], "{state:?}");
+    }
 }
 
 #[test]
