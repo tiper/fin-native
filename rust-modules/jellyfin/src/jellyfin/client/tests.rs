@@ -322,9 +322,9 @@ fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     assert!(c.favorites_in(1, 0, 24).is_some());
     let log = fake.log.lock().unwrap();
     let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
-    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
+    assert!(asked[0].contains("includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
     assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
-    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CSeries%2CEpisode&"), "{}", asked[1]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries%2CEpisode&"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,

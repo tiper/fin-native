@@ -104,21 +104,21 @@ impl JfClient {
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
-    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, shows
-    /// and collections are the Favorites tab's ([`Self::favorite_titles`]).
+    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, videos,
+    /// shows and collections are the Favorites tab's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
         self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films, shows and collections the user marked as favourites, across every library, the newest
+    /// The films, videos, shows and collections the user marked as favourites, across every library, the newest
     /// on the server first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Series,BoxSet", SortBy::DateCreated, start, size)
+        self.favorites_under(None, "Movie,Video,MusicVideo,Series,BoxSet", SortBy::DateCreated, start, size)
     }
 
-    /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
+    /// [`Self::favorites`] of one library, with its films, videos and shows too: a library's own Favorites row.
     pub fn favorites_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Series,Episode", SortBy::Title, start, size)
+        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Video,MusicVideo,Series,Episode", SortBy::Title, start, size)
     }
 
     fn favorites_under(&self, parent: Option<&str>, item_types: &str, sort: SortBy, start: i64, size: i64) -> Option<MediaContainer> {
