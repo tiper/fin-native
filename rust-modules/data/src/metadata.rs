@@ -976,8 +976,8 @@ pub struct Stream {
     #[serde(default, skip_serializing_if = "is_false")]
     pub extracted: bool,
     /// PMS `Stream.key` — the sidecar's delivery path (`/library/streams/{id}`). Empty for every
-    /// embedded stream, which is exactly how `external` is derived (an [`extracted`](Self::extracted)
-    /// one has a key, and is `external` for it).
+    /// embedded stream, which is exactly how `external` is derived.
+    /// An [`extracted`](Self::extracted) one has a key, and is `external` for it.
     pub key: String,
     /// PMS `Stream.selected` — the server's CURRENT pick for this part, i.e. the track a user
     /// chose on ANY Plex client (phone, web, another TV) and the one `select_streams` writes.
@@ -2792,7 +2792,7 @@ fn convert_streams(streams: &[plx_plex::plex::Stream]) -> Streams {
             forced: s.forced != 0,
             default: s.is_default != 0,
             title: s.title.clone(),
-            // embedded container streams carry no delivery key; sidecars do (and extracted tracks)
+            // embedded container streams carry no delivery key; sidecars do
             external: s.stream_type == 3 && !s.key.is_empty(),
             extracted: s.extracted,
             key: s.key.clone(),
