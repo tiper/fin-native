@@ -328,8 +328,8 @@ impl JfClient {
         Some(hubs)
     }
 
-    /// A library's grid, one page (`Client::section_items_query`). Movies list movies; TV
-    /// libraries list shows.
+    /// A library's grid, one page (`Client::section_items_query`). Movie libraries list
+    /// films, video libraries videos and TV libraries shows.
     pub fn library_items(&self, section_key: i64, q: &LibraryPage<'_>) -> Option<MediaContainer> {
         let guid = self.section_guid(section_key)?;
         self.listing(&paths::items(self.user_id(), &grid_query(&guid, q)), Some(&guid))
