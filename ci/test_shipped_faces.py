@@ -49,6 +49,7 @@ def stable_pkg_app_files():
     generated = {
         "pkg/plxnative",
         "pkg/libass-plx.so.0",
+        "pkg/libgstdovifel.so",
         *make_print("print-sentry-handler", "stable"),
         *make_print("print-ffmpeg-staged", "stable"),
     }

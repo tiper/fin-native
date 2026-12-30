@@ -326,6 +326,7 @@ pub struct Shared {
     pcm_lead_epoch: AtomicU32,
     pcm_lead_initial_ns: AtomicI64,
     pcm_lead_pending_start: AtomicBool,
+    fel_decision: Mutex<Option<(u32, std::sync::mpsc::Receiver<FelMode>)>>,
     native_load_result: Mutex<Option<(u32, bool, Option<u64>)>>,
     /// **The raw pts of the first audio AU the demuxer pushed since its last open or seek**.
     /// Written by `ff::demux` BEFORE that push, so the feed thread that pops the AU
@@ -725,6 +726,52 @@ pub struct Shared {
 /// Native mailbox and gate used by a feed executor.
 pub type PhysicalShared = Shared;
 
+/// One Load worker chooses both the declaration and the packet format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FelMode { Convert, Preserve }
+
+impl FelMode {
+    pub fn profile(self) -> i64 {
+        match self { Self::Convert => 8, Self::Preserve => 7 }
+    }
+
+    pub fn convert_packets(self, convertible: bool) -> bool {
+        self == Self::Convert && convertible
+    }
+}
+
+pub fn await_fel(
+    decision: Option<std::sync::mpsc::Receiver<FelMode>>,
+    cancelled: impl Fn() -> bool,
+) -> Option<FelMode> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let Some(rx) = decision else { return Some(FelMode::Convert); };
+    while !cancelled() {
+        match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+            Ok(mode) => return Some(mode),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+    None
+}
+
+impl Shared {
+    // open() hands this receiver straight back to the caller on the same frame.
+    // The worker gets only the sender, so a late reply cannot reach another open.
+    pub fn begin_fel_decision(&self, epoch: u32) -> std::sync::mpsc::Sender<FelMode> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.fel_decision.lock().unwrap_or_else(|e| e.into_inner()) = Some((epoch, rx));
+        tx
+    }
+
+    pub fn take_fel_decision(&self, epoch: u32) -> Option<std::sync::mpsc::Receiver<FelMode>> {
+        let mut slot = self.fel_decision.lock().unwrap_or_else(|e| e.into_inner());
+        slot.take_if(|(owner, _)| *owner == epoch).map(|(_, rx)| rx)
+    }
+}
+
+
 /// **The Feed backend's process-lifetime native mailbox and gate.** The common player's own
 /// `SHARED` (subtitles, container track names, the audio-pick reason) holds none of it.
 ///
@@ -776,6 +823,7 @@ impl Shared {
             pcm_lead_epoch: AtomicU32::new(0),
             pcm_lead_initial_ns: AtomicI64::new(0),
             pcm_lead_pending_start: AtomicBool::new(false),
+            fel_decision: Mutex::new(None),
             native_load_result: Mutex::new(None),
             dg_stage: AtomicU8::new(0),
             dg_cb_count: AtomicU32::new(0),
@@ -3482,4 +3530,19 @@ mod sink_time_tests {
         let t = 9_876_543_210_123;
         assert!((from_sink_ns(to_sink_ns(t)) - t).abs() <= 2);
     }
+}
+
+#[test]
+fn fel_wait_cancels_and_a_late_sender_cannot_reach_the_next_open() {
+    let shared = Shared::new();
+    let late = shared.begin_fel_decision(1);
+    let first = shared.take_fel_decision(1);
+    assert_eq!(await_fel(first, || true), None);
+    let next = shared.begin_fel_decision(2);
+    assert!(shared.take_fel_decision(1).is_none());
+    assert!(late.send(FelMode::Preserve).is_err());
+    next.send(FelMode::Convert).unwrap();
+    assert_eq!(await_fel(shared.take_fel_decision(2), || false), Some(FelMode::Convert));
+    drop(shared.begin_fel_decision(3));
+    assert_eq!(await_fel(shared.take_fel_decision(3), || false), None);
 }

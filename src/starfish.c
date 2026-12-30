@@ -320,6 +320,11 @@ static void sf_cb(int type, long long num, const char *str, void *ctx) {
 }
 
 /* ---- StarfishMediaAPIs verbs ---- */
+#ifdef PLX_FEL
+extern int plx_fel_arm(const char *payload);
+extern void plx_fel_reset(void);
+#endif
+
 int sf_load(const char *payload, unsigned int epoch) {
     if (!payload || epoch == 0 ||
         __atomic_load_n(&g_lifecycle_blocked, __ATOMIC_ACQUIRE) ||
@@ -387,6 +392,12 @@ int sf_load(const char *payload, unsigned int epoch) {
        chassis it blocks for a long time inside video-output init (issue #74). g_load_returned
        stays 0 — "in flight" — for the whole of this call; every other verb refuses to dispatch
        until it flips back to 1, which happens before the result is propagated below. */
+#ifdef PLX_FEL
+    if (!plx_fel_arm(payload)) {
+        SET_LOAD_RETURNED(1);
+        return 0;
+    }
+#endif
     int ok = g_load_with_context(slot->object, payload, sf_cb, (void *)(uintptr_t)epoch);
     SET_LOAD_RETURNED(1);
     return ok;
@@ -499,6 +510,9 @@ int sf_destroy(void) {
     }
 
     SMP_dtor(slot->object);
+#ifdef PLX_FEL
+    plx_fel_reset();
+#endif
     __atomic_store_n(&slot->destroyed, 1, __ATOMIC_RELEASE);
     SMP_SET_READY(0);
     SET_LOAD_RETURNED(0);

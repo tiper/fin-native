@@ -5,6 +5,7 @@
   "settings.playback.instant_dpad_seeking.on": "Zapnuto",
   "settings.playback.dolby_vision": "Dolby Vision",
   "settings.playback.dolby_vision.copy": "Automaticky použije Dolby Vision, pokud ho TV podporuje. Vypnuto přehraje vrstvu HDR10. Soubory bez vrstvy HDR10 převede server Plex a nemusí se přehrát.",
+  "settings.playback.dolby_vision.fel_off": "P7 → 8.1 (FEL Vypnuto)",
   "settings.playback.dolby_vision.off": "Vypnuto",
   "settings.playback.uri_engine": "Způsob přehrávání",
   "settings.playback.uri_engine.copy": "Experimentální režim streamuje soubor přímo do TV. Ovládání zůstává stejné. Při chybě se video restartuje ve standardním režimu. Některá videa vždy používají standardní režim.",

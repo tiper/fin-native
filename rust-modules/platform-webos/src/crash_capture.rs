@@ -56,6 +56,11 @@ fn set_user(id: Option<&str>) {
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn plx_diagnostics_active() -> c_int {
+    c_int::from(ACTIVE.load(Ordering::Acquire))
+}
+
 fn record_window(observation: Breadcrumb) {
     if !ACTIVE.load(Ordering::Acquire) { return; }
     let Some(stage) = cstring(observation.stage) else { return; };

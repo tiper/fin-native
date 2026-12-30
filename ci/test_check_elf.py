@@ -76,7 +76,12 @@ def defaults():
     return {key: {"output": value} for key, value in {
         "readelf:-h": "Class: ELF32\nMachine: ARM\nFlags: soft-float\nType: EXEC\n",
         "readelf:-A": "Tag_CPU_arch: v7\n",
-        "readelf:--dyn-syms": HOOK_ROW + KADP_ROW + LGAO_ROWS + EXIT_ROW + ACCESS_ROW,
+        "readelf:--dyn-syms": HOOK_ROW + KADP_ROW + LGAO_ROWS + EXIT_ROW + ACCESS_ROW +
+            "11: 000104c0 32 FUNC GLOBAL DEFAULT 13 gst_element_factory_make\n",
+        "readelf:-h:libgstdovifel.so": "Class: ELF32\nMachine: ARM\nFlags: soft-float\nType: DYN\n",
+        "readelf:-d:libgstdovifel.so": "".join(f"Shared library: [{lib}]\n" for lib in
+            ("libc.so.6", "libdl.so.2", "libglib-2.0.so.0", "libgobject-2.0.so.0", "libgstreamer-1.0.so.0")),
+        "readelf:-V": "Name: GLIBC_2.4\n",
         "readelf:-rW": "No relocations\n",
         "readelf:-l": "  LOAD 0x000000 0x00010000 0x00010000\n",
         "readelf:-n": "Build ID: " + "a" * 40 + "\n",
@@ -145,6 +150,27 @@ class ElfGateTests(unittest.TestCase):
         result = self.run_gate(spec)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("all ELF assertions passed", result.stdout)
+
+    def test_fel_parser_and_isolation(self):
+        for key, value, reason in [
+            ("-h", "Class: ELF64", "FEL ABI"),
+            ("-A", "Tag_CPU_arch: v8", "ARMv7"),
+            ("-d", "Shared library: [unexpected.so]", "DT_NEEDED"),
+            ("-V", "Name: GLIBC_2.34", "GLIBC"),
+        ]:
+            with self.subTest(key=key):
+                spec = defaults()
+                spec[f"readelf:{key}:libgstdovifel.so"] = {"output": value}
+                result = self.run_gate(spec)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stdout)
+        spec = defaults()
+        result = self.run_gate(spec, {"STORE": "1"}, "feed")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FEL interposition", result.stdout)
+        spec["readelf:--dyn-syms"]["output"] = HOOK_ROW + KADP_ROW + LGAO_ROWS + EXIT_ROW + ACCESS_ROW
+        result = self.run_gate(spec, {"STORE": "1"}, "feed")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_small_valid_artifact(self):
         self.assert_pass(defaults())

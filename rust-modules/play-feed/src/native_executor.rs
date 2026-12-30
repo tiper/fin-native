@@ -147,6 +147,7 @@ fn to_sink_ns_at_rate(ns: i64, rate: i32) -> i64 {
 /// Owns one physical open preparation and the two retractable native epochs. The common
 /// route owner binds its addressed demux session only after claiming the route attempt.
 pub struct NativePrepared {
+    fel: Option<std::sync::mpsc::Receiver<crate::shared::FelMode>>,
     pub(crate) open: Option<PhysicalOpen>,
     pub(crate) sample: Option<Box<SampleBuf>>,
     pub(crate) stream: bool,
@@ -344,7 +345,7 @@ pub fn launch_native_open(
     prepared: NativePrepared,
     hooks: &FeedEngineHooks,
 ) -> Result<(), ()> {
-    let NativePrepared { mut open, sample, stream, clock_start, native_start,
+    let NativePrepared { fel, mut open, sample, stream, clock_start, native_start,
         user_held, mut side_reader, dv_landing, no_audio, packet_sink } = prepared;
     let shared = feed.shared();
     let hbr_carrier = open.as_ref().is_some_and(|o| {
@@ -409,7 +410,19 @@ pub fn launch_native_open(
             shared.side_subs_owner.store(side_reader.embedded_owner(), Ordering::Release);
             let sink_for_demux = Arc::clone(&packet_sink);
             stream_th = plx_base::task::spawn_off_frame_keeping("demux", move |off| {
-                if !sink_for_demux.ensure_demux_ready() {
+                // Only the demux worker waits. Stop aborts the queues before joining
+                // this thread, even if the native loader has to be parked.
+                let cancelled = || {
+                    // SAFETY: the video queue outlives this worker (joined before teardown).
+                    unsafe { aq::aq_is_aborted(aqp.0) }
+                };
+                let mode = crate::shared::await_fel(fel, cancelled);
+                if cancelled() {
+                    crate::aq::aq_set_stopped(aqp.0);
+                    crate::aq::aq_set_stopped(aqap.0);
+                    return;
+                }
+                let Some(mode) = mode.filter(|_| sink_for_demux.ensure_demux_ready()) else {
                     session
                         .media()
                         .record("demux: refusing — packet sink FFmpeg/demux readiness failed");
@@ -419,7 +432,8 @@ pub fn launch_native_open(
                     crate::aq::aq_set_stopped(aqp.0);
                     crate::aq::aq_set_stopped(aqap.0);
                     return;
-                }
+                };
+                let demux_transport = demux_transport.with_fel(mode);
                 crate::demux(off, origin, path, acodec, demux_transport, session, abr, auto_original, aqp, aqap, hsp)
             });
             if stream_th.is_none() {
@@ -2211,6 +2225,7 @@ pub fn prepare_native_open(
     }
 
     Ok(NativePrepared {
+        fel: shared.take_fel_decision(native_epoch),
         open,
         sample,
         stream,
@@ -3401,6 +3416,7 @@ mod neutral_open_tests {
         };
         let _ = &mut open;
         let prepared = NativePrepared {
+            fel: None,
             open: Some(open),
             sample: None,
             stream: true,

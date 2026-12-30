@@ -352,4 +352,30 @@ grep -q YOUR_PMS_HOST "$AUDIT_TMP/strings" \
   || fail "YOUR_PMS_HOST placeholder absent — a real PMS_HOST was compiled in"
 ok "no private IPs, placeholder present"
 
+echo "== Standard Feed FEL isolation and parser ABI =="
+fel_rows=$(awk '$8 ~ /^gst_element_factory_make(@|$)/ {n++} END {print n+0}' <<<"$DYN_SYMS")
+if [ "$PLAYBACK_MODE" = uri ] || [ "${STORE:-0}" = 1 ] || grep -Fq '+store+' "$(dirname "$BIN")/.build-config" 2>/dev/null; then
+  [ "$fel_rows" = 0 ] || fail "FEL interposition in Store/URI"
+  if grep -Eq 'dovifelparse|libgstdovifel\.so|gst_plugin_load_file' "$AUDIT_TMP/strings"; then
+    fail "FEL loader in Store/URI"
+  fi
+else
+  [ "$fel_rows" = 1 ] && awk '$8 == "gst_element_factory_make" && $4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" {found=1} END {exit !found}' <<<"$DYN_SYMS" ||
+    fail "missing Standard Feed FEL interposer"
+  plugin="$(dirname "$BIN")/libgstdovifel.so"
+  header=$("$READELF" -h "$plugin") || fail "missing FEL plugin"
+  attrs=$("$READELF" -A "$plugin") || fail "FEL attributes"
+  for field in 'Class: *ELF32' 'Machine: *ARM' 'Flags:.*soft-float' 'Type: *DYN'; do
+    grep -Eq "$field" <<<"$header" || fail "FEL ABI: $field"
+  done
+  grep -Eq 'Tag_CPU_arch: v7$' <<<"$attrs" || fail "FEL requires ARMv7"
+  dynamic=$("$READELF" -d "$plugin") || fail "FEL dynamic section"
+  deps=$(sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p' <<<"$dynamic" | LC_ALL=C sort)
+  [ "$deps" = "$(printf '%s\n' libc.so.6 libdl.so.2 libglib-2.0.so.0 libgobject-2.0.so.0 libgstreamer-1.0.so.0)" ] ||
+    fail "unexpected FEL DT_NEEDED: $deps"
+  versions=$("$READELF" -V "$plugin") || fail "FEL symbol versions"
+  [ "$(grep -Eo 'GLIBC_[A-Za-z0-9_.]+' <<<"$versions" | sort -u)" = GLIBC_2.4 ] ||
+    fail "unexpected FEL GLIBC version"
+fi
+
 echo "all ELF assertions passed"

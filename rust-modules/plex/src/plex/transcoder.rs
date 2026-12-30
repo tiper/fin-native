@@ -191,7 +191,7 @@ pub(super) fn unstated_rate_bound(codec: &str) -> String {
     )
 }
 
-/// Capability profile (X-Plex-Client-Profile-Extra, raw form — the QueryBuilder encodes it),
+/// Capability profile (raw X-Plex-Client-Profile-Extra, encoded only when sent in the query),
 /// as a PURE function of the device's decode capabilities: direct-play an MKV or MP4 whose video
 /// the SoC decodes (H264 everywhere; HEVC when its table says so, VP9 / AV1 when the table lists
 /// their rows) and audio is in the caps subset, subs SRT/ASS — plus a transcode target so a source we
@@ -739,14 +739,17 @@ impl Client {
             .opt_int("audioStreamID", audio_stream_id)
             .int("subtitleStreamID", subtitle_stream_id)
             .str("subtitles", "none");
-        let q = self
-            .playback_identity(q)
-            .str("X-Plex-Client-Profile-Name", "Generic")
-            .str(
-                "X-Plex-Client-Profile-Extra",
-                &if forced { forced_direct_profile_for(caps) } else { profile_for(caps) },
-            );
-        match self.get_json_status(&q.build()) {
+        let q = self.playback_identity(q).str("X-Plex-Client-Profile-Name", "Generic");
+        // A full TV profile can push the percent-encoded request line past 4 KiB
+        // and get HTTP 400 before PMS evaluates the item. Send the same raw
+        // profile as a Plex header. Force has a small, separately tested query.
+        let result = if forced {
+            self.get_json_status(&q.str("X-Plex-Client-Profile-Extra", &forced_direct_profile_for(caps)).build())
+        } else {
+            let profile = format!("X-Plex-Client-Profile-Extra: {}", profile_for(caps));
+            self.get_json_status_with_headers(&q.build(), &[&profile])
+        };
+        match result {
             JsonStatusOutcome::Response { parsed: Some(mc), .. } => Some(mc),
             JsonStatusOutcome::Response { status, parsed: None } => {
                 if !(200..300).contains(&status) {
@@ -2452,6 +2455,41 @@ mod tests {
         assert!(!line.contains("boostDialog"), "{line}");
         assert!(!line.contains("normalizeLoudness"), "{line}");
         server.join().unwrap();
+    }
+
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn auto_mde_keeps_the_full_device_profile_out_of_the_request_line() {
+        use plx_base::testnet::{self, CLIENT_WAIT};
+        use std::io::{BufRead, BufReader, Write};
+
+        let mut caps = Caps::assumed();
+        caps.av1 = true;
+        caps.vp9 = true;
+        caps.audio = "aac,ac3,eac3,dts,opus,flac,alac,pcm".into();
+        caps.audio_channels = caps.audio.split(',').map(|codec| (codec.into(), 6)).collect();
+        let profile = super::profile_for(&caps);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = testnet::serve_once(listener, CLIENT_WAIT, move |mut socket| {
+            let lines = BufReader::new(&socket).lines()
+                .map(Result::unwrap).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+            let status = if lines[0].len() >= 4096 { "400 Bad Request" } else { "200 OK" };
+            tx.send(lines).unwrap();
+            let body = r#"{"MediaContainer":{"size":0}}"#;
+            write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let client = Client::new(ServerId::from_raw(1), "mach", Origin::http("127.0.0.1", port.into()),
+            "test-token", "12345678-1234-1234-1234-123456789012");
+        let result = client.mde_decision("123456", 1, "12345678-1234-1234-1234-123456789012", 9876543, 0, &caps);
+        let lines = rx.recv().unwrap();
+        server.join().unwrap();
+        assert!(result.is_some(), "decision failed, request line {} bytes", lines[0].len());
+        assert!(!lines[0].contains("X-Plex-Client-Profile-Extra"));
+        assert!(lines[0].contains("mediaIndex=1&") && lines[0].contains("audioStreamID=9876543&"));
+        let header = format!("X-Plex-Client-Profile-Extra: {profile}");
+        assert_eq!(lines.iter().filter(|line| **line == header).count(), 1);
     }
 
     /// A picked version is addressed by its position on both the decision and the start URL, which

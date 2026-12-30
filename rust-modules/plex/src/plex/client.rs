@@ -672,41 +672,31 @@ impl Client {
         path_no_token: &str,
         headers: &[&str],
     ) -> Option<MediaContainer> {
-        let mut request_headers = Vec::with_capacity(headers.len() + 1);
-        request_headers.push(ACCEPT_JSON);
-        request_headers.extend_from_slice(headers);
-        let body = self.body_2xx_bulk(path_no_token, &request_headers)?;
-        match serde_json::from_slice::<Envelope>(&body) {
-            Ok(e) => Some(e.media_container),
-            Err(e) => {
-                // A 2xx whose body will not parse is the failure that used to be indistinguishable
-                // from "the server never answered": both left by the same `None`. `stream.rs` had
-                // a short-body notice for the truncation case, which reads two of its private
-                // fields and so does not survive the move behind `crate::http`; this line answers
-                // the same question from the other side, and covers the cases that one could not
-                // (XML because an Accept header was rewritten in flight, an error page from a
-                // proxy, a body that is simply a different shape).
-                //
-                // The ENDPOINT only — never the built path, which carries `X-Plex-Token`. Serde's
-                // own message names a type and an offset and quotes no content.
-                plx_base::eventlog::log(&format!(
-                    "pms: GET {} answered {} bytes that will not parse — {e}",
-                    path_no_token.split('?').next().unwrap_or(path_no_token),
-                    body.len()
-                ));
-                None
-            }
+        match self.get_json_status_with_headers(path_no_token, headers) {
+            JsonStatusOutcome::Response { parsed, .. } => parsed,
+            JsonStatusOutcome::Transport => None,
         }
     }
 
-    /// Status-preserving GET for operations whose UI gives authorization and absence different
-    /// meanings. This deliberately sits beside, rather than changes, the long-standing `get_json`
-    /// collapse used by all other PMS reads.
+    /// Keep a refusal distinct from an absent or malformed response.
     #[track_caller]
     pub(super) fn get_json_status(&self, path_no_token: &str) -> JsonStatusOutcome {
-        let Some(reply) = self.send_bulk(path_no_token, &[ACCEPT_JSON]) else {
+        self.get_json_status_with_headers(path_no_token, &[])
+    }
+
+    #[track_caller]
+    pub(super) fn get_json_status_with_headers(
+        &self,
+        path_no_token: &str,
+        headers: &[&str],
+    ) -> JsonStatusOutcome {
+        let mut request_headers = Vec::with_capacity(headers.len() + 1);
+        request_headers.push(ACCEPT_JSON);
+        request_headers.extend_from_slice(headers);
+        let Some(reply) = self.send_bulk(path_no_token, &request_headers) else {
             return JsonStatusOutcome::Transport;
         };
+        // Log only the endpoint. The query and headers can carry credentials.
         let parsed = if reply.ok() {
             match serde_json::from_slice::<Envelope>(&reply.body) {
                 Ok(envelope) => Some(envelope.media_container),

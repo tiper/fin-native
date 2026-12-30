@@ -405,7 +405,12 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     r::restore_remote_control(*ses::RemoteControl::LADDER.last().unwrap());
     r::restore_uri_engine(*ses::UriEngine::LADDER.last().unwrap());
     r::restore_receiver_audio(*ses::ReceiverAudio::LADDER.last().unwrap());
-    r::restore_dolby_vision_mode(*ses::DolbyVisionMode::LADDER.last().unwrap());
+    let (dv_mode, dv_line) = if option_env!("PLX_FEL") == Some("1") {
+        (ses::DolbyVisionMode::ConvertP7, 2)
+    } else {
+        (ses::DolbyVisionMode::Off, 1)
+    };
+    r::restore_dolby_vision_mode(dv_mode);
     let captured = ses::ProfilePrefs {
         playback_quality: Some(quality), direct_play_mode: Some(r::DirectPlayMode::Disabled),
         automatic_forced_subtitles: Some(true),
@@ -414,7 +419,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
         skip_interval: ses::SkipInterval::LADDER.last().copied(), instant_dpad_seeking: ses::InstantDpadSeeking::LADDER.last().copied(),
         remote_control: ses::RemoteControl::LADDER.last().copied(),
-        uri_engine: ses::UriEngine::LADDER.last().copied(), receiver_audio: ses::ReceiverAudio::LADDER.last().copied(), dolby_vision_mode: ses::DolbyVisionMode::LADDER.last().copied(),
+        uri_engine: ses::UriEngine::LADDER.last().copied(), receiver_audio: ses::ReceiverAudio::LADDER.last().copied(), dolby_vision_mode: Some(dv_mode),
         ..Default::default()
     };
     let lines = |kind: PickerKind| match kind {
@@ -428,7 +433,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         PickerKind::RemoteControl => ladder_last(ses::RemoteControl::LADDER.len()),
         PickerKind::UriEngine => ladder_last(ses::UriEngine::LADDER.len()),
         PickerKind::ReceiverAudio => ladder_last(ses::ReceiverAudio::LADDER.len()),
-        PickerKind::DolbyVision => ladder_last(ses::DolbyVisionMode::LADDER.len()),
+        PickerKind::DolbyVision => dv_line,
         other => panic!("{other:?} is not a local picker"),
     };
     let playback = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);

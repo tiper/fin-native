@@ -5,6 +5,7 @@
   "settings.playback.instant_dpad_seeking.on": "开",
   "settings.playback.dolby_vision": "Dolby Vision",
   "settings.playback.dolby_vision.copy": "自动会在电视支持时使用 Dolby Vision。关闭则改为播放 HDR10 层。没有 HDR10 层的文件会由你的 Plex 服务器转码，可能无法播放。",
+  "settings.playback.dolby_vision.fel_off": "P7 → 8.1（关闭 FEL）",
   "settings.playback.dolby_vision.off": "关",
   "settings.playback.uri_engine": "播放引擎",
   "settings.playback.uri_engine.copy": "实验性：由电视自行串流文件。控制方式保持不变。若失败，视频将以标准模式重新开始。部分视频始终使用标准模式。",
