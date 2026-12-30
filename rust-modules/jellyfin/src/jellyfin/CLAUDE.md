@@ -67,6 +67,8 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - The log scrubber's names (`base/src/eventlog/scrub.rs`): the saved session's, and those of each server
   the registry is about to install, which it logs by address before the session is saved (`add_identities`, called
   by `install_roster` in `session/src/auth.rs`).
+- Personal videos (`personal_video_hub`, `data/src/pms.rs`): upstream keeps their Home row out of the hero. A
+  Jellyfin video library's row keeps the id `home.movies.recent`, so it feeds the hero as a film library's does.
 - Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
 - Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
   profiles until two of its users are saved (`can_switch_profiles`).

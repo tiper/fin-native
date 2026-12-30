@@ -1,4 +1,4 @@
-//! **The user's favourite movies, shows and collections** as the Favorites tab lists them.
+//! **The user's favourite movies, videos, shows and collections** as the Favorites tab lists them.
 //!
 //! State only, and no IO: the list says when a read is owed ([`FavoritesList::take_read`]), the
 //! application runs it and hands back the whole list ([`FavoritesList::landed`]). Sorting and
@@ -180,7 +180,7 @@ impl FavoritesList {
     }
 }
 
-/// `m`, a movie, a show or a collection (whose row is a movie's: [`plx_screens::watchlist::finnative`]),
+/// `m`, a movie, a video, a show or a collection (the last a movie's row: [`plx_screens::watchlist::finnative`]),
 /// as the Watchlist's page reads a title. The page keys a title by its guid, which is the item's own id
 /// here; `hex`, a plex.tv id, stays empty.
 pub fn row_of(m: &PmsMovie, order: u32) -> WatchRow {

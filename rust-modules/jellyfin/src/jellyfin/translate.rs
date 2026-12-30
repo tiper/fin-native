@@ -208,8 +208,8 @@ fn first_letter(name: &str) -> Option<char> {
     letter.to_uppercase().next().filter(|letter| letter.is_alphabetic())
 }
 
-/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies, shows
-/// and collections.
+/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies, videos,
+/// shows and collections.
 pub const FAVORITE_TITLES: &str = "favorites/titles";
 
 /// A bare array (`/Items/Latest`, `/Items/{id}/SpecialFeatures`) as a container.
@@ -261,10 +261,6 @@ pub fn recommendation_title(kind: &str, about: &str) -> Option<String> {
         _ => return None,
     })
 }
-
-/// The Jellyfin types [`metadata`] draws as films: films, and the standalone videos of a home video or
-/// music video library.
-pub(super) const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
 
 /// One item, or `None` for a type the app doesn't show.
 pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {

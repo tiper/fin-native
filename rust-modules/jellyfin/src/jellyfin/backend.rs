@@ -14,10 +14,10 @@ use super::playlists;
 use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
-use super::paths::{self, SortBy};
+use super::paths::{self, SortBy, MOVIE_TYPES};
 use super::playback_info::{self, Encoders, Outcome};
 use super::transcode;
-use super::translate::{self, hubs, MOVIE_TYPES};
+use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
 use plx_plex::plex::DeleteResult;
 use plx_base::task::beside;
@@ -765,7 +765,7 @@ pub enum HubKey<'a> {
     NextUp,
     /// The favourite episodes (Home's row).
     Favorites,
-    /// The favourite movies, shows and collections (the Favorites tab).
+    /// The favourite movies, videos, shows and collections (the Favorites tab).
     FavoriteTitles,
     Playlists,
     ResumeIn(i64),
@@ -860,7 +860,7 @@ fn sort_menu(item_types: &str) -> Meta {
 const SHOW_ORDER_SEASONS: &str = "show.titleSort,index";
 const SHOW_ORDER_EPISODES: &str = "show.titleSort,season.index,episode.index";
 
-/// The Jellyfin item types a library's grid lists: the library's own (`Movie`, `Series`), or the
+/// The Jellyfin item types a library's grid lists: the library's own ([`MOVIE_TYPES`], `Series`), or the
 /// listing its TYPE menu chose by Plex `type=` number (3 seasons, 4 episodes, 18 collections).
 fn grid_types(kind: &str, plex_type: Option<&str>) -> &'static str {
     match (plex_type, kind) {

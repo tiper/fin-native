@@ -1,7 +1,7 @@
 //! Libraries, Home's shelves, library grids, people and search.
 
-use super::translate::MOVIE_TYPES;
 use super::*;
+use super::paths::MOVIE_TYPES;
 
 /// How many names [`JfClient::library_letters`] reads at a time: a long library is read in pages, so
 /// a slow server answers each within an ordinary request's limit.
@@ -379,7 +379,7 @@ impl JfClient {
             self.user_id(),
             &ItemsQuery {
                 person_ids: Some(person_id),
-                include_item_types: Some("Movie,Series"),
+                include_item_types: Some(&format!("{MOVIE_TYPES},Series")),
                 recursive: true,
                 sort_by: Some(paths::SortBy::PremiereDate),
                 descending: true,

@@ -77,6 +77,7 @@ per number, holding that many films (the generated library grows to hold them; `
 it holds at most the titles given), each a favourite of the user's; without it none is.
 
 Videos: `--home-videos N` and `--music-videos N` each add a library, of N home videos or N music videos.
+The home videos sit among 40 newer photos, as a phone's do.
 
 Another client of the same user: `POST /_mock/favorite?item=ID` (`&on=0` to take it off; no token) marks a
 favourite as one would, and the socket carries the `UserDataChanged` every mark sends, the app's own included.
@@ -272,6 +273,10 @@ class Library:
                 for v in range(count):
                     label = f"{kind}{v}"
                     self._add(self._video(label, kind, view, minutes=w.number(label, 1, 20), created=EPOCH + v * 86_400, year=2020))
+        if home_videos:  # a phone's camera roll: its photos are newer than its videos
+            for p in range(40):
+                self._add({"Id": w.id(f"photo{p}"), "Name": w.word(f"photo{p}"), "Type": "Photo", "MediaType": "Photo",
+                           "ParentId": w.id("view:homevideos"), "DateCreated": iso(EPOCH + (home_videos + p) * 86_400), "ImageTags": {}})
 
         self.channels = []
         for c in range(3):
@@ -850,7 +855,10 @@ class MockJellyfin:
         parent = first(q, "parentId")
         limit = int(first(q, "limit", "16") or 16)
         hide = first(q, "isPlayed").lower() == "false"
-        pool = [i for i in lib.descendants(parent) if i["Type"] in ("Series", *FILMS)] if parent else []
+        kinds = {t for t in first(q, "includeItemTypes").split(",") if t} or {*PLAYABLE, "Photo"}
+        if "Episode" in kinds:  # its episodes come grouped, as the show
+            kinds = kinds - {"Episode"} | {"Series"}
+        pool = [i for i in lib.descendants(parent) if i["Type"] in kinds] if parent else []
         if hide:
             pool = [i for i in pool if not lib.data(i["Id"])["Played"]]
         pool.sort(key=lambda i: i.get("DateCreated", ""), reverse=True)

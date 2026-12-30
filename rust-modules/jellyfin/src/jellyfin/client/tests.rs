@@ -790,7 +790,7 @@ fn a_persons_films_and_shows_come_from_every_library() {
     let rows: Vec<_> = mc.metadata.iter().map(|m| (m.rating_key.as_str(), m.kind.as_str())).collect();
     assert_eq!(rows, [("m1", "movie"), ("s1", "show")]);
     let path = &fake.log.lock().unwrap()[0].0;
-    for part in ["personIds=p1", "includeItemTypes=Movie%2CSeries", "recursive=true", "sortOrder=Descending"] {
+    for part in ["personIds=p1", "includeItemTypes=Movie%2CVideo%2CMusicVideo%2CSeries", "recursive=true", "sortOrder=Descending"] {
         assert!(path.contains(part), "{part} in {path}");
     }
 }

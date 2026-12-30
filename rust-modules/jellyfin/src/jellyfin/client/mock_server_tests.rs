@@ -8,7 +8,7 @@
 //! own tests. Without `python3` on the PATH, or without libcurl, the tests note it and pass.
 
 use super::*;
-use crate::jellyfin::{backend::{hub_key, HubKey}, paths::SortBy, translate::MOVIE_TYPES};
+use crate::jellyfin::{backend::{hub_key, HubKey}, paths::{SortBy, MOVIE_TYPES}};
 use plx_plex::plex::{DeleteResult, PlaylistEdit, PlaylistEntry};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -560,8 +560,8 @@ fn a_deck_that_never_had_its_next_up_still_continues() {
     assert_eq!(c.deck(0, 20).map(|d| d.metadata.len()), Some(0));
 }
 
-/// Home and music video libraries are the app's Videos, and their videos are listed, continued and kept
-/// as favourites as films are.
+/// Home and music video libraries are the app's Videos, and their videos are listed, continued, kept as
+/// favourites and credited to their actors as films are.
 #[test]
 fn videos_are_listed_continued_and_favourites_as_films_are() {
     let Some(m) = mock(&["--home-videos", "2", "--music-videos", "2"]) else { return };
@@ -573,6 +573,7 @@ fn videos_are_listed_continued_and_favourites_as_films_are() {
         let rows = c.library_items(key, &grid(MOVIE_TYPES, 0, 9)).unwrap().metadata;
         assert_eq!(rows.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), ["movie", "movie"]);
         let rk = rows[0].rating_key.as_str();
+        let actor = c.metadata(rk).unwrap().role[0].tag_key.clone();
         assert!(c.set_favorite(rk, true));
         assert!(c.report(&PlaybackReport {
             item_id: rk,
@@ -586,6 +587,8 @@ fn videos_are_listed_continued_and_favourites_as_films_are() {
             ("its Favorites row", c.favorites_in(key, 0, 9)),
             ("the Favorites tab", c.favorite_titles(0, 9)),
             ("Continue Watching", c.continue_watching_in(key, 0, 9)),
+            ("Recently Added", c.latest(key, 9)),
+            ("its actor's titles", c.person_media(&actor)),
         ] {
             assert!(list.unwrap().metadata.iter().any(|r| r.rating_key == rk), "{what}");
         }
