@@ -81,6 +81,37 @@ pub fn conversion_carries_subtitles() -> bool {
     false
 }
 
+/// Whether an alternative backend's server sends every picture as it is, whatever it is asked to
+/// convert ([`backend::Backend::video_transcoding_off`]). `false` on Plex, whose server refuses what
+/// it may not convert. Cheap: no request.
+pub fn video_only_copied() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if VIDEO_ONLY_COPIED.get() {
+        return true;
+    }
+    crate::alt!(b => b.video_transcoding_off());
+    false
+}
+
+/// Whether a play asks again when the server was last known not to convert video, so that one it
+/// refused can pass when tried again. A Plex server says so once, for the server.
+pub fn video_policy_asked_each_play() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if VIDEO_ONLY_COPIED.get() {
+        return true;
+    }
+    alt_installed()
+}
+
+/// Bring [`video_only_copied`] up to date before a play is planned from it. A request at most, so
+/// never on a frame.
+pub fn refresh_video_only_copied(_off: &plx_base::task::OffFrame) {
+    #[cfg(feature = "alt-backend")]
+    if let Some(b) = backend::active() {
+        b.refresh_video_transcoding();
+    }
+}
+
 /// The signed-in user's name and avatar path from an alternative backend, for the account chip
 /// when no Plex Home profile is active; `None` on Plex. Cheap: no request.
 pub fn signed_in_user() -> Option<(String, String)> {
@@ -185,25 +216,33 @@ pub fn end_session() {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CARRIES_SUBTITLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static VIDEO_ONLY_COPIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// [`conversion_carries_subtitles`] answers `true` on this thread while it lives, for a test of what
-/// the route does on such a server.
+/// An alternative backend's answer, `true` on this thread while it lives, for a test of what the
+/// route does on such a server.
 #[cfg(any(test, feature = "test-support"))]
-pub struct CarriesSubtitles(());
+pub struct AltAnswer(&'static std::thread::LocalKey<std::cell::Cell<bool>>);
 
 #[cfg(any(test, feature = "test-support"))]
-impl CarriesSubtitles {
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        CARRIES_SUBTITLES.set(true);
-        Self(())
+impl AltAnswer {
+    /// [`conversion_carries_subtitles`].
+    pub fn carries_subtitles() -> Self {
+        Self::hold(&CARRIES_SUBTITLES)
+    }
+    /// [`video_only_copied`].
+    pub fn video_only_copied() -> Self {
+        Self::hold(&VIDEO_ONLY_COPIED)
+    }
+    fn hold(answer: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Self {
+        answer.set(true);
+        Self(answer)
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-impl Drop for CarriesSubtitles {
+impl Drop for AltAnswer {
     fn drop(&mut self) {
-        CARRIES_SUBTITLES.set(false);
+        self.0.set(false);
     }
 }

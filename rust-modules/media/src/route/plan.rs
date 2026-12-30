@@ -1849,6 +1849,8 @@ pub struct Plan {
     /// by `apply_plan` (`None` when the root fetch had not landed) — visibility/UI wording only,
     /// never routing.
     pub video_remux_only: Option<bool>,
+    /// The play runs as Original in place of the saved rung ([`settle_quality`]).
+    pub rung_dropped: bool,
     pub url: String,
     /// Source intent is shared by URI and Feed; effective Feed streams may differ.
     pub source_selection: Option<SourceSelection>,

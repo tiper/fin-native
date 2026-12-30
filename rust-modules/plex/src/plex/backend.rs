@@ -196,7 +196,7 @@ pub trait Backend: Send + Sync {
     /// The server's answer to a transcode request (`Client::transcode_decision`): a container
     /// whose first part's streams carry the codecs the stream will ARRIVE in, or a refusal
     /// (`generalDecisionCode` 2000, with `transcodeDecisionCode` 4010 where the server may not encode
-    /// a video this device cannot decode).
+    /// a video this request needs encoded).
     fn transcode_decision(&self, spec: &TranscodeSpec<'_>) -> Option<MediaContainer> {
         None
     }
@@ -214,10 +214,13 @@ pub trait Backend: Send + Sync {
         false
     }
     /// Whether the server is known not to encode video for the signed-in user
-    /// (`serverinfo::video_remux_only_known_of`). Answered from what the app holds, never by a request.
+    /// (`serverinfo::video_remux_only_known_of`): it words a refusal, and a play drops a saved quality
+    /// rung over it. Answered from what the app holds, never by a request.
     fn video_transcoding_off(&self) -> bool {
         false
     }
+    /// Ask the server for what [`Self::video_transcoding_off`] answers, where that may be out of date.
+    fn refresh_video_transcoding(&self) {}
     /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,
     /// as a stream of its own (`TranscodeSpec::embed_subtitle_id`).
     fn conversion_carries_subtitles(&self) -> bool {

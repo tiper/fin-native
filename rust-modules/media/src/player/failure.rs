@@ -99,9 +99,17 @@ pub struct PlaybackFailure {
     cause: ErrorShape,
     settings: FailureSettings,
     offers: FrozenOffers,
+    /// See [`Self::refusal_may_lift`].
+    refusal_may_lift: bool,
 }
 
 impl PlaybackFailure {
+    /// The server may not convert video, and the next attempt asks it again: the one server refusal
+    /// the read-out offers *Try again* for, and one no rung can get past.
+    pub fn refusal_may_lift(&self) -> bool {
+        self.refusal_may_lift
+    }
+
     /// The attempt this failure belongs to: `player::report`'s attempt id, which a request mints (retries
     /// included), so a failure that follows a retry is a different value to anything that keys on it (the
     /// read-out's focus, see `FailureReadout::attempt`).
@@ -167,6 +175,7 @@ impl PlaybackFailure {
             },
             settings: FailureSettings { mode, diagnostic: None },
             offers,
+            refusal_may_lift: false,
         }
     }
 
@@ -223,6 +232,8 @@ pub fn observe_failure(ps: &mut crate::route::PlaybackSession, trigger: FailureT
 
 /// The derivation, called by [`observe_failure`] alone (and by the tests that need a value without a frame).
 fn derive_failure(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>, attempt: i64) -> PlaybackFailure {
+    let refusal_may_lift = plx_plex::plex::video_policy_asked_each_play()
+        && crate::route::server_refusal_codes(ps).is_some_and(|c| c.cause(crate::route::cur_video_remux_only_state(ps)) == crate::route::RefusalCause::VideoTranscodingOff);
     PlaybackFailure {
         attempt,
         cause: super::cause_of(ps, diagnostic),
@@ -232,8 +243,9 @@ fn derive_failure(ps: &crate::route::PlaybackSession, diagnostic: Option<&str>, 
         },
         offers: FrozenOffers {
             can_retry: crate::route::can_retry_current_play(ps),
-            quality_carriable: !crate::route::is_live(ps) && ps.quality_pick_carriable(),
+            quality_carriable: !crate::route::is_live(ps) && ps.quality_pick_carriable() && !refusal_may_lift,
         },
+        refusal_may_lift,
     }
 }
 

@@ -1,6 +1,8 @@
 //! Resolve/seek/route state-machine tests: worker fencing, teardown, encoder cleanup,
 //! source probe/preflight and remux-preview detection.
 
+#[path = "decision_transcoding_off_finnative_tests.rs"]
+mod transcoding_off_finnative_tests;
 use super::*;
 #[allow(unused_imports)]
 use super::test_support::*;
