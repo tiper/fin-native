@@ -2243,6 +2243,12 @@ fn poster_worker() {
                 if decode_admitted_under(&g.slots, tex::pending_bytes(), g.decode_backlog_max) {
                     if let Some(i) = next_wanted(&g.slots) { break i; }
                 }
+                if plx_os::imgcache::idle_writes_due() {
+                    drop(g);
+                    plx_os::imgcache::flush_idle_writes();
+                    g = store();
+                    continue;
+                }
                 g = CV.wait_timeout(g, Duration::from_millis(50))
                     .map(|(guard, _)| guard).unwrap_or_else(|e| e.into_inner().0);
             };
