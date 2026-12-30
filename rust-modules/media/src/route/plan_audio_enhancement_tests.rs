@@ -2213,3 +2213,81 @@ fn uri_landing_with_remembered_off_carries_off_into_feed_retry() {
     );
     plx_plex::plex::reset_servers_for_test();
 }
+
+/// Issue #1908 (Greptile P1): when a retry's metadata fetch fails (`plan.playing` has empty
+/// streams or is `None`), a carried explicit Off (`subtitle_override_put == Some(Off)`) must still
+/// send `subtitleStreamID=0` and retain `plan.put_subtitle == SubtitleSelection::Off` on a
+/// playable transcode, while an untouched retry (`Some(Unchanged)`) must still omit
+/// `subtitleStreamID`.
+#[test]
+fn retry_with_failed_metadata_fetch_preserves_explicit_off_put() {
+    for (label, put_override, expected_put_subs) in [
+        ("explicit off without metadata", plx_plex::plex::SubtitleSelection::Off, vec!["0"]),
+        ("untouched without metadata", plx_plex::plex::SubtitleSelection::Unchanged, Vec::<&str>::new()),
+    ] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        assert!(plx_net::net::global_init() && crate::curlio::available());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port() as i32;
+        listener.set_nonblocking(true).unwrap();
+        let (done, stop) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            loop {
+                match plx_base::testnet::accept(&listener) {
+                    Ok((mut socket, _)) => {
+                        let line = drain_http(&mut socket);
+                        if line.starts_with("GET /library/metadata/") {
+                            write_status(&mut socket, 500);
+                        } else if line.contains("/decision?") && line.contains("hasMDE=1") {
+                            write_json(&mut socket, MDE_DIRECTPLAY);
+                        } else if line.contains("/decision?") {
+                            write_json(&mut socket, MDE_TRANSCODE);
+                        } else {
+                            write_json(&mut socket, EMPTY_MC);
+                        }
+                        requests.push(line);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.try_recv().is_ok() { break; }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    Err(e) => panic!("fixture accept: {e}"),
+                }
+            }
+            requests
+        });
+        let sid = plx_plex::plex::register_for_test("meta-fail", "127.0.0.1", port, "token", "meta-fail-client");
+        plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+        let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-enh");
+        env.cached_item = None;
+        env.quality = Quality::P720;
+        env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+        env.audio_sid = 1;
+        env.sub_sid = 0;
+        env.subtitle_override = Some(0);
+        env.subtitle_override_put = Some(put_override);
+        env.sub_mode = SubMode::Off;
+        let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-enh", MKV, "hevc", "ac3", &env);
+        done.send(()).unwrap();
+        let requests = server.join().unwrap();
+        assert!(
+            plan.playing.as_ref().is_none_or(|p| p.audio.is_empty() && p.subs.is_empty()),
+            "{label}: setup expects failed metadata fetch with no streams"
+        );
+        assert!(plan.url.contains("start.mkv"), "{label}: playable transcode: {}", plan.url);
+        assert_eq!(plan.put_subtitle, put_override, "{label}");
+        let put_subs: Vec<&str> = requests
+            .iter()
+            .filter(|req| req.starts_with("PUT /library/parts/"))
+            .filter_map(|req| query_param(req, "subtitleStreamID"))
+            .collect();
+        assert_eq!(
+            put_subs,
+            expected_put_subs,
+            "{label}: PUTs={requests:?}",
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+}

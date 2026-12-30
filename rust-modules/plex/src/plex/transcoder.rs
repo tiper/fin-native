@@ -912,6 +912,25 @@ impl Client {
             _ => None,
         }
     }
+
+    /// Deadline-bounded twin of [`Client::transcode_session_present`]: passes `deadline` down to
+    /// [`Client::get_status_until`] so a slow `/ping` cannot outlast a caller-owned cleanup budget.
+    #[track_caller]
+    pub fn transcode_session_present_until(
+        &self,
+        session: &str,
+        deadline: std::time::Instant,
+    ) -> Option<bool> {
+        if session.is_empty() || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        let q = QueryBuilder::new("/video/:/transcode/universal/ping").str("session", session);
+        match self.get_status_until(&q.build(), deadline)? {
+            200..=299 => Some(true),
+            404 => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1067,6 +1086,77 @@ mod tests {
             );
         }
         server.join().unwrap();
+    }
+
+    // Dev-only: see the comment on `transcode_ping_distinguishes_present_absent_and_unknown_cleanup_state`.
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn transcode_ping_until_respects_deadline_and_maps_status() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (client, rx, server) =
+            loopback_pms(&["200 OK", "404 Not Found", "500 Internal Server Error"]);
+        let live_deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(client.transcode_session_present_until("", live_deadline), None);
+        assert_eq!(
+            client.transcode_session_present_until("expired", Instant::now()),
+            None,
+            "an already-expired deadline must return None without contacting PMS",
+        );
+        assert_eq!(client.transcode_session_present_until("enc-1", live_deadline), Some(true));
+        assert_eq!(client.transcode_session_present_until("enc-2", live_deadline), Some(false));
+        assert_eq!(client.transcode_session_present_until("enc-3", live_deadline), None);
+        for expected in ["enc-1", "enc-2", "enc-3"] {
+            let line = rx.recv().expect("captured ping");
+            assert!(
+                line.contains(&format!(
+                    "/video/:/transcode/universal/ping?session={expected}&X-Plex-Token=tok"
+                )),
+                "{line}",
+            );
+        }
+        server.join().unwrap();
+
+        // A stalled `/ping` must abort at the caller deadline instead of waiting out the default timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port() as i32;
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let stalled_server = std::thread::spawn(move || {
+            let (stream, _) = plx_base::testnet::accept_within(
+                &listener,
+                plx_base::testnet::CLIENT_WAIT,
+            )
+            .expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+        let slow_client = Client::new(
+            ServerId::from_raw(2),
+            "mach",
+            Origin::http("127.0.0.1", port),
+            "tok",
+            "cid",
+        );
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(120);
+        assert_eq!(slow_client.transcode_session_present_until("stalled", deadline), None);
+        let elapsed = start.elapsed();
+        let _ = done_tx.send(());
+        stalled_server.join().unwrap();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stalled /ping must stop near the 120 ms deadline, took {elapsed:?}",
+        );
     }
 
     /// A physical `/stop` is not enough to return the bandwidth PMS charged to this playback.

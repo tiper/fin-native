@@ -503,20 +503,22 @@ fn start_explicit_subtitle_off(
     sub_decision: Option<&SubDecision>,
     sub_mode: SubMode,
 ) -> bool {
-    let Some(item) = playing else { return false };
-    if item.subs.is_empty() || sub_mode != SubMode::Off {
+    if sub_mode != SubMode::Off {
         return false;
     }
     let viewer_explicit_off = match env.subtitle_override_put {
         Some(put) => put == plx_plex::plex::SubtitleSelection::Off,
         None => {
             env.subtitle_override == Some(0)
-                || (env.subtitle_override.is_none() && item.sub_choice == plx_data::metadata::SubPick::Off)
+                || (env.subtitle_override.is_none()
+                    && playing.is_some_and(|item| item.sub_choice == plx_data::metadata::SubPick::Off))
         }
     };
-    let memory_explicit_off = sub_decision.is_some_and(|d| d.source == SubPickSource::Memory && d.pick.is_none())
-        && !external_on_part(&item.subs)
-        && item.subs.iter().any(|s| s.selected);
+    let memory_explicit_off = playing.is_some_and(|item| {
+        sub_decision.is_some_and(|d| d.source == SubPickSource::Memory && d.pick.is_none())
+            && !external_on_part(&item.subs)
+            && item.subs.iter().any(|s| s.selected)
+    });
     viewer_explicit_off || memory_explicit_off
 }
 
@@ -527,9 +529,9 @@ fn start_explicit_subtitle_off(
 /// - Positive `target_sub_sid` selects that stream (`Stream(id)`).
 /// - Zero sends `Off` (`subtitleStreamID=0`) ONLY when an explicit Off is in force (viewer's
 ///   preplay/retry Off, or an applied remembered Off over a Part with a selected subtitle and no
-///   external streams — W5/W7) on a Part that has subtitle streams; otherwise `Unchanged` (omits
-///   `subtitleStreamID`), letting `TranscodeSubtitles::None` (`subtitles=none`) suppress any burn
-///   without persisting a spurious manual Off on PMS or Ether (#1908).
+///   external streams — W5/W7); otherwise `Unchanged` (omits `subtitleStreamID`), letting
+///   `TranscodeSubtitles::None` (`subtitles=none`) suppress any burn without persisting a spurious
+///   manual Off on PMS or Ether (#1908).
 pub(super) fn encode_start_subtitle_selection(
     target_sub_sid: i64,
     preserve_external: bool,

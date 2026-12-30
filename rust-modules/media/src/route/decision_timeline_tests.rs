@@ -2145,33 +2145,90 @@ fn live_4k_planned_conversion_refusal_lowers_to_1080p_on_feed_refusal_video() {
     const LIVE_TRANSCODED_4K: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":3840,"height":2160,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","width":3840,"height":2160},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
     const LIVE_TRANSCODED_1080P: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"width":1920,"height":1080,"Part":[{"decision":"transcode","Stream":[{"streamType":1,"codec":"h264","width":1920,"height":1080},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
 
-    // Mock server that answers 4K to uncapped transcode decisions and 1080p to 1920x1080 ones.
+    // Mock server modeling PMS 1.43.4's asynchronous physical stop: `/stop?closeResourceSession=0`
+    // replies 200 immediately while the old 4K physical encoder remains in the session map until
+    // cleanup finishes (simulated by requiring 2 `/ping` checks before `/ping` turns 404). Any
+    // lowered `/decision` that arrives before cleanup completes is rejected with 409, and
+    // `/start.m3u8` only serves the 1080p master playlist once the 1080p decision succeeded cleanly.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port() as i32;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        use std::io::Write;
+        let mut active_encoder: Option<&'static str> = None;
+        let mut pending_stop_pings: usize = 0;
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while std::time::Instant::now() < deadline {
             match plx_base::testnet::accept(&listener) {
                 Ok((mut socket, _)) => {
                     let first = drain_http(&mut socket);
-                    let body: &[u8] = if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
-                        LIVE_TUNED
+                    if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
+                        write_json(&mut socket, LIVE_TUNED);
+                    } else if first.starts_with("GET /video/:/transcode/universal/stop?") {
+                        if query_param(&first, "closeResourceSession") == Some("0")
+                            && active_encoder.is_some()
+                        {
+                            // Delayed cleanup: reply 200 now, keep old encoder alive for 2 pings.
+                            pending_stop_pings = 2;
+                        }
+                        write_json(&mut socket, EMPTY_MC);
+                    } else if first.starts_with("GET /video/:/transcode/universal/ping?") {
+                        if active_encoder.is_some() {
+                            if pending_stop_pings > 0 {
+                                pending_stop_pings -= 1;
+                                if pending_stop_pings == 0 {
+                                    active_encoder = None;
+                                    write_status(&mut socket, 404);
+                                } else {
+                                    write_json(&mut socket, EMPTY_MC);
+                                }
+                            } else {
+                                write_json(&mut socket, EMPTY_MC);
+                            }
+                        } else {
+                            write_status(&mut socket, 404);
+                        }
                     } else if first.starts_with("GET /video/:/transcode/universal/decision?") {
                         if query_param(&first, "directPlay") == Some("0") {
                             if query_param(&first, "videoResolution") == Some("1920x1080") {
-                                LIVE_TRANSCODED_1080P
+                                if active_encoder == Some("4k") {
+                                    // Old 4K physical encoder has not finished tearing down yet.
+                                    write_status(&mut socket, 409);
+                                } else {
+                                    active_encoder = Some("1080p");
+                                    write_json(&mut socket, LIVE_TRANSCODED_1080P);
+                                }
                             } else {
-                                LIVE_TRANSCODED_4K
+                                active_encoder = Some("4k");
+                                write_json(&mut socket, LIVE_TRANSCODED_4K);
                             }
                         } else {
-                            LIVE_HEVC_4K.as_bytes()
+                            write_json(&mut socket, LIVE_HEVC_4K.as_bytes());
+                        }
+                    } else if first.starts_with("GET /video/:/transcode/universal/start.m3u8?") {
+                        if active_encoder == Some("1080p")
+                            && query_param(&first, "videoResolution") == Some("1920x1080")
+                        {
+                            let enc = query_param(&first, "session").unwrap_or("unknown");
+                            let master = format!(
+                                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,\
+                                 CODECS=\"avc1.640028,mp4a.40.2\"\nsession/{enc}/base/index.m3u8\n"
+                            );
+                            write!(
+                                socket,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n\
+                                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                                master.len(),
+                            )
+                            .expect("headers");
+                            socket.write_all(master.as_bytes()).expect("playlist");
+                        } else {
+                            write_status(&mut socket, 503);
                         }
                     } else {
-                        EMPTY_MC
-                    };
-                    write_json(&mut socket, body);
+                        write_json(&mut socket, EMPTY_MC);
+                    }
                     if tx.send(first).is_err() {
                         return;
                     }
@@ -2223,18 +2280,55 @@ fn live_4k_planned_conversion_refusal_lowers_to_1080p_on_feed_refusal_video() {
     assert_eq!(sink_max_raster(&ps), (1920, 1080));
     assert!(hls_abr_control(&ps).is_none(), "a capped live conversion must not start VOD ABR");
 
+    // Open the replacement 1080p HLS master playlist on the server to verify the recovered stream
+    // actually starts after the old physical 4K encoder finished tearing down.
+    let master_url = url(&ps);
+    let master_path = &master_url[master_url.find("/video/").expect("a PMS transcode URL")..];
+    assert!(master_path.starts_with("/video/:/transcode/universal/start.m3u8?"), "{master_path}");
+    let client = plx_plex::plex::client_for(sid).expect("registered live client");
+    let master_bytes = client.fetch_built(master_path).expect("the replacement 1080p HLS playlist opens");
+    let master_text = std::str::from_utf8(&master_bytes).expect("valid UTF-8 playlist");
+    assert!(master_text.contains("RESOLUTION=1920x1080"), "{master_text}");
+    let source = plx_play_feed::hls::Resource::new(
+        plx_net::net::origin::Origin::http("127.0.0.1", port),
+        master_path,
+    )
+    .expect("valid master resource");
+    let parsed = plx_play_feed::hls::parse_master(&source, master_text)
+        .expect("the HLS reader accepts the replacement 1080p master playlist");
+    assert_eq!(
+        parsed.variant.resource.path,
+        format!("/video/:/transcode/universal/session/{playback}/base/index.m3u8"),
+    );
+
     let reqs: Vec<String> = std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(500)).ok()).collect();
     let stop_idx = reqs.iter().position(|r| {
         r.starts_with("GET /video/:/transcode/universal/stop?")
             && query_param(r, "session") == Some(playback.as_str())
             && query_param(r, "closeResourceSession") == Some("0")
     }).expect("must stop the old physical 4K encoder without closing the Streaming Resource");
+    let ping_indices: Vec<usize> = reqs.iter().enumerate().filter_map(|(i, r)| {
+        (r.starts_with("GET /video/:/transcode/universal/ping?")
+            && query_param(r, "session") == Some(playback.as_str()))
+            .then_some(i)
+    }).collect();
+    assert!(
+        ping_indices.len() >= 2,
+        "must poll /ping until delayed physical-stop cleanup clears the session: {reqs:?}"
+    );
     let lowered_idx = reqs.iter().position(|r| {
         r.starts_with("GET /video/:/transcode/universal/decision?")
             && query_param(r, "directPlay") == Some("0")
             && query_param(r, "videoResolution") == Some("1920x1080")
     }).expect("must ask PMS for a 1920x1080 decision");
-    assert!(stop_idx < lowered_idx, "physical stop must precede the lowered decision: {reqs:?}");
+    let start_idx = reqs.iter().position(|r| {
+        r.starts_with("GET /video/:/transcode/universal/start.m3u8?")
+            && query_param(r, "session") == Some(playback.as_str())
+            && query_param(r, "videoResolution") == Some("1920x1080")
+    }).expect("must open the replacement 1080p HLS playlist");
+    assert!(stop_idx < ping_indices[0], "physical stop must precede cleanup polling: {reqs:?}");
+    assert!(*ping_indices.last().unwrap() < lowered_idx, "cleanup must finish before the lowered decision: {reqs:?}");
+    assert!(lowered_idx < start_idx, "lowered decision must precede opening the 1080p playlist: {reqs:?}");
 
     // Now that both `FEED_PMS_HLS` and `FEED_REFUSAL_VIDEO` are spent (and raster is FHD), a
     // second refusal must stop rather than loop.
@@ -2513,7 +2607,9 @@ fn live_pms_custom(
                     let first = drain_http(&mut socket);
                     let decision = first.starts_with("GET /video/:/transcode/universal/decision?");
                     let transcode_decision = decision && query_param(&first, "directPlay") == Some("0");
-                    if decision && (decision_refused || (transcode_decision && transcoded_body.is_none())) {
+                    if first.starts_with("GET /video/:/transcode/universal/ping?") {
+                        write_status(&mut socket, 404);
+                    } else if decision && (decision_refused || (transcode_decision && transcoded_body.is_none())) {
                         // PMS 1.43.3 on the TV, 2026-10-21: "unable to find a matching profile".
                         write_status(&mut socket, 400);
                     } else {

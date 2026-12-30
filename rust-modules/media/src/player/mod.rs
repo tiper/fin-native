@@ -2310,6 +2310,11 @@ pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> 
             || facts.status == Some(PlaybackState::Playing) {
             if let Some(position) = facts.position_ns { return Some(position); }
         }
+    } else if let Some(target_ns) = ps.readout().unconfirmed_seek_target() {
+        // An unconfirmed Feed seek target (including one interrupted by a terminal Error, where
+        // `state()` outranks `Seeking` and `loading()` is false) still names where the viewer
+        // scrubbed to so `release_failed_engine` and retry preserve their latest target.
+        return Some(target_ns);
     }
     let t = seek_display_ns(ps);
     if loading(ps) && t.is_some() {
