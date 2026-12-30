@@ -53,9 +53,7 @@ impl JfClient {
         use playback_info::Outcome;
         let path = paths::playback_info(self.user_id(), item_id, media_source_id, audio_index, subtitle_index);
         let body = serde_json::json!({ "DeviceProfile": profile }).to_string();
-        // The policy is asked for beside the verdict, since neither needs the other.
-        let (a, encoders) = both(|| self.send(Verb::Post, &path, Some(&body)), || self.encoders());
-        let Some(a) = a else { return Outcome::NoVerdict(None) };
+        let Some(a) = self.send(Verb::Post, &path, Some(&body)) else { return Outcome::NoVerdict(None) };
         let r: playback_info::Response = match serde_json::from_slice(&a.body) {
             Ok(r) if a.ok() => r,
             _ => return Outcome::NoVerdict(Some(a.status)),
@@ -63,7 +61,7 @@ impl JfClient {
         if let Some(code) = r.error_code {
             return Outcome::Refused(code);
         }
-        playback_info::verdict(&r, media_source_id, encoders).map_or(Outcome::NoVerdict(Some(a.status)), Outcome::Verdict)
+        playback_info::verdict(&r, media_source_id).map_or(Outcome::NoVerdict(Some(a.status)), Outcome::Verdict)
     }
 
     /// The server's own transcode stream ([`playback_info::Verdict::url`]) for this play session:

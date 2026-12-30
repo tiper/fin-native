@@ -926,7 +926,6 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
     let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).verdict().unwrap();
     assert!(!v.direct_play && v.video_encode && !v.audio_encode);
     {
-        // The policy read runs beside the verdict, so the log's order is not fixed.
         let log = fake.log.lock().unwrap();
         let (path, _, body, _) = log.iter().find(|(_, verb, _, _)| *verb == Verb::Post).expect("the verdict is a POST");
         assert!(path.starts_with("/Items/e1/PlaybackInfo?userId=u1&isPlayback=true"));
@@ -938,40 +937,6 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
     assert!(url.contains("PlaySessionId=ours") && url.contains("StartTimeTicks=6000000000") && url.ends_with("ApiKey=tok"));
     assert!(!url.contains("srv") && !url.contains("api_key=old"));
     assert!(c.is_transcoding("ours"), "stopped with the rest of this client's transcodes");
-}
-
-/// The user's policy rides with the verdict: without video transcoding the server copies the
-/// picture, so a video reason is not an encode.
-#[test]
-fn playback_info_reads_whether_the_user_may_transcode() {
-    let (c, _) = signed_in(vec![
-        (
-            "/Items/e1/PlaybackInfo",
-            200,
-            r#"{"MediaSources":[{"Id":"ms1","SupportsDirectPlay":false,
-                "TranscodingUrl":"/videos/e1/stream.mkv?TranscodeReasons=VideoCodecNotSupported,AudioCodecNotSupported"}]}"#,
-        ),
-        ("/Users/u1", 200, r#"{"Id":"u1","Policy":{"EnableVideoPlaybackTranscoding":false,"EnableAudioPlaybackTranscoding":true}}"#),
-    ]);
-    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
-    assert!(!v.direct_play && !v.video_encode && v.audio_encode);
-}
-
-/// A user read a moment ago as allowed no video encode is asked for again: the owner may have lifted it.
-#[test]
-fn playback_info_asks_again_for_a_policy_that_forbids() {
-    let policy = |video| format!(r#"{{"Id":"u1","Policy":{{"EnableVideoPlaybackTranscoding":{video}}}}}"#);
-    let (c, _) = signed_in(vec![
-        (
-            "/Items/e1/PlaybackInfo",
-            200,
-            r#"{"MediaSources":[{"Id":"ms1","TranscodingUrl":"/videos/e1/stream.mkv?TranscodeReasons=VideoCodecNotSupported"}]}"#,
-        ),
-        ("/Users/u1", 200, policy(true).leak()),
-    ]);
-    c.remember_user(Arc::new(serde_json::from_str(&policy(false)).unwrap()));
-    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
-    assert!(v.video_encode);
 }
 
 /// A refusal is told apart from an ask that gave no verdict, whose HTTP status is kept for the log.
@@ -1361,6 +1326,16 @@ fn the_known_policy_is_the_last_one_answered() {
         assert!(c.user_value(FRESH).is_err());
         assert_eq!(c.encoders(), may, "a failed read keeps it");
     }
+}
+
+/// A user read a moment ago as allowed no video encode is asked for again: the owner may have lifted it.
+#[test]
+fn a_policy_that_forbids_is_asked_for_again() {
+    let policy = |video| format!(r#"{{"Id":"u1","Policy":{{"EnableVideoPlaybackTranscoding":{video}}}}}"#);
+    let (c, _) = signed_in(vec![("/Users/u1", 200, policy(true).leak())]);
+    c.remember_user(Arc::new(serde_json::from_str(&policy(false)).unwrap()));
+    assert_eq!(c.known_encoders(), Some(Encoders { video: false, audio: true }));
+    assert_eq!(c.encoders(), Encoders::ALL);
 }
 
 /// Progress keeps the item a playback's later steps read (a seek's transcode, an audio switch);

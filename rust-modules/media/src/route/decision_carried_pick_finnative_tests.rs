@@ -4,14 +4,14 @@
 //! (`plx_play_feed::ff::CarriedAsk`), so the renderer is always asked for the selection's number and
 //! the route records which track the live stream was asked for.
 use super::*;
-use plx_plex::plex::CarriesSubtitles;
+use plx_plex::plex::AltAnswer;
 
 /// A film no side reader is admitted to: more than an unmeasured link may read twice.
 const HEAVY_KBPS: i64 = 90_000;
 
 /// A lane whose remux carries [`DRAWN`] on a server that puts the picked track into the stream.
-fn carrying_lane() -> (CarriesSubtitles, Lane) {
-    let carries = CarriesSubtitles::new();
+fn carrying_lane() -> (AltAnswer, Lane) {
+    let carries = AltAnswer::carries_subtitles();
     let mut lane = drawing_lane();
     lane.ps.cur_transport_kbps = HEAVY_KBPS;
     lane.ps.asked_carried_ordinal = Some(DRAWN.0);

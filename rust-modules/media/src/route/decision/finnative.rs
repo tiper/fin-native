@@ -171,6 +171,20 @@ pub(super) fn awaits_carried(ps: &PlaybackSession, stream_id: i64, sub_idx: i32)
     stream_id != 0 && carries(ps, sub_idx < 0) && ps.asked_carried_ordinal != Some(sub_idx)
 }
 
+/// The quality the live play runs at: the `picked` one, or Original while it runs without the saved
+/// rung ([`settle_quality`]), until the viewer picks another.
+pub(super) fn play_quality(ps: &PlaybackSession, picked: Quality) -> Quality {
+    if ps.rung_dropped { Quality::Original } else { picked }
+}
+
+/// Does a resolve go on with the play that dropped its rung: an edit of the running one
+/// (`reconfigures`), a return to it or an automatic recovery? One that starts a play (a fresh one, any
+/// pick on the failure screen) or restarts a resolve in flight settles its own.
+pub(super) fn keeps_dropped_rung(ps: &PlaybackSession, origin: crate::player::report::AttemptOrigin, reconfigures: bool) -> bool {
+    use crate::player::report::AttemptOrigin::{Recovery, Resume};
+    ps.rung_dropped && (reconfigures || matches!(origin, Recovery | Resume))
+}
+
 // ---- Why the side reader is not reading -------------------------------------------------------
 
 /// Say why the side reader does not read the selected embedded subtitle over this remux, if it
@@ -198,7 +212,7 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     } else if !original_remux_shape(ps) {
         return Some(format!(
             "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
-            quality(),
+            play_quality(ps, quality()),
             ps.auto_original.is_some(),
             ps.cur_contract.ceiling,
             cur_delivery(ps),
