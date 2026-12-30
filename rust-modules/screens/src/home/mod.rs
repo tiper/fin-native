@@ -5082,4 +5082,4 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
 }
 
 mod idle_art;
-pub use idle_art::{draw_dvd, IdleSlides};
+pub use idle_art::{draw_dvd, BrandAssets, IdleSlides};

@@ -1402,7 +1402,7 @@ unsafe fn ingest_host_event(app: &mut App, fr: &mut Frame, event: HostEvent,
     else { app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle); }
     // Ingest precedes results(), which stamps fr.now. The frame still carries zero here.
     let was_covered = app.idle_art.covers_page();
-    if app.idle_art.input(&event, clock::now()) {
+    if super::idle_art::input(app, &event, clock::now()) {
         if was_covered && !app.idle_art.covers_page() {
             claim_press_after_decoder_release(app, WakePress::Wake);
         }

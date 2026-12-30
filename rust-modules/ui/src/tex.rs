@@ -49,7 +49,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::frame::{Budget, Class};
-use crate::art_fit::{Derive, Ink};
+use crate::art_fit::{Derive, Ink, RegionLuma};
 use plx_machine::machine::{PosterKey, PresentHandle};
 use plx_machine::present::{PresentEvent, Provenance, ResourceKind};
 
@@ -488,6 +488,7 @@ pub struct ArtTex {
     pub h: f32,
     pub backdrop: u32,
     pub ink: Option<Ink>,
+    pub top_left_luma: Option<RegionLuma>,
 }
 
 /// [`resolve_wh_on`] with what the request asks derived (`derive`): the same ONE probe and
@@ -505,7 +506,14 @@ pub fn resolve_art_on(srv: u16, path: &str, w: i32, h: i32, png: bool, derive: O
     }
     let res = match with_source(|s| s.probe(srv, path, w, h, png, derive), None) {
         Some(key) => CACHE.with(|c| match c.borrow_mut().resolve_art(key) {
-            Some(r) => ArtTex { id: r.tex.id, w: r.tex.w as f32, h: r.tex.h as f32, backdrop: r.backdrop.map_or(0, |b| b.id), ink: r.ink },
+            Some(r) => ArtTex {
+                id: r.tex.id,
+                w: r.tex.w as f32,
+                h: r.tex.h as f32,
+                backdrop: r.backdrop.map_or(0, |b| b.id),
+                ink: r.ink,
+                top_left_luma: r.top_left_luma,
+            },
             None => ArtTex::default(),
         }),
         None => ArtTex::default(),
@@ -712,6 +720,9 @@ pub struct Decoded {
     /// picture with no visible texel is NOT `None`: it answers `Some(Ink::Clear)`, and a plate draws the channel's
     /// name for it, where `None` draws the whole texture.
     pub ink: Option<Ink>,
+    /// Rec.709 relative luminance summary of the artwork's top-left brand zone
+    /// ([`crate::art_fit::top_left_brand_luma`]), sampled once off the main thread on decode.
+    pub top_left_luma: Option<RegionLuma>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -750,6 +761,7 @@ pub struct Resident {
     pub tex: Tex,
     pub backdrop: Option<Tex>,
     pub ink: Option<Ink>,
+    pub top_left_luma: Option<RegionLuma>,
 }
 
 struct Entry {
@@ -759,6 +771,8 @@ struct Entry {
     backdrop: Option<Tex>,
     /// The picture's [`Decoded::ink`], held for as long as the entry is.
     ink: Option<Ink>,
+    /// The picture's [`Decoded::top_left_luma`], held for as long as the entry is.
+    top_left_luma: Option<RegionLuma>,
     last_used: u64,
     /// The decoded bytes this entry accounts for in [`TexCache::bytes`] (the picture's and its blurred
     /// copy's). Carried on the entry rather than recomputed from `tex.w * tex.h * 4` at each release,
@@ -935,6 +949,7 @@ impl<K: Copy + Eq + Hash> TexCache<K> {
             // back buffer, and a warm is an offscreen pass of its own.
             let backdrop = d.backdrop.as_deref().map(|b| up.upload(b));
             let ink = d.ink;
+            let top_left_luma = d.top_left_luma;
             self.clock += 1;
             self.bytes += bytes;
             match self.resident.get_mut(&key) {
@@ -947,11 +962,12 @@ impl<K: Copy + Eq + Hash> TexCache<K> {
                     old.tex = tex;
                     old.backdrop = backdrop;
                     old.ink = ink;
+                    old.top_left_luma = top_left_luma;
                     old.bytes = bytes;
                     old.last_used = self.clock;
                 }
                 None => {
-                    self.resident.insert(key, Entry { tex, backdrop, ink, last_used: self.clock, bytes, drawn_frame: 0 });
+                    self.resident.insert(key, Entry { tex, backdrop, ink, top_left_luma, last_used: self.clock, bytes, drawn_frame: 0 });
                 }
             }
             n += 1;
@@ -1091,7 +1107,7 @@ impl<K: Copy + Eq + Hash> TexCache<K> {
         self.resident.get_mut(&k).map(|e| {
             e.last_used = clock;
             e.drawn_frame = frame;
-            Resident { tex: e.tex, backdrop: e.backdrop, ink: e.ink }
+            Resident { tex: e.tex, backdrop: e.backdrop, ink: e.ink, top_left_luma: e.top_left_luma }
         })
     }
 
@@ -1153,7 +1169,7 @@ mod tests {
     fn sized(k: u32, bytes: usize) -> PosterReady<u32> {
         PosterReady {
             key: k,
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; bytes].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; bytes].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         }
     }
 
@@ -1166,6 +1182,7 @@ mod tests {
                 rgba: vec![0; 16].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         }
     }
@@ -1178,8 +1195,9 @@ mod tests {
                 w: 1,
                 h: 1,
                 rgba: vec![0; bytes].into_boxed_slice(),
-                backdrop: Some(Box::new(Decoded { w: 1, h: 1, rgba: vec![0; copy].into_boxed_slice(), backdrop: None, ink: None })),
+                backdrop: Some(Box::new(Decoded { w: 1, h: 1, rgba: vec![0; copy].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None })),
                 ink: None,
+                top_left_luma: None,
             }),
         }
     }
@@ -1278,7 +1296,7 @@ mod tests {
         let old_cache = mutate_cache(|c| std::mem::replace(c, TexCache::with_budget(8, 32)));
         let image = |key, bytes| PosterReady {
             key: PosterKey(key),
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; bytes].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; bytes].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         };
         let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
         let mut present = Present::new();
@@ -1373,6 +1391,7 @@ mod tests {
                 rgba: vec![0; RESIDENCY_BYTES + 4].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         });
         c.accept(ready(2));
@@ -1567,7 +1586,7 @@ mod tests {
         let mut b = Budget::new();
         a.accept(PosterReady {
             key: 1,
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 2_000_000].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 2_000_000].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         b.begin_frame(0);
         let mut ph = PresentHandle(&mut present);
@@ -1588,11 +1607,11 @@ mod tests {
         let mut b = Budget::new();
         c.accept(PosterReady {
             key: 2,
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 400_000].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 400_000].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         c.accept(PosterReady {
             key: 3,
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 400_000].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 400_000].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         b.begin_frame(0);
         let mut ph = PresentHandle(&mut present);
@@ -1601,7 +1620,7 @@ mod tests {
 
         c.accept(PosterReady {
             key: 4,
-            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 2_000_000].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 1, h: 1, rgba: vec![0; 2_000_000].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         b.begin_frame(20_000);
         let mut ph = PresentHandle(&mut present);
@@ -1641,7 +1660,7 @@ mod tests {
         const FITS: usize = 17; // the ceiling holds one poster fewer than the screen draws
         let poster = |k: u32| PosterReady {
             key: k,
-            result: Ok(Decoded { w: 250, h: 375, rgba: vec![0; IMG].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 250, h: 375, rgba: vec![0; IMG].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         };
         let mut c: TexCache<u32> = TexCache::with_budget(64, FITS * IMG);
         let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
@@ -1726,6 +1745,7 @@ mod tests {
                 rgba: vec![0; 16].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         });
         note_queued(&mut b);
@@ -1777,6 +1797,7 @@ mod tests {
                 rgba: vec![0; 1280 * 720 * 4].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         };
         let mut c: TexCache<u32> = TexCache::new(8);
@@ -1864,7 +1885,7 @@ mod tests {
         budget.begin_frame(0);
         accept(PosterReady {
             key: PosterKey(7),
-            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         assert_eq!(prepare(&mut budget, &mut up, &mut PresentHandle(&mut present), || 0), 1);
 
@@ -1970,7 +1991,7 @@ mod tests {
         budget.begin_frame(0);
         accept(PosterReady {
             key: PosterKey(42),
-            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         });
         prepare(&mut budget, &mut up, &mut PresentHandle(&mut present), || 0);
 

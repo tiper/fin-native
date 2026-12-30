@@ -2151,13 +2151,15 @@ fn build_decoded(rgba: Box<[u8]>, w: c_int, h: c_int, derive: Option<Derive>) ->
     if rgba.len() != expected {
         return None;
     }
-    let picture = Decoded {
+    let mut picture = Decoded {
         w: w as u16,
         h: h as u16,
         rgba,
         backdrop: None,
         ink: None,
+        top_left_luma: None,
     };
+    picture.top_left_luma = plx_ui::art_fit::top_left_brand_luma(&picture);
     Some(match derive {
         Some(spec) => plx_ui::art_fit::attach_derived(picture, spec),
         None => picture,
@@ -3096,6 +3098,7 @@ mod tests {
                 rgba: vec![0; BYTES].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         };
         tex::accept(decoded(PosterKey(0)));
@@ -3233,7 +3236,7 @@ mod tests {
 
         let decoded = |key| PosterReady {
             key,
-            result: Ok(Decoded { w: 2, h: 2, rgba: vec![0; BYTES].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 2, h: 2, rgba: vec![0; BYTES].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         };
         let mut budget = plx_ui::frame::Budget::new();
         let mut present = plx_machine::present::Present::new();

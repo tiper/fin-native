@@ -5236,7 +5236,7 @@ mod preserve_drawn_tests {
     }
 
     fn decoded_16b() -> Decoded {
-        Decoded { w: 2, h: 2, rgba: vec![0; 16].into_boxed_slice(), backdrop: None, ink: None }
+        Decoded { w: 2, h: 2, rgba: vec![0; 16].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }
     }
 
     fn take_unresident() -> Vec<(PosterKey, bool)> {

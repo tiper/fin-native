@@ -61,6 +61,7 @@ mod hint_taught;
 mod recorder;
 mod window_activity;
 mod idle_art;
+pub(crate) mod idle_art_deck;
 mod exit;
 // `pub`, not `pub(crate)`, because `host` re-exports them: a `pub use` cannot re-export a binding the crate
 // only sees, and `app` itself is private, so this reaches no further than `host`.
