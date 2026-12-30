@@ -891,8 +891,13 @@ pub struct Stream {
     /// Delivery path — present ONLY on external/sidecar streams (a downloaded .srt has
     /// key=/library/streams/{id}; embedded container streams carry no key). The client
     /// renderer uses this to exclude sidecars from the embedded-subtitle mapping.
+    /// An [`extracted`](Self::extracted) track has a key too, and that mapping still counts it.
     #[serde(default)]
     pub key: String,
+    /// The container's own text track, keyed as the file its server extracts from it: drawn as a
+    /// sidecar, yet still one of the container's tracks. PMS extracts none, so it is never on the wire.
+    #[serde(skip)]
+    pub extracted: bool,
     #[serde(default)]
     pub codec: String,
     /// Video stream only: pixel dimensions as PMS reports them on the stream (present on Live TV
