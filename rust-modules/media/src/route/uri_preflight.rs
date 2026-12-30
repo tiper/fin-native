@@ -683,6 +683,9 @@ impl ResolvePort {
     /// See [`OriginalQualifier::carries_source_track_change`].
     pub fn carries_source_track_change(&self) -> bool { self.qualifier.carries_source_track_change() }
 
+    /// See [`OriginalQualifier::carries_client_subtitle`].
+    pub fn carries_client_subtitle(&self) -> bool { self.qualifier.carries_client_subtitle() }
+
     /// Whether even attempting a PMS candidate could produce a URI offer. This is only a
     /// preflight cost gate; it never qualifies a source or promises release.
     pub fn could_qualify_pms(&self) -> bool {

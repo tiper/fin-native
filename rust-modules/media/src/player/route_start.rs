@@ -149,6 +149,18 @@ pub fn start_bufferfeed_tracked(ps: &mut crate::route::PlaybackSession, pa: &mut
                 log("start_bufferfeed: already running (no-op)");
                 return BufferfeedStartOutcome::AlreadyRunning;
             }
+            crate::route::LiveEngineStartRelation::Conflict(ticket)
+                if ps.feed_reconfigure_retires(existing) =>
+            {
+                if !teardown_feed_for_reconfigure(ps, pa) {
+                    let _ = crate::route::abort_route_start(
+                        ticket,
+                        crate::route::RouteStartResult::StartFailed,
+                    );
+                    return BufferfeedStartOutcome::Failed;
+                }
+                return start_bufferfeed_for(ps, pa, ticket);
+            }
             crate::route::LiveEngineStartRelation::Conflict(ticket) => {
                 log("start_bufferfeed: live Engine belongs to another Load attempt");
                 let _ = crate::route::abort_route_start(
@@ -458,9 +470,11 @@ fn start_bufferfeed_prepared(
     // `ResumeInitial` that opens the feed gate and lets the Initial prime fire).
     let start_paused = feed_start_paused(ps);
     // The physical hold: the feed gate's state before this start (captured before the commit
-    // below mutates it). A claim landing paused the transport for its flight, so even a playing
-    // viewer's fresh stream is held here for its Initial prime, though its goal is to play.
-    let physical_hold = ps.readout().paused();
+    // below mutates it), or `start_paused` when a paused reconfigure/open starts after a
+    // transport reset. A claim landing paused the transport for its flight, so even a playing
+    // viewer's fresh stream is held here for its Initial prime, though its goal is to play; a
+    // paused reconfigure must also arm `user_held` so a subsequent Play queues `ResumeInitial`.
+    let physical_hold = ps.readout().paused() || start_paused;
     // Publish the session's offered rate and the pause goal to the native Load. A refused start
     // puts both back (the wrappers around this fn): a failed candidate cannot change the outgoing
     // attempt's offer or its Feed mailbox.
@@ -887,6 +901,57 @@ pub fn stop_for_replacement(ps: &mut crate::route::PlaybackSession, pa: &mut sup
     }
     teardown(ps, pa, Teardown::Stop(StopKind::Replacement), plx_playback_contract::StopReason::Stop);
     true
+}
+
+fn teardown_feed_for_reconfigure(
+    ps: &mut crate::route::PlaybackSession,
+    pa: &mut super::adapter::PlayerAdapter,
+) -> bool {
+    log("start_bufferfeed: retiring active Feed attempt for viewer reconfigure");
+    teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace);
+    let retired = pa.active_feed_attempt().is_none();
+    if retired {
+        // `Teardown::Reload` skips `scrobble_stop` and preserves `play_verdict` /
+        // `reconfigure_pause_goal`, but intentionally preserves Feed's `paused` and
+        // `seek_preroll` flags. Reset Feed transport here so stale pause/preroll state cannot
+        // survive across a URI session or into a later Feed open (where `reconfigure_pause_goal`
+        // already owns the viewer's pause target).
+        pa.reset_session(ResetScope::Stop, &mut || SHARED.reset_session());
+        stop_transport(ps);
+        super::claim_hold::clear();
+        ps.clear_feed_reconfigure_retire();
+    }
+    retired
+}
+
+/// Retire an active Feed attempt when an accepted `ViewerReconfigure` has landed a replacement
+/// route (including after a declined/expired URI offer retried on Feed). Calling this before
+/// `begin_resume` keeps `ResetScope::Reload` from clearing `ArmOpen` or a transcode rebase when
+/// the replacement also runs on Feed.
+pub fn retire_feed_for_reconfigure(
+    ps: &mut crate::route::PlaybackSession,
+    pa: &mut super::adapter::PlayerAdapter,
+) -> bool {
+    let Some(existing) = pa.active_feed_attempt() else {
+        return false;
+    };
+    if !ps.feed_reconfigure_retires(existing) {
+        return false;
+    }
+    let ready = match crate::route::classify_live_engine_start(existing) {
+        crate::route::LiveEngineStartRelation::Conflict(_) => true,
+        // An unplayable/refused landing (ControlPhase::Idle) or an exhausted declined-URI retry
+        // (ControlPhase::Failed) has already run `apply_plan` and retired PMS resources: tear
+        // down the dead Feed engine so it does not keep running behind the Error screen.
+        crate::route::LiveEngineStartRelation::NoPendingRoute => {
+            ps.feed_reconfigure_resources_retired() && !crate::route::play_pending()
+        }
+        crate::route::LiveEngineStartRelation::CurrentAttempt => false,
+    };
+    if !ready {
+        return false;
+    }
+    teardown_feed_for_reconfigure(ps, pa)
 }
 
 /// The per-frame door of a server stop, for whichever backend plays: when the server has ended
@@ -1411,8 +1476,12 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
     let for_reload = how.is_reload();
     engine::clear_failed_engine_release_arm();
     pa.cancel_uri_recovery(ps);
-    // A stop that is not a park ends a restore owed to a parked URI original (a Back while it re-resolves).
-    if !for_reload { pa.clear_uri_restore(); }
+    // A stop that is not a park ends a restore owed to a parked URI original (a Back while it re-resolves)
+    // and clears any pending Feed reconfigure retirement marker.
+    if !for_reload {
+        pa.clear_uri_restore();
+        ps.clear_feed_reconfigure_retire();
+    }
     if let Some(route_attempt) = pa.active_uri_attempt() {
         let at = pa.backend_tick();
         let _ = pa.backend_send_at(ps, plx_playback_contract::Intent::Stop {

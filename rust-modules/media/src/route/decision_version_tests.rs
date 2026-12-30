@@ -237,6 +237,7 @@ fn a_version_picked_by_hand_is_judged_on_its_video_bitrate() {
 fn retry_holding(part_id: i64, audio_sid: i64, sub_sid: i64) -> RetryContext {
     RetryContext {
         direct_play_mode: DirectPlayMode::Auto,
+        uri_engine: plx_plex::plex::session::UriEngine::Off,
         resume_ns: 0,
         candidate_purpose: CandidatePurpose::ReopenCurrent,
         selection: Some(HeldSelection {
