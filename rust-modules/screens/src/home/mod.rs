@@ -5080,3 +5080,6 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
         self.hover
     }
 }
+
+mod idle_art;
+pub use idle_art::{draw_dvd, IdleSlides};

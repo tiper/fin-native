@@ -2167,6 +2167,10 @@ fn pdf_proposal_facts_keep_air_on_both_sides_of_each_dot() {
         let right = pair[0].at.x + m.width_str(&pair[0].text, theme::size::CAPTION, false);
         assert!((pair[1].at.x - right - theme::space::SM).abs() < 0.01);
     }
+    for dot in [&runs[1], &runs[3]] {
+        assert_eq!(dot.ink, theme::TEXT_SEPARATOR);
+        assert!(dot.ink[3] >= theme::hero::INK_READING[3], "small dots need at least reading contrast");
+    }
     assert_eq!(runs[2].ink, theme::TEXT_PRIMARY);
     assert_eq!(runs[4].ink, theme::TEXT_SECONDARY);
 }
@@ -2537,11 +2541,8 @@ pub fn hairline_in(p: Painter, x: f32, y: f32, w: f32, ink: [f32; 4]) {
 /// that fits chips into a room) or that bolds the parts, or continues another run, sets those here.
 ///
 /// **Empty parts are ABSENT, not blank**: a run with no content contributes neither a draw nor a
-/// separator, so a person with no birthplace gets "Actor · 1987" and never "Actor · 1987 · ". That
-/// is the whole reason this is a component and not a `join(" · ")` — the dot is a *different ink*
-/// from the runs it divides ([`theme::TEXT_SEPARATOR`], .45 of the words' own, which is what every
-/// mock in the design project sets a separator to). A dot sharing the ink of the words either side
-/// JOINS them instead of punctuating them, and one `p.text` call cannot express the difference.
+/// separator, so a person with no birthplace gets "Actor · 1987" and never "Actor · 1987 · ".
+/// Drawing dots separately preserves their contrast when the surrounding words are dimmed.
 ///
 /// The cells (parts and dots) stand where the shared [`crate::hstack::HStack`] puts them, `pad`
 /// apart. Their widths are the [`Self::measured`] capability's when it is set, else what each

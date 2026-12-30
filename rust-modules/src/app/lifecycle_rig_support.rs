@@ -32,6 +32,8 @@ pub(crate) fn app_on(platform: &'static crate::app::platform::Platform) -> App {
         motion_defer_uploads: false,
         platform,
         last_input: Default::default(),
+        idle_art: Default::default(),
+        idle_assets: Default::default(),
         loop_t: Default::default(),
         iters_ct: Default::default(),
         loop_shown: Default::default(),

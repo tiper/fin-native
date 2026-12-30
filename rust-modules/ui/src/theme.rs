@@ -165,16 +165,10 @@ pub const SORT_VALUE_INK: [f32; 4] = with_a(WHITE, 0.80);
 /// "Never" under Date viewed and Plays for something nobody played. White at 50%, a step below
 /// [`SORT_VALUE_INK`] so the gap reads as absence.
 pub const SORT_VALUE_MISSING_INK: [f32; 4] = with_a(WHITE, 0.50);
-/// The `·` between fine-print facts, and **only** that — a step below the words it separates.
-/// Both mocks set every separator dot `opacity:.45` against the run around it, and the reason is
-/// worth keeping: a dot at the full ink of its neighbours joins the list instead of punctuating
-/// it, so a three-fact row reads as five things. Derived from [`TEXT_TERTIARY`] rather than
-/// spelled out, because it is that ink quietened, not a colour of its own.
-///
-/// Only reachable where the separator is its OWN draw run. A dot baked into a joined string
-/// (`"a   ·   b"`) is one run at one colour by construction; those are unchanged, and converting
-/// them is a per-site decision about whether the extra draw call is worth it.
-pub const TEXT_SEPARATOR: [f32; 4] = with_a(TEXT_TERTIARY, 0.45);
+/// A small separator covers few pixels after TV scaling. Keep it legible over artwork
+/// and let the surrounding space distinguish it from the words. Joined labels already
+/// draw their dots at the same contrast as the surrounding text.
+pub const TEXT_SEPARATOR: [f32; 4] = with_a(WHITE, 0.90);
 
 /// **The ink a control shows when it has reached a hard limit** — the Timing capsule's chevron on
 /// the side already at its range's edge (`appkit::timing_capsule`, plan `subtitle-menu-capsule` §4,

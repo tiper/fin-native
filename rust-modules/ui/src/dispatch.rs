@@ -732,7 +732,7 @@ pub trait Rig<H: Host> {
     /// surface owns the member (the chrome pass leaves it out for all of them), so it must paint.
     fn lift_bar_member(&mut self, _elem: H::Elem, _presented: super::screen::NavPresentation,
         _material: Option<plx_gfx::gfx::GlassFace>, _ground: &super::underlay::UnderlayField) {}
-    /// Coexistence adapter for a legacy overlay which freezes an owned host (phase 10 retirement).
+    /// A covering presentation can pause page and surface ticks and preparation while results still land.
     fn page_updates(&self) -> bool { true }
     /// The application lifts its legacy host-cache cull before drawing an owned surface.
     fn surface_scope(&mut self) -> Option<super::popover::host::Live> { None }
@@ -1953,9 +1953,14 @@ where
                 fx: Fx::Deliver(owner, delivery),
             });
         }
-        let page_active = host_update == HostUpdate::Live && rig.page_updates();
+        let updates = rig.page_updates();
+        let page_active = host_update == HostUpdate::Live && updates;
         let held_tick = Tick { dt_us: 0, ..tick };
-        let bodies = page_bodies.iter().map(|&id| (id, false)).filter(|_| page_active).chain(surface_bodies);
+        let bodies = page_bodies
+            .iter()
+            .map(|&id| (id, false))
+            .filter(|_| page_active)
+            .chain(surface_bodies.into_iter().filter(|_| updates));
         for (id, held) in bodies {
             report.ticked.push(id);
             let t = if held { held_tick } else { tick };
@@ -2299,8 +2304,10 @@ where
         let parts = self.parts(tick);
         {
             let Dispatcher { nav, input, budget, .. } = self;
+            let updates = rig.page_updates();
+            let prepare_page = host_render == HostRender::Live && updates;
             let Split { views, measure, .. } = rig.split();
-            if host_render == HostRender::Live {
+            if prepare_page {
                 let beneath = nav.tabs.stack.top().and_then(|e| nav.tabs.stack.beneath_id(e.id));
                 if let Some(e) = nav.tabs.stack.top_mut() {
                     let page_cx = parts.page_cx::<H>(views, measure, e.id,
@@ -2310,12 +2317,14 @@ where
                     }
                 }
             }
-            for s in &mut nav.modals.surfaces {
-                if let Some(inst) = s.entry.inst.as_mut() {
-                    let mut surface_cx = parts.cx::<H>(views, measure);
-                    surface_cx.owner = InputOwner::Entry(s.entry.id);
-                    surface_cx.focus = input.engine.read(surface_cx.owner);
-                    inst.screen.prepare(budget, &surface_cx);
+            if updates {
+                for s in &mut nav.modals.surfaces {
+                    if let Some(inst) = s.entry.inst.as_mut() {
+                        let mut surface_cx = parts.cx::<H>(views, measure);
+                        surface_cx.owner = InputOwner::Entry(s.entry.id);
+                        surface_cx.focus = input.engine.read(surface_cx.owner);
+                        inst.screen.prepare(budget, &surface_cx);
+                    }
                 }
             }
         }

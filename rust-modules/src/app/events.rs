@@ -211,10 +211,7 @@ impl KeyPress {
         KeyPress::new(action_of(sym, wcode), edge, Some(RawKey { sym, wcode }))
     }
 
-    /// What the press means. Read by the tests only for now: the loop's ladder reads [`pair`](Self::pair),
-    /// which every platform's press has, and the screens that move onto the action (W5d) make this
-    /// a production accessor then.
-    #[cfg(test)]
+    /// Semantic action shared by hosted and raw key events.
     pub(crate) fn action(&self) -> Option<Action> {
         self.action
     }

@@ -11753,7 +11753,7 @@ class FpsMock(unittest.TestCase):
                                  *self.PAGING_SURFACES,
                                  "library-shelves-deep", "library-burst", "library-hold",
                                  "library-recommended", "library-recommended-idle",
-                                 "hero-pong", "grid-pong", "home-idle", "home-deck-fade-idle", "item-menu", "library-scroll",
+                                 "hero-pong", "grid-pong", "home-idle-art", "home-idle-black", "home-idle", "home-deck-fade-idle", "item-menu", "library-scroll",
                                  "library-idle", "collection-page", "person-page", "search-type",
                                  "show-detail", "home-hold", "collection-hold", "home-tap",
                                  "collection-tap", "watchlist-idle", "catalog-idle",
