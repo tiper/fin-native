@@ -692,12 +692,12 @@ mod tests {
         assert!(reprove(&saved(lan), "another", |_| answers("another"), |_, _| Ok(())).is_none(), "not saved");
     }
 
-    /// The grant is asked for only where the build's policy refuses the origin, and never over the
-    /// person's own refusal.
     /// The boot's re-proof asks again, under a fresh capture, when its own was made before the
     /// network settled; a refusal that is not staleness is final and asks nothing.
     #[test]
     fn a_saved_servers_stale_grant_is_asked_for_again_under_a_fresh_capture() {
+        let _serial = plx_base::testlock::serial();
+        grant::reset_for_test();
         let lan = Origin::http("192.168.1.20", 8096);
         let allowed = PlaintextAsk::undecided().with(SERVER, PlaintextChoice::Allowed);
         let minted = std::cell::Cell::new(0);
@@ -728,8 +728,12 @@ mod tests {
         assert!(capture_again(ACCOUNT_MARKER, &sink(false)).is_none());
     }
 
+    /// The grant is asked for only where the build's policy refuses the origin, and never over the
+    /// person's own refusal.
     #[test]
     fn a_plaintext_server_is_granted_unless_the_person_turned_it_off() {
+        let _serial = plx_base::testlock::serial();
+        grant::reset_for_test();
         let lan = Origin::http("192.168.1.20", 8096);
         let allowed = PlaintextAsk::undecided().with(SERVER, PlaintextChoice::Allowed);
         let minted = std::cell::Cell::new(0);
