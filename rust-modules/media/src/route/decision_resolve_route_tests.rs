@@ -4317,38 +4317,45 @@ fn experimental_leaves_a_dolby_vision_mkv_on_standard_where_the_tv_reads_no_dolb
     assert!(resolve(1, true).uri_original.is_some(), "a set whose Matroska demuxer reads Dolby Vision is offered it");
 }
 
-/// A Profile 7 Feed converts plays as Dolby Vision only on Standard: the TV's own pipeline shows its
-/// base layer whatever the container or firmware, so it stays on Standard even where Matroska
-/// Dolby Vision is read.
+/// A Profile 7 Feed converts plays as Dolby Vision only on Standard where the table has no `TRUEHD` row
+/// (LG's own demuxers show its base layer, even where Matroska Dolby Vision is read) and, with the row,
+/// before webOS 10.3, in MP4 as in MKV.
 #[test]
 #[cfg(feature = "devtriggers")]
 fn experimental_leaves_a_profile_7_feed_converts_on_standard() {
     use plx_plex::plex::session::UriEngine;
     let p7 = plx_data::metadata::Dovi { present: true, profile: 7, bl_compat: 6, el_present: true,
         ..plx_data::metadata::Dovi::NONE };
-    let (plan, _) = uri_engine_resolve("uri-optin-p7", UriEngine::On, 2, MDE_DIRECTPLAY,
-        vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, item| {
-            env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
-            env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
-            std::sync::Arc::make_mut(&mut env.caps).dv_matroska = true;
-            item.dovi = p7;
-        });
-    assert!(p7.converts_to_p81() && plan.src_dv_decision.presentation.declared().is_some(),
-        "the premise: Feed converts it and Standard declares it");
-    assert!(plan.uri_original.is_none());
-    assert_eq!(plan.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer));
+    const MP4: &str = "/library/parts/36013/1/file.mp4";
+    for (part, tag, from_10_3, truehd_row) in [(COLD_PART, "uri-optin-p7-mkv", true, false),
+        (MP4, "uri-optin-p7-mp4", true, false), (COLD_PART, "uri-optin-p7-mkv-old", false, true),
+        (MP4, "uri-optin-p7-mp4-old", false, true)] {
+        let (plan, _) = uri_engine_part_resolve(part, tag, UriEngine::On, 2, MDE_DIRECTPLAY,
+            vec![cold_track(1, "ac3", "eng", true, "")], "ac3", |env, item| {
+                env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
+                env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
+                let caps = std::sync::Arc::make_mut(&mut env.caps);
+                caps.dv_matroska = from_10_3;
+                if truehd_row { caps.audio_channels.insert("truehd".into(), 8); }
+                item.dovi = p7;
+            });
+        assert!(p7.converts_to_p81() && plan.src_dv_decision.presentation.declared().is_some(),
+            "the premise: Feed converts it and Standard declares it ({tag})");
+        assert!(plan.uri_original.is_none(), "{tag}");
+        assert_eq!(plan.uri_decline, Some(crate::route::uri_preflight::UriDecline::DolbyVisionBaseLayer), "{tag}");
+    }
 }
 
-/// On a set with a `TRUEHD` row its Matroska demuxer may be the patched one that carries Profile 7, so the
-/// file is offered, but only as Dolby Vision: the driver holds the play to what the service reports. A
+/// On a set with a `TRUEHD` row the demuxers may be the patched ones that carry Profile 7, so an MKV or an
+/// MP4 is offered, but only as Dolby Vision: the driver holds the play to what the service reports. A
 /// Profile 8 needs no such condition.
 #[test]
 #[cfg(feature = "devtriggers")]
-fn experimental_offers_a_profile_7_mkv_as_dolby_vision_only_where_the_demuxer_may_be_patched() {
+fn experimental_offers_a_profile_7_as_dolby_vision_only_where_the_demuxer_may_be_patched() {
     use plx_plex::plex::session::UriEngine;
     let p7 = plx_data::metadata::Dovi { present: true, profile: 7, bl_compat: 6, el_present: true,
         ..plx_data::metadata::Dovi::NONE };
-    let resolve = |tag, dovi| uri_engine_resolve(tag, UriEngine::On, 1, MDE_DIRECTPLAY,
+    let resolve = |part, tag, dovi| uri_engine_part_resolve(part, tag, UriEngine::On, 1, MDE_DIRECTPLAY,
         vec![cold_track(1, "truehd", "eng", true, "")], "truehd", |env, item| {
             env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
             env.dolby_vision_mode = plx_plex::plex::session::DolbyVisionMode::Auto;
@@ -4357,10 +4364,13 @@ fn experimental_offers_a_profile_7_mkv_as_dolby_vision_only_where_the_demuxer_ma
             caps.audio_channels.insert("truehd".into(), 8);
             item.dovi = dovi;
         }).0;
-    let seven = resolve("uri-optin-p7-patched", p7);
-    assert_eq!(seven.uri_decline, None);
-    assert!(seven.uri_original.as_ref().expect("offered").source.dolby_vision_expected());
-    let eight = resolve("uri-optin-p8-truehd", p8());
+    for (part, tag) in [(COLD_PART, "uri-optin-p7-mkv-patched"),
+        ("/library/parts/36013/1/file.mp4", "uri-optin-p7-mp4-patched")] {
+        let seven = resolve(part, tag, p7);
+        assert_eq!(seven.uri_decline, None, "{part}");
+        assert!(seven.uri_original.as_ref().expect("offered").source.dolby_vision_expected(), "{part}");
+    }
+    let eight = resolve(COLD_PART, "uri-optin-p8-truehd", p8());
     assert!(!eight.uri_original.as_ref().expect("offered").source.dolby_vision_expected());
 }
 

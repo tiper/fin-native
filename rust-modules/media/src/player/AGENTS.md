@@ -69,7 +69,7 @@ Profile 5 file on a set without Dolby Vision, an audio track only the app decode
 and a container Standard hands the server to remux (anything but .mkv/.mp4/.m4v) play exactly as in Standard.
 The gate is Standard's own verdicts for the video, Dolby Vision, audio and container, plus two checks of the
 TV's pipeline: an original Standard plays as Dolby Vision is declined where the TV's own demuxer would show
-only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, unless an MKV on a set whose demuxer may be patched, which
+only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, unless on a webOS 10.3+ set whose demuxers may be patched, which
 `OriginalRequest::dolby_vision_expected` holds to the reported `hdrType`; or an MKV before webOS 10.3),
 and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
 which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /

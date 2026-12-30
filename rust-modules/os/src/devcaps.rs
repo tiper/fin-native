@@ -1095,10 +1095,11 @@ impl Caps {
         self.supports_channels(codec, channels, false)
     }
 
-    /// Whether the set's own player MAY carry a Profile 7 MKV to the picture as Dolby Vision. LG's Matroska
-    /// demuxer shows one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces it with one that
+    /// Whether the set's own player MAY carry a Profile 7 MKV or MP4 to the picture as Dolby Vision. LG's
+    /// demuxers show one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces them with ones that
     /// can, but the viewer can switch that part off and its marker is outside the app's jail. So this is only
-    /// a reason to try: the URI engine holds the play to what the service then reports.
+    /// a reason to try: the URI engine holds the play to what the service then reports. `dv_matroska` stands
+    /// for webOS 10.3 here, MP4 included: no patched set before it has been tried.
     pub fn player_may_carry_dv_p7(&self) -> bool {
         self.dv_matroska && self.table_truehd_channels().is_some()
     }
@@ -3600,6 +3601,8 @@ mod tests {
         let in_app = parse(REAL).unwrap().with_app_lossy();
         assert!(in_app.audio_channels.contains_key("truehd") && !in_app.player_decodes_truehd("truehd", 8));
         assert!(!Caps { dv_matroska: true, ..in_app }.player_may_carry_dv_p7());
+        assert!(!Caps { dv_matroska: false, ..truehd.clone() }.player_may_carry_dv_p7(), "before webOS 10.3");
+        assert!(Caps { dv_matroska: true, ..truehd }.player_may_carry_dv_p7());
 
         let files = Files {
             read: |path| match path {
