@@ -324,9 +324,92 @@ pub fn ink_of(d: &Decoded) -> Option<Ink> {
     })
 }
 
+/// Summarized Rec.709 relative luminance (`0..=255`, corresponding to linear `0.0..=1.0`) of an
+/// artwork's top-left brand zone, computed once on the decode worker thread ([`top_left_brand_luma`]).
+/// The screensaver reads this to choose a light-ground or dark-ground wordmark and whether a subtle
+/// corner scrim is needed behind bright highlights, without main-thread pixel readback or a second
+/// texture cache entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RegionLuma {
+    /// Mean Rec.709 linear luminance across the sampled region (`0..=255`).
+    pub mean: u8,
+    /// 25th percentile luminance (`0..=255`): stays high only on predominantly light scenes.
+    pub p25: u8,
+    /// 90th percentile luminance (`0..=255`): rises when a bright highlight cuts through a mixed scene.
+    pub p90: u8,
+}
+
+impl RegionLuma {
+    #[inline]
+    pub fn mean_f32(self) -> f32 {
+        self.mean as f32 / 255.0
+    }
+    #[inline]
+    pub fn p25_f32(self) -> f32 {
+        self.p25 as f32 / 255.0
+    }
+    #[inline]
+    pub fn p90_f32(self) -> f32 {
+        self.p90 as f32 / 255.0
+    }
+}
+
+/// Sample a `16 x 8` grid over the cover-fitted top-left brand zone of a decoded artwork (`16:9`
+/// screen space `[0.06..0.18, 0.06..0.17]`, covering the screensaver's wordmark across its Ken Burns
+/// pan) and return its Rec.709 relative luminance distribution. Returns `None` for empty/short
+/// buffers or tiny thumbnails under `32 x 32`.
+pub fn top_left_brand_luma(d: &Decoded) -> Option<RegionLuma> {
+    let (w, h) = (d.w as usize, d.h as usize);
+    if w < 32 || h < 32 || d.rgba.len() < w * h * 4 {
+        return None;
+    }
+    const COLS: usize = 16;
+    const ROWS: usize = 8;
+    const SCREEN_ASPECT: f32 = 16.0 / 9.0;
+    // Map 16:9 cover-fitted screen coordinates into source texture UVs.
+    let src_aspect = w as f32 / h as f32;
+    let (u_scale, u_off, v_scale, v_off) = if src_aspect > SCREEN_ASPECT {
+        let s = SCREEN_ASPECT / src_aspect;
+        (s, (1.0 - s) * 0.5, 1.0, 0.0)
+    } else {
+        let s = src_aspect / SCREEN_ASPECT;
+        (1.0, 0.0, s, (1.0 - s) * 0.5)
+    };
+    let u0 = u_off + 0.06 * u_scale;
+    let u1 = u_off + 0.18 * u_scale;
+    let v0 = v_off + 0.06 * v_scale;
+    let v1 = v_off + 0.17 * v_scale;
+    let mut samples = [0u8; COLS * ROWS];
+    let mut sum: u32 = 0;
+    let mut idx = 0;
+    for ry in 0..ROWS {
+        let vf = v0 + (v1 - v0) * ((ry as f32 + 0.5) / ROWS as f32);
+        let py = ((vf * h as f32) as usize).min(h - 1);
+        let row_off = py * w * 4;
+        for rx in 0..COLS {
+            let uf = u0 + (u1 - u0) * ((rx as f32 + 0.5) / COLS as f32);
+            let px = ((uf * w as f32) as usize).min(w - 1);
+            let base = row_off + px * 4;
+            let y = 0.2126 * plx_gfx::gfx::lin(d.rgba[base] as f32 / 255.0)
+                + 0.7152 * plx_gfx::gfx::lin(d.rgba[base + 1] as f32 / 255.0)
+                + 0.0722 * plx_gfx::gfx::lin(d.rgba[base + 2] as f32 / 255.0);
+            let q = (y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            samples[idx] = q;
+            sum += q as u32;
+            idx += 1;
+        }
+    }
+    samples.sort_unstable();
+    Some(RegionLuma {
+        mean: ((sum + (samples.len() as u32 / 2)) / samples.len() as u32) as u8,
+        p25: samples[samples.len() / 4],
+        p90: samples[(samples.len() * 9) / 10],
+    })
+}
+
 /// The one-texel copy that is a flat `ground`: what a picture with transparency is contained on.
 fn ground_copy(ground: [u8; 3]) -> Decoded {
-    Decoded { w: 1, h: 1, rgba: Box::new([ground[0], ground[1], ground[2], 255]), backdrop: None, ink: None }
+    Decoded { w: 1, h: 1, rgba: Box::new([ground[0], ground[1], ground[2], 255]), backdrop: None, ink: None, top_left_luma: None }
 }
 
 /// `picture` with what `derive` asks for. A copy ([`Derive::Copy`]), when the picture gets one
@@ -405,7 +488,7 @@ pub fn backdrop_of(d: &Decoded, short: usize, dim: u8) -> Option<Decoded> {
             rgba.push(255);
         }
     }
-    Some(Decoded { w: bw as u16, h: bh as u16, rgba: rgba.into_boxed_slice(), backdrop: None, ink: None })
+    Some(Decoded { w: bw as u16, h: bh as u16, rgba: rgba.into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None })
 }
 
 #[cfg(test)]
@@ -422,7 +505,7 @@ mod tests {
     fn px(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Decoded {
         let mut v = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h { for x in 0..w { v.extend_from_slice(&f(x, y)); } }
-        Decoded { w: w as u16, h: h as u16, rgba: v.into_boxed_slice(), backdrop: None, ink: None }
+        Decoded { w: w as u16, h: h as u16, rgba: v.into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }
     }
 
     #[test]
@@ -666,5 +749,19 @@ mod tests {
         assert_eq!(row(15)[2], dimmed(255.0), "far right stays blue");
         let (a, b) = (row(7), row(8));
         assert!(a[0] > 0 && a[2] > 0 && b[0] > 0 && b[2] > 0, "the edge is smeared across texels: {a:?} {b:?}");
+    }
+
+    #[test]
+    fn top_left_brand_luma_distinguishes_dark_light_and_split_zones() {
+        assert_eq!(top_left_brand_luma(&px(16, 16, |_, _| [255, 255, 255, 255])), None);
+        let dark = top_left_brand_luma(&px(160, 90, |_, _| [16, 18, 24, 255])).unwrap();
+        assert!(dark.mean < 10 && dark.p90 < 10, "dark scene: {dark:?}");
+        let bright = top_left_brand_luma(&px(160, 90, |_, _| [240, 242, 245, 255])).unwrap();
+        assert!(bright.mean > 220 && bright.p25 > 220, "bright scene: {bright:?}");
+        // Split across x = 12% of width (middle of the [0.06..0.18] brand zone): left white, right black.
+        let split = top_left_brand_luma(&px(200, 112, |x, _| {
+            if x < 24 { [245, 245, 245, 255] } else { [15, 15, 15, 255] }
+        })).unwrap();
+        assert!(split.p25 < 10 && split.p90 > 220, "split scene keeps low p25 and high p90: {split:?}");
     }
 }

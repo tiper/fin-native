@@ -1461,10 +1461,10 @@ worktree_reason() {
 derived_output() {
   case "$1" in
     rust-modules/target*) ;;                                    # every feature set's cargo target dir
-    vendor/ffmpeg-*|vendor/sentry-native-*|vendor/libass-*|vendor/downloads|vendor/nanosvg|vendor/vendor) ;;
+    vendor/ffmpeg-*|vendor/sentry-native-*|vendor/libass-*|vendor/downloads|vendor/fel|vendor/nanosvg|vendor/vendor) ;;
     pkg/plxnative|pkg/plxnative-storage|pkg/plxnative-stackwalk|pkg/plxnative.debug|pkg/threadprobe) ;;
     pkg/mali-irq-sample|pkg/sockprobe|pkg/logmprobe) ;;
-    pkg/*.ipk|pkg/ipk.sha256|pkg/lib*-plx.so.*|pkg/libass-plx-host.so.0*|pkg/libass-plx.0.dylib.*.new) ;;
+    pkg/*.ipk|pkg/ipk.sha256|pkg/libgstdovifel.so|pkg/lib*-plx.so.*|pkg/libass-plx-host.so.0*|pkg/libass-plx.0.dylib.*.new) ;;
     pkg/*.dylib|pkg/symbols|pkg/.ffabi-ok|pkg/.ffabi-host-ok|pkg/.build-config|pkg/.config-local-stamp) ;;
     pkg/.flavor|pkg/Plyn.app|pkg/Plyn-*|pkg/PlxNative.app|pkg/PlxNative-*|pkg/*.link.*|pkg/link-evidence) ;;
     ipkroot/*.tar.gz|ipkroot/debian-binary|ipkroot/data/usr|stub/*.so|*.o) ;;

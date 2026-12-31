@@ -839,6 +839,30 @@
       "comment": "An INSTRUMENT, not a regression gate: library-burst's sibling for a LONG held scroll. Same mock block (1000 movies, synthetic only), triggers, printing and grading as library-burst (see its comment; `./tests/run.py --fps --mock --filter library-hold`), but the walk is 3 bursts of 16 Downs 125 ms apart (2 s of held-key scroll, 16 rows deep per burst, 48 rows down in all of the 166-row grid) each followed by 2 s of rest, then 3 bursts of 16 Ups back. It shows how many LOADING (placeholder) poster tiles a viewer sees when a held Down key outruns the posters, and what the rest after each hold recovers. The prelude is unchanged (`extra_rows` (2) Downs from the page header into the grid (the Library page mounts no shelves and logs no `libhubs` landing, so `walk.reach` lands the walk on its first `focus route=library` fingerprint), a rest); the walk is 3 + 96 keys, about 23.5 s from first press to last. Measured on the television (two runs each): 35,850 / 35,592 placeholder tile-frames with no lookahead and the old decline, 31,478 / 32,299 with lookahead alone, 4,168 / 4,362 with both (the shipping default). The placeholder tally, grading and dev triggers are library-burst's (`--extra-trigger plxnative-lookahead=0` and `--extra-trigger plxnative-cardspeed=120` pass through: the baseline without the lookahead, and the old moving-card decline). run_secs covers the walk's worst case plus the 10 s launch wait (tests hold it to that)."
     },
     {
+      "name": "home-idle-art",
+      "tier": "ui",
+      "route": "home",
+      "loop_floor": 30,
+      "fps_floor": 30,
+      "run_secs": 150,
+      "warmup_s": 125,
+      "mock": {},
+      "triggers": { "plxnative-heroidx": 0 },
+      "comment": "Leave Home untouched through the two-minute timer. Sample two full slides including their dissolves."
+    },
+    {
+      "name": "home-idle-black",
+      "tier": "ui",
+      "route": "home",
+      "loop_floor": 30,
+      "fps_floor": 30,
+      "run_secs": 630,
+      "warmup_s": 605,
+      "mock": {},
+      "triggers": { "plxnative-heroidx": 0 },
+      "comment": "Leave the carousel free to rotate. After ten minutes the dark screen animates the bouncing DVD logo."
+    },
+    {
       "name": "home-idle",
       "tier": "ui",
       "route": "home",

@@ -50,7 +50,8 @@ workers stop claiming requests when combined decoded and pending-upload pixels r
 on low-RAM sets reporting `MemTotal < 1.5 GiB`, e.g. 1 GiB webOS TV Lite sets); already active
 decodes can temporarily exceed this admission threshold. On Linux, disk cache reads issue
 `POSIX_FADV_DONTNEED` immediately, and writes kick off async writeback and re-issue
-`POSIX_FADV_DONTNEED` over a bounded ring of recently written descriptors once writeback settles so
+`POSIX_FADV_DONTNEED` over a bounded ring of recently written descriptors (both as new writes age
+older descriptors out and via an idle retry after 2 s when writes stop) so
 compressed artwork files do not compete with the app and compositor for anonymous RAM on
 `swappiness=100` swap systems. If the GPU evicts an image while its source slot survives, the next draw requests its
 pixels again through the same disk-first path, subject to the source's residency backoff (a card is

@@ -90,6 +90,7 @@ pub trait Transition {
     fn freezes_page(&self) -> bool { false }
     fn expand_from(&mut self, _origin: Rect) {}
     fn restore_opener(&mut self, _origin: Rect) {}
+    fn update_origin(&mut self, _origin: Rect) {}
     fn portrait_to(&mut self, _target: Rect) {}
     fn request_pop(&mut self, continuous: bool) { self.request(continuous); }
     fn expansion(&self) -> Option<Expansion> { None }
@@ -194,6 +195,13 @@ pub struct Expansion {
 // can total only 83 ms, so a fractional boundary would waste the sixth.
 const LIFT_MS: f32 = 82.0;
 const OPEN_MS: f32 = 244.0;
+/// Portrait transitions finish fading out the person profile at this normalized progress and
+/// begin fading in the detail page below it; committing Back here captures full-resolution
+/// detail pixels before any pixel of it is revealed, avoiding the quarter-scale shelf fallback.
+const PORTRAIT_FLOOR_U: f32 = 0.68;
+const PORTRAIT_FLOOR_MS: f32 = PORTRAIT_FLOOR_U * (LIFT_MS + OPEN_MS);
+/// Smoothstep reveal duration (ms) when a late detail backdrop arrives over the blurred opener.
+pub const BACKDROP_ARRIVAL_MS: f32 = 300.0;
 /// Replay the same path in about 245 ms. Scale both legs equally so Back keeps
 /// the same velocity across the cache swap, even when it interrupts a push.
 const RETURN_RATE: f32 = 4.0 / 3.0;
@@ -208,6 +216,7 @@ struct CardOrigin {
 pub struct PageDip {
     phase: DipPhase,
     origin: Option<CardOrigin>,
+    retract_ms: f32,
     // The same handoff clock as the renderer, driven only by logical data.
     // Whether the GPU could take a snapshot cannot change recorded input.
     activation: CardHandoff,
@@ -236,6 +245,7 @@ impl PageDip {
         Self {
             phase: DipPhase::Idle,
             origin: None,
+            retract_ms: LIFT_MS,
             activation: CardHandoff::Start,
             t: 1.0,
             continuous: false,
@@ -258,6 +268,7 @@ impl Transition for PageDip {
             && origin.x >= 0.0 && origin.y >= 0.0 && origin.x + origin.w <= Rect::FULL.w
             && origin.y + origin.h <= Rect::FULL.h {
             self.origin = Some(CardOrigin { rect: origin, portrait: None });
+            self.retract_ms = LIFT_MS;
         }
     }
 
@@ -270,7 +281,8 @@ impl Transition for PageDip {
                 && self.expansion().is_some_and(|f| f.cover < 1.0 && f.content < 1.0)))
     }
     fn card_data(&mut self, now: u32, readiness: CardReadiness) {
-        self.activation.advance(now, readiness, self.phase == DipPhase::In, false);
+        let content_hidden = self.expansion().is_some_and(|f| f.incoming && f.content == 0.0);
+        self.activation.advance_with_reveal(now, readiness, self.phase == DipPhase::In, false, content_hidden);
     }
     fn guards_activation(&self) -> bool {
         self.retains_card() && !self.rewinding_card()
@@ -285,7 +297,12 @@ impl Transition for PageDip {
         if self.phase == DipPhase::Idle { return None; }
         let CardOrigin { rect: origin, portrait } = self.origin?;
         let incoming = matches!(self.phase, DipPhase::In | DipPhase::Rewind);
-        let elapsed = if incoming { LIFT_MS + self.t * OPEN_MS } else { (1.0 - self.t) * LIFT_MS };
+        let elapsed = if incoming {
+            LIFT_MS + self.t * OPEN_MS
+        } else {
+            let span = if self.phase == DipPhase::Retract { self.retract_ms } else { LIFT_MS };
+            (1.0 - self.t) * span
+        };
         let u = elapsed / (LIFT_MS + OPEN_MS);
         if let Some(target) = portrait {
             // Start travelling during the lift, so the floor never parks
@@ -294,10 +311,10 @@ impl Transition for PageDip {
             let travel = dip_eased((u - 0.08) / 0.60);
             let artwork = if travel == 1.0 { target }
                 else { crate::popover_morph::rect_at(Some(raised), target, travel) };
-            let content = dip_eased((u - 0.68) / 0.32);
+            let content = dip_eased((u - PORTRAIT_FLOOR_U) / (1.0 - PORTRAIT_FLOOR_U));
             return Some(Expansion { origin, portrait: true, bounds: Rect::FULL, artwork,
                 radius: artwork.w * 0.5, incoming, cover: 1.0 - content,
-                content, shelf_scale: 1.0, approach: dip_eased(u / 0.72) });
+                content, shelf_scale: 1.0, approach: dip_eased(u / PORTRAIT_FLOOR_U) });
         }
         // Ease into the lift, then brake gently as the edges meet the bezel.
         // Bias smoothstep toward the first half without a long stationary tail
@@ -311,7 +328,7 @@ impl Transition for PageDip {
             origin.w + (full.w - origin.w) * t, origin.h + (full.h - origin.h) * t);
         let radius = crate::theme::CARD_RING_RAD * (1.0 - dip_eased((t - 0.65) / 0.35));
         let p = if incoming { self.t } else { 0.0 };
-        let content = dip_eased((p - 0.60) / 0.36);
+        let content = dip_eased((p - 0.55) / 0.35);
         let shelf_scale = 1.0 - 0.027 * dip_eased(u / 0.65);
         if origin.h > origin.w {
             // Lift in place, keeping the original tile underneath the poster.
@@ -360,9 +377,21 @@ impl Transition for PageDip {
         }
     }
 
+    fn update_origin(&mut self, rect: Rect) {
+        if rect.w > 8.0 && rect.h > 8.0
+            && rect.x >= 0.0 && rect.y >= 0.0
+            && rect.x + rect.w <= Rect::FULL.w && rect.y + rect.h <= Rect::FULL.h
+        {
+            if let Some(origin) = &mut self.origin {
+                origin.rect = rect;
+            }
+        }
+    }
+
     fn restore_opener(&mut self, origin: Rect) {
         if self.phase == DipPhase::Idle {
             self.origin = Some(CardOrigin { rect: origin, portrait: None });
+            self.retract_ms = LIFT_MS;
             self.activation = CardHandoff::Done;
         }
     }
@@ -384,6 +413,7 @@ impl Transition for PageDip {
         self.continuous = if running { self.continuous && continuous } else { continuous };
         // fade out FROM WHEREVER the alpha is; a request parked at the floor commits next frame
         self.origin = None;
+        self.retract_ms = LIFT_MS;
         self.activation = CardHandoff::Start;
         self.phase = DipPhase::Out;
         // a new ask supersedes a wait that was armed for the old one
@@ -415,6 +445,7 @@ impl Transition for PageDip {
         // dark at the floor, waiting: the op is as good as applied
         if self.phase == DipPhase::Out && self.floor_since.is_none() {
             self.floor_hold_ms = None;
+            self.retract_ms = LIFT_MS;
             self.phase = if self.origin.is_some() { DipPhase::Retract } else { DipPhase::In };
             true
         } else {
@@ -435,7 +466,17 @@ impl Transition for PageDip {
             }
             DipPhase::Rewind => {
                 self.t = (self.t - dt * 1000.0 * RETURN_RATE / OPEN_MS).max(0.0);
+                if self.origin.is_some_and(|o| o.portrait.is_some()) {
+                    let floor_t = (PORTRAIT_FLOOR_MS - LIFT_MS) / OPEN_MS;
+                    if self.t > floor_t { return false; }
+                    let elapsed = (LIFT_MS + self.t * OPEN_MS).min(PORTRAIT_FLOOR_MS);
+                    self.retract_ms = PORTRAIT_FLOOR_MS;
+                    self.t = (1.0 - elapsed / PORTRAIT_FLOOR_MS).clamp(0.0, 1.0);
+                    self.phase = DipPhase::Retract;
+                    return true;
+                }
                 if self.t > 0.0 { return false; }
+                self.retract_ms = LIFT_MS;
                 self.phase = DipPhase::Retract;
                 true
             }
@@ -484,7 +525,7 @@ impl Transition for PageDip {
                 // Same non-`+=` spelling as the `Out` arm above, for the same reason: bit-for-bit
                 // identical arithmetic, only escaping the gate's literal pattern.
                 let duration = match (self.phase, self.origin) {
-                    (DipPhase::Retract, _) => LIFT_MS / RETURN_RATE,
+                    (DipPhase::Retract, _) => self.retract_ms / RETURN_RATE,
                     (_, Some(_)) => OPEN_MS,
                     _ => DIP_IN_MS,
                 };
@@ -492,7 +533,10 @@ impl Transition for PageDip {
                 if self.t >= 1.0 {
                     self.t = 1.0;
                     // The stack remembers the other committed levels.
-                    if self.phase == DipPhase::Retract { self.origin = None; }
+                    if self.phase == DipPhase::Retract {
+                        self.origin = None;
+                        self.retract_ms = LIFT_MS;
+                    }
                     self.phase = DipPhase::Idle;
                     self.continuous = false;
                 }
@@ -828,6 +872,13 @@ impl CardHandoff {
     }
 
     pub fn advance(&mut self, now: u32, status: CardReadiness, expanding: bool, resident: bool) {
+        self.advance_with_reveal(now, status, expanding, resident, false);
+    }
+
+    /// [`advance`](Self::advance), with `content_hidden` noting that the expansion's own content
+    /// ramp has not started yet: metadata landing before that point can hand straight back to the
+    /// expansion's own reveal instead of holding until fullscreen and adding a second fade.
+    pub fn advance_with_reveal(&mut self, now: u32, status: CardReadiness, expanding: bool, resident: bool, content_hidden: bool) {
         use CardReadiness as R;
         let expired = self.art_expired(now);
         match *self {
@@ -844,7 +895,9 @@ impl CardHandoff {
                     *image = CardImage::Visible { from_card: status == R::Loading, arrived: Some(now) };
                 }
                 if status == R::WaitingForArt { landed.get_or_insert(now); }
-                if !expanding && (status == R::Ready || (status == R::WaitingForArt && expired)) {
+                if expanding && status == R::Ready && content_hidden {
+                    *self = Self::Done;
+                } else if !expanding && (status == R::Ready || (status == R::WaitingForArt && expired)) {
                     *self = Self::Fade { waited: now.wrapping_sub(since), start: now, last: now, image: *image };
                 }
             }
@@ -878,12 +931,12 @@ impl CardHandoff {
         (self.content(now) * visibility, self.spinner(now) * visibility)
     }
 
-    /// The small card underneath late artwork. A cache hit needs no extra draw.
+    /// The blurred opener underneath late artwork. A cache hit needs no extra draw.
     pub fn opacity(&self, now: u32) -> f32 {
         match self.image() {
             Some(CardImage::Pending) => 1.0,
             Some(CardImage::Visible { arrived: Some(start), .. }) =>
-                1.0 - dip_eased(now.wrapping_sub(start) as f32 / 150.0),
+                1.0 - dip_eased(now.wrapping_sub(start) as f32 / BACKDROP_ARRIVAL_MS),
             _ => 0.0,
         }
     }
@@ -895,6 +948,38 @@ impl CardHandoff {
             _ => return 0.0,
         };
         dip_eased((age as f32 - 420.0) / 140.0) * (1.0 - self.content(now))
+    }
+}
+
+/// Copyable frame-borrowed handle to the active card transition's downsampled blurred opener
+/// poster, captured before [`PageCapture::begin`] so [`crate::screen::DrawFrame::draw_opener_blur`]
+/// works on both capture and live frames without borrowing [`PageSnapshot`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpenerBlur {
+    pub tex: u32,
+    pub w: f32,
+    pub h: f32,
+    pub dim: f32,
+}
+
+impl OpenerBlur {
+    /// Draw the blurred opener poster across the full canvas at `alpha` (0..=1), darkened by
+    /// `self.dim` to match `TransitionSnapshot`'s cover composite.
+    pub fn draw(&self, alpha: f32) -> bool {
+        self.draw_on(crate::Painter::root(), alpha)
+    }
+
+    pub(crate) fn draw_on(&self, p: crate::Painter, alpha: f32) -> bool {
+        if self.tex == 0 || self.w <= 0.0 || self.h <= 0.0 || alpha <= 0.0 {
+            return false;
+        }
+        let inner = Rect::FULL.cover_uv(self.w, self.h, crate::Crop::Centre);
+        // FrameCache targets are bottom-up (`frame_cache_uv() = [0.0, 1.0, 1.0, -1.0]`):
+        // crop before flipping V, matching `plx_gfx::gfx::FrameCache::draw_cover`.
+        let uv = [inner[0], 1.0 - inner[1], inner[2], -inner[3]];
+        let tint = crate::theme::with_a(crate::theme::TINT_WHITE, (alpha * self.dim).clamp(0.0, 1.0));
+        p.tex_uv(self.tex, uv, Rect::FULL, 0.0, tint);
+        true
     }
 }
 
@@ -929,14 +1014,17 @@ pub trait PageSnapshot {
     fn discard_card(&mut self) {}
     fn handoff(&mut self) -> Option<&mut CardHandoff> { None }
     fn draw_waiting_card(&self, _frame: Option<Expansion>, _now: u32, _art: crate::tex::ArtTex) {}
+    /// Copyable handle to the heavily downsampled blurred opener poster, captured before
+    /// [`PageCapture::begin`] while the destination's full-resolution backdrop loads or dissolves in.
+    fn opener_blur(&self) -> Option<OpenerBlur> { None }
 
-    /// While the card or resident artwork covers the entire page, spend
-    /// the draw on text warmup. Capture the page when its controls appear.
-    /// Without art the first exposed frame still needs the page snapshot.
-    fn covered_paint(&self, transition: &dyn Transition, paint: PagePaint, has_art: bool) -> PagePaint {
+    /// While the card or full-bleed backdrop/blurred opener covers the entire page
+    /// (`cover == 1.0` or `content == 0.0`), `composite` never draws the page snapshot; spend
+    /// those frames on text warmup and capture the page when its controls first appear.
+    fn covered_paint(&self, transition: &dyn Transition, paint: PagePaint) -> PagePaint {
         if paint == PagePaint::Capture && self.has_card()
             && transition.expansion().is_some_and(|e| e.incoming
-                && (e.cover == 1.0 || (has_art && e.content == 0.0))) {
+                && (e.cover == 1.0 || e.content == 0.0)) {
             PagePaint::Held(0.0)
         } else {
             paint
@@ -1298,10 +1386,10 @@ mod tests {
         h.advance(100, CardReadiness::Loading, true, false);
         h.advance(167, CardReadiness::Loading, true, true);
         assert_eq!(h.opacity(167), 1.0);
-        assert_eq!(h.opacity(242), 0.5);
-        h.advance(350, CardReadiness::Loading, false, true);
+        assert_eq!(h.opacity(317), 0.5);
+        h.advance(467, CardReadiness::Loading, false, true);
         assert_eq!(CardHandoff::window(None).0, Rect::FULL);
-        assert_eq!(h.opacity(350), 0.0);
+        assert_eq!(h.opacity(467), 0.0);
         assert!(h.keep_opener());
     }
 
@@ -1524,12 +1612,12 @@ mod tests {
         d.request(false);
         d.expand_from(Rect::new(80.0, 620.0, 352.0, 198.0));
         assert_eq!(frames(&mut d, 5).0, 1);
-        assert_eq!(Crop(false).covered_paint(&d, PagePaint::Capture, true), PagePaint::Capture);
+        assert_eq!(Crop(false).covered_paint(&d, PagePaint::Capture), PagePaint::Capture);
         for i in 0..11 {
-            let paint = |resident| Crop(true).covered_paint(&d, PagePaint::Capture, resident);
+            let paint = Crop(true).covered_paint(&d, PagePaint::Capture);
             let held = PagePaint::Held(0.0);
-            assert_eq!(paint(false), if i < 2 { held } else { PagePaint::Capture });
-            assert_eq!(paint(true), if i < 9 { held } else { PagePaint::Capture });
+            let content = d.expansion().unwrap().content;
+            assert_eq!(paint, if content == 0.0 { held } else { PagePaint::Capture }, "frame {i}");
             frames(&mut d, 1);
         }
     }
@@ -1577,6 +1665,106 @@ mod tests {
         assert_eq!(commits, 0, "a push never has a floor");
         assert!(!p.in_flight() && !p.draws_below());
         assert_eq!(p.offsets(), (0.0, PUSH_OUT_TO));
+    }
+
+    #[test]
+    fn portrait_back_commits_at_dark_floor_without_exposing_shelf() {
+        let start = Rect::new(1410.0, 204.0, 192.0, 192.0);
+        let target = Rect::new(96.0, 60.0, 320.0, 320.0);
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(start);
+        d.portrait_to(target);
+        let (push_commits, _, _) = frames(&mut d, 40);
+        assert_eq!(push_commits, 1);
+        assert!(!d.in_flight());
+
+        d.request_pop(false);
+        assert!(d.rewinding_card());
+        let mut present = Present::new();
+        let mut rewind_frames = 0u32;
+        let mut pop_commits = 0u32;
+        let mut commit_frame = None;
+        for i in 0..40u32 {
+            if d.rewinding_card() {
+                let f = d.expansion().expect("rewind frame");
+                assert!(f.portrait && f.incoming);
+                assert_eq!(f.approach, 1.0, "frame {i}: Rewind stays at approach == 1.0 so 480x270 shelf never shows");
+                rewind_frames += 1;
+            }
+            let committed = d.tick(
+                Tick { ms: 1000 + i * 16, dt_us: 16_667 },
+                &mut PresentHandle::of(&mut present),
+            );
+            if committed {
+                pop_commits += 1;
+                let f = d.expansion().expect("retract frame at commit");
+                assert!(!f.incoming && f.portrait, "commit hands off to Retract on full-res parent");
+                assert_eq!(f.content, 0.0, "profile content finished fading out before commit");
+                commit_frame = Some(f);
+            }
+        }
+        assert!(rewind_frames > 0, "portrait Back spent frames in Rewind before commit");
+        assert_eq!(pop_commits, 1, "portrait Back commits exactly once");
+        assert!(commit_frame.is_some());
+        assert!(!d.in_flight() && !d.retains_card());
+    }
+
+    #[test]
+    fn update_origin_refreshes_rect_and_preserves_portrait() {
+        let start = Rect::new(1410.0, 204.0, 192.0, 192.0);
+        let moved = Rect::new(1340.0, 204.0, 192.0, 192.0);
+        let target = Rect::new(96.0, 60.0, 320.0, 320.0);
+        let mut d = PageDip::new();
+        d.request(false);
+        d.expand_from(start);
+        d.portrait_to(target);
+
+        d.update_origin(moved);
+        let f = d.expansion().expect("expansion active");
+        assert_eq!(f.origin, moved);
+        assert!(f.portrait, "update_origin preserves portrait target");
+
+        // Out-of-bounds or degenerate rects are ignored.
+        d.update_origin(Rect::new(-10.0, 204.0, 192.0, 192.0));
+        d.update_origin(Rect::new(100.0, 100.0, 4.0, 4.0));
+        assert_eq!(d.expansion().unwrap().origin, moved);
+
+        // Settle, pop to Retract, and refresh origin again after shelf spring settles.
+        frames(&mut d, 40);
+        d.request_pop(false);
+        let mut present = Present::new();
+        let mut committed = false;
+        for i in 0..40u32 {
+            if d.tick(Tick { ms: 2000 + i * 16, dt_us: 16_667 }, &mut PresentHandle::of(&mut present)) {
+                committed = true;
+                break;
+            }
+        }
+        assert!(committed);
+        let settled = Rect::new(1300.0, 204.0, 192.0, 192.0);
+        d.update_origin(settled);
+        let f = d.expansion().unwrap();
+        assert_eq!(f.origin, settled);
+        assert!(f.portrait && !f.incoming);
+    }
+
+    #[test]
+    fn advance_with_reveal_exits_backdrop_when_ready_lands_while_content_hidden() {
+        // Ready arriving while expanding and content_hidden == true hands straight to Done.
+        let mut h = CardHandoff::default();
+        h.advance_with_reveal(100, CardReadiness::Loading, true, false, true);
+        assert!(h.opaque() && h.active());
+        h.advance_with_reveal(180, CardReadiness::Ready, true, false, true);
+        assert!(!h.active() && !h.opaque(), "Ready while content is still hidden exits Backdrop -> Done");
+
+        // When content is already visible (content_hidden == false), Ready stays in Backdrop until fullscreen.
+        let mut h = CardHandoff::default();
+        h.advance_with_reveal(100, CardReadiness::Loading, true, false, false);
+        h.advance_with_reveal(180, CardReadiness::Ready, true, false, false);
+        assert!(h.opaque() && h.active(), "content already revealing holds Backdrop until fullscreen");
+        h.advance_with_reveal(260, CardReadiness::Ready, false, false, false);
+        assert!(!h.opaque() && h.active(), "at fullscreen it enters Fade");
     }
 }
 

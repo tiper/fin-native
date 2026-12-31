@@ -261,3 +261,7 @@ rust-modules/target*-store/
 
 # Empryo local workspace state, reviews and scratch artifacts.
 /.empryo/
+
+# Pinned Standard Feed parser sources, headers and ARM output
+/vendor/fel/
+/pkg/libgstdovifel.so

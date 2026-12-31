@@ -1035,6 +1035,15 @@ impl SearchState {
         self.snapshot_with_scope(self.scope_cache.snapshot_with_input(&input, &[]), &input)
     }
 
+    /// [`Self::snapshot`] with the input of a profile that has a plex.tv account.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn snapshot_with_account_for_test(&self) -> view::SearchSnapshot {
+        let mut captured = fixture_input();
+        captured.account = crate::watchlist::WatchlistInput::for_test(1).auth().cloned();
+        let input = captured.input();
+        self.snapshot_with_scope(self.scope_cache.snapshot_with_input(&input, &[]), &input)
+    }
+
     /// `household`: the signed-in profile's household member ids, read by the application's
     /// `Bridge` (`Session::household_ids`) and handed in, so the source scope this publishes
     /// reads no session global.
@@ -1056,6 +1065,7 @@ impl SearchState {
             self.gen,
             recents::snapshot_with_input(&input.recents),
             scope,
+            input.account.is_some(),
         )
     }
 

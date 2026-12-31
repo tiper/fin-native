@@ -104,20 +104,46 @@ pub(super) fn shutdown() {
     }
 }
 
+enum IdleWork {
+    Exit,
+    Refresh(Job),
+    FlushIdleWrites,
+}
+
+fn next_work_with(
+    mut ready_for_refresh: impl FnMut(&Queue) -> bool,
+    mut idle_writes_due: impl FnMut() -> bool,
+    wait_timeout: Duration,
+) -> IdleWork {
+    let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let Some(q) = guard.as_mut() else { return IdleWork::Exit; };
+        if !q.running { return IdleWork::Exit; }
+        if ready_for_refresh(q) {
+            return IdleWork::Refresh(q.jobs.pop_front().unwrap());
+        }
+        if idle_writes_due() {
+            return IdleWork::FlushIdleWrites;
+        }
+        guard = READY.wait_timeout(guard, wait_timeout)
+            .map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+    }
+}
+
 fn run() {
     plx_base::task::lower_priority(15);
     loop {
-        let job = {
-            let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                let Some(q) = guard.as_mut() else { return; };
-                if !q.running { return; }
-                if q.ready_at(now_ms()) && super::store_idle() && plx_ui::tex::pending_bytes() == 0 {
-                    break q.jobs.pop_front().unwrap();
-                }
-                guard = READY.wait_timeout(guard, Duration::from_millis(250))
-                    .map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        let job = match next_work_with(
+            |q| q.ready_at(now_ms()) && super::store_idle() && plx_ui::tex::pending_bytes() == 0,
+            plx_os::imgcache::idle_writes_due,
+            Duration::from_millis(250),
+        ) {
+            IdleWork::Exit => return,
+            IdleWork::FlushIdleWrites => {
+                plx_os::imgcache::flush_idle_writes();
+                continue;
             }
+            IdleWork::Refresh(job) => job,
         };
         if job.epoch != plx_os::imgcache::generation() || !grant_is_current(&job) { continue; }
         // A deck card's cover or composite is not a transcode: it is re-BAKED, which fetches its
@@ -211,5 +237,28 @@ mod tests {
         assert!(!q.ready_at(12_500), "subsequent motion extends the grace window");
         assert!(q.ready_at(11_000 + MOTION_GRACE_MS));
         plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn idle_worker_flushes_due_imgcache_writes_and_still_exits_promptly() {
+        let _guard = plx_base::testlock::serial();
+        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Queue { running: true, ..Default::default() });
+        let mut polls = 0usize;
+        let work = next_work_with(
+            |_| false,
+            || {
+                polls += 1;
+                polls >= 2
+            },
+            Duration::from_millis(1),
+        );
+        assert!(matches!(work, IdleWork::FlushIdleWrites));
+        assert_eq!(polls, 2);
+
+        // Shutdown takes precedence over idle write flushing so exit never stalls.
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().unwrap().running = false;
+        let work = next_work_with(|_| false, || true, Duration::from_millis(1));
+        assert!(matches!(work, IdleWork::Exit));
+        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

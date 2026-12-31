@@ -1022,6 +1022,11 @@ pub(crate) fn commit_track(
                 }
                 return true;
             }
+            if plx_media::route::feed_audio_pick_reenters_uri(ps, &carried)
+                && reconfigure_uri_audio(ps, pa, meta, carried.sid, memo.clone())
+            {
+                return true;
+            }
             return pa.commit_audio_track(ps, carried, memo);
         }
         TrackCommit::AudioEnhancement(a) => {
@@ -1039,9 +1044,9 @@ pub(crate) fn commit_track(
         // The route commits the pick and performs the sidecar half of it too
         // (`route::commit_subtitle_and_sidecar`): the sidecar policy lives beside the track memory's.
         TrackCommit::Subtitle { render_ordinal, stream_id, sidecar_key, sidecar_codec, memo } => {
+            let sidecar_file = sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str()));
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
-                if uri_subtitle_needs_sync(ps, pa, render_ordinal, stream_id,
-                        sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str())))
+                if uri_subtitle_needs_sync(ps, pa, render_ordinal, stream_id, sidecar_file)
                     || !pa.commit_subtitle_track(ps, render_ordinal, stream_id,
                         sidecar_key.clone(), sidecar_codec.clone(), memo.clone()) {
                     let mode = if stream_id == 0 { plx_media::route::SubMode::Off }
@@ -1050,19 +1055,42 @@ pub(crate) fn commit_track(
                 }
                 return true;
             }
+            if plx_media::route::feed_subtitle_pick_reenters_uri(ps, stream_id, sidecar_file) {
+                let mode = if stream_id == 0 { plx_media::route::SubMode::Off }
+                    else { plx_media::route::SubMode::Track };
+                if reconfigure_uri_subtitle(ps, pa, meta, stream_id, mode, None, memo.clone()) {
+                    return true;
+                }
+            }
             return pa.commit_subtitle_track(ps, render_ordinal, stream_id, sidecar_key, sidecar_codec, memo);
         }
         // Forced only (FO): the panel matched the forced track for the playing audio (or nothing),
         // the route holds the mode and remembers `ForcedOnly { lang }` when it changed, and draws
         // the sidecar matched or drops any other (`route::commit_forced_only_and_sidecar`).
         TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, lang, changed } => {
-            if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
+            let sidecar_file = (stream_id > 0)
+                .then(|| {
+                    meta.view().playing().and_then(|item| {
+                        item.subs
+                            .iter()
+                            .find(|s| s.id == stream_id && s.external && !s.key.is_empty())
+                            .map(|s| (s.key.clone(), s.codec.clone()))
+                    })
+                })
+                .flatten();
+            let sidecar_ref = sidecar_file.as_ref().map(|(k, c)| (k.as_str(), c.as_str()));
+            let on_uri = ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri);
+            if on_uri
+                || plx_media::route::feed_subtitle_pick_reenters_uri(ps, stream_id, sidecar_ref)
+            {
                 let memo = changed.then(||
                     plx_plex::plex::session::prefs::SubtitleMemo::ForcedOnly {
                         lang: lang.clone() });
-                let _ = reconfigure_uri_subtitle(ps, pa, meta, stream_id,
-                    plx_media::route::SubMode::ForcedOnly, Some(lang), memo);
-                return true;
+                let accepted = reconfigure_uri_subtitle(ps, pa, meta, stream_id,
+                    plx_media::route::SubMode::ForcedOnly, Some(lang.clone()), memo);
+                if on_uri || accepted {
+                    return true;
+                }
             }
             pa.commit_forced_only_track(ps, render_ordinal, stream_id, &lang, changed);
         }
@@ -1133,18 +1161,19 @@ pub(crate) fn commit_track_pair(
     subtitle: Option<plx_appkit::track_menu::TrackCommit>,
 ) -> bool {
     use plx_appkit::track_menu::TrackCommit;
-    if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
-        if let (
-            Some(TrackCommit::Audio { carried, memo: a_memo }),
-            Some(TrackCommit::Subtitle {
-                render_ordinal,
-                stream_id,
-                sidecar_key,
-                sidecar_codec,
-                memo: s_memo,
-            }),
-        ) = (audio.as_ref(), subtitle.as_ref())
-        {
+    if let (
+        Some(TrackCommit::Audio { carried, memo: a_memo }),
+        Some(TrackCommit::Subtitle {
+            render_ordinal,
+            stream_id,
+            sidecar_key,
+            sidecar_codec,
+            memo: s_memo,
+        }),
+    ) = (audio.as_ref(), subtitle.as_ref())
+    {
+        let sidecar_file = sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str()));
+        if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
             let audio_needs_sync = pa.uri_maps_track(
                 ps,
                 plx_playback_contract::TrackKind::Audio,
@@ -1156,7 +1185,7 @@ pub(crate) fn commit_track_pair(
                 pa,
                 *render_ordinal,
                 *stream_id,
-                sidecar_key.as_deref().map(|key| (key, sidecar_codec.as_str())),
+                sidecar_file,
             );
             if audio_needs_sync || sub_needs_sync {
                 return reconfigure_uri_tracks_pair(
@@ -1199,6 +1228,19 @@ pub(crate) fn commit_track_pair(
                 );
             }
             drain_uri_track_fallbacks(ps, pa, meta);
+            return true;
+        }
+        if plx_media::route::feed_pair_pick_reenters_uri(ps, carried, *stream_id, sidecar_file)
+            && reconfigure_uri_tracks_pair(
+                ps,
+                pa,
+                meta,
+                carried.sid,
+                a_memo.clone(),
+                *stream_id,
+                s_memo.clone(),
+            )
+        {
             return true;
         }
     }
@@ -3903,6 +3945,657 @@ mod commit_track_pair_tests {
         let _ = plx_media::route::pump_play(&mut ps, &mut meta);
         assert_eq!(ps.source_selection().map(|s| (s.audio_sid, s.subtitle_sid)), Some((72, 82)));
         plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// Issue #1927: once an Experimental playback has fallen back to Feed (e.g. after switching to
+    /// DD 5.1 or enabling embedded subtitles), picking TrueHD in Forced or Auto mode — or turning
+    /// embedded subtitles back Off — must re-enter URI via `ViewerReconfigure` and retire the live
+    /// Feed attempt cleanly instead of failing Forced Direct Play or starting a Feed retranscode.
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn feed_truehd_and_subtitle_off_reenter_uri_under_experimental() {
+        use plx_media::route::uri_preflight::{ProductEvidence, ResolvePort};
+        use plx_playback_contract::test_support::FakeUriDriver;
+        use plx_playback_contract::uri::DisplayEvidence;
+        use plx_plex::plex::session::UriEngine;
+
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("feed-uri-reentry");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        let pms = Pms::serve(|path| {
+            if path.starts_with("/library/metadata/") || path.starts_with("/playQueues") {
+                return (
+                    "200 OK",
+                    r#"{"MediaContainer":{"machineIdentifier":"reentry-pms","size":1,"playQueueID":1,"playQueueSelectedItemID":11,"playQueueTotalCount":1,"Metadata":[{"ratingKey":"42","playQueueItemID":11,"type":"movie","title":"Film","duration":1800000,"Media":[{"id":1,"videoCodec":"hevc","audioCodec":"truehd","bitrate":12000,"width":3840,"height":2160,"Part":[{"id":7,"key":"/library/parts/7/file.mkv","Stream":[{"id":70,"streamType":1,"codec":"hevc","width":3840,"height":2160},{"id":71,"streamType":2,"codec":"truehd","channels":8,"languageCode":"eng"},{"id":72,"streamType":2,"codec":"ac3","channels":6,"languageCode":"eng","selected":true},{"id":81,"streamType":3,"codec":"pgs","languageCode":"eng"}]}]}]}]}}"#.into(),
+                );
+            }
+            if path.starts_with("/video/:/transcode/universal/decision") {
+                return (
+                    "200 OK",
+                    r#"{"MediaContainer":{"generalDecisionCode":1000,"Metadata":[{"Media":[{"Part":[{"id":7,"key":"/library/parts/7/file.mkv","decision":"directplay","Stream":[{"id":70,"streamType":1,"codec":"hevc","decision":"copy"},{"id":72,"streamType":2,"codec":"ac3","channels":6,"decision":"copy"}]}]}]}]}}"#.into(),
+                );
+            }
+            ("200 OK", r#"{"MediaContainer":{}}"#.into())
+        });
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("reentry-pms", "127.0.0.1", pms.port, "t", "c-reentry");
+        plx_plex::plex::client_for(sid)
+            .unwrap()
+            .set_link(plx_plex::plex::probe::Location::Local);
+
+        let mut truehd_caps = plx_os::devcaps::Caps::assumed();
+        truehd_caps.audio_channels.insert("truehd".into(), 8);
+        truehd_caps.dts_restored = true;
+        let truehd_caps = std::sync::Arc::new(truehd_caps);
+
+        let caps = Capabilities {
+            progressive_uri: true,
+            hls_uri: false,
+            packet_feed: false,
+            pause: true,
+            seek: true,
+            audio_track: true,
+            subtitle_track: false,
+            audio_off: false,
+            subtitle_off: true,
+        };
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+        ];
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prior_engine = plx_media::route::uri_engine();
+
+        struct OptInQualifier(MappedQualifier);
+        impl plx_media::route::uri_preflight::OriginalQualifier for OptInQualifier {
+            fn qualify(
+                &self,
+                off: &plx_base::task::OffFrame,
+                request: plx_media::route::uri_preflight::OriginalRequest,
+            ) -> plx_media::route::uri_preflight::Verdict {
+                if !request.uri_opt_in || request.requires_subtitle_burn {
+                    return plx_media::route::uri_preflight::Verdict::Unknown(
+                        plx_media::route::uri_preflight::UriDecline::NotOffered,
+                    );
+                }
+                self.0.qualify(off, request)
+            }
+        }
+
+        let run_case = |mode: plx_media::route::DirectPlayMode,
+                        initial_sub_sid: i64,
+                        commit: plx_appkit::track_menu::TrackCommit,
+                        expected_pair: (i64, i64),
+                        expected_sub_mode: Option<plx_media::route::SubMode>,
+                        label: &str| {
+            let mut ps = plx_media::route::PlaybackSession::IDLE;
+            plx_media::route::reset_player_control_for_test(&ps);
+            ps.install_backends(plx_playback_contract::BackendSet::BOTH);
+            ps.install_uri_preflight_port(Some(ResolvePort::new(
+                ProductEvidence {
+                    display: DisplayEvidence::ready("test"),
+                    callable: caps,
+                    certified: caps,
+                },
+                std::sync::Arc::new(OptInQualifier(MappedQualifier {
+                    mapped: mapped.clone(),
+                    recorded: std::sync::Arc::clone(&recorded),
+                })),
+            )));
+
+            let mut pa = crate::app::adapters::backends::test_adapter();
+            let (driver, handle) = FakeUriDriver::new(caps);
+            for track in &mapped {
+                handle.map_track(track.selection);
+            }
+            assert!(pa.install_uri_driver(Box::new(driver)).is_ok());
+
+            // Start a real Feed attempt (playing DD 5.1 on Standard/Feed while Experimental is enabled).
+            let mut meta = plx_data::stores::metadata::MetadataStore::default();
+            plx_media::route::restore_uri_engine(UriEngine::Off);
+            assert!(plx_media::route::request_play(
+                &mut ps,
+                &mut meta,
+                std::sync::Arc::clone(&truehd_caps),
+                sid,
+                "42",
+                "/library/parts/7/file.mkv",
+                "hevc",
+                "ac3",
+                "Film",
+                "",
+                None,
+                "",
+            ));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let first = loop {
+                if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                    break plan;
+                }
+                assert!(Instant::now() < deadline, "{label}: initial resolve timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            drop(first.uri_offer);
+            let feed_route = match plx_media::player::start_playback_tracked(&mut ps, &mut pa) {
+                plx_media::player::BufferfeedStartOutcome::Launched(route) => route,
+                other => panic!("{label}: expected live Feed route, got {other:?}"),
+            };
+            assert!(plx_media::route::settle_route_start(
+                &mut ps,
+                feed_route,
+                plx_media::route::RouteStartResult::Started,
+            ));
+            assert_eq!(
+                ps.attempt_view().backend(),
+                Some(plx_media::player::attempt_view::Backend::Feed)
+            );
+            plx_media::route::set_uri_engine_for_test(&mut ps, UriEngine::On);
+            plx_media::route::set_direct_play_mode_for_test(&mut ps, mode);
+            ps.bind_source_selection(plx_media::route::SourceSelection {
+                server: sid,
+                part_id: 7,
+                audio_sid: 72,
+                subtitle_sid: initial_sub_sid,
+                audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+            });
+            if initial_sub_sid > 0 {
+                plx_media::route::set_subtitle(&mut ps, initial_sub_sid);
+            }
+            assert!(ps.ingest_attempt_facts(
+                feed_route,
+                plx_media::player::attempt_view::Backend::Feed,
+                plx_media::player::attempt_view::AttemptFacts {
+                    position_ns: Some(831_000_000_000),
+                    ..Default::default()
+                },
+            ));
+
+            recorded.lock().unwrap().clear();
+            assert!(commit_track(&mut ps, &mut pa, &mut meta, commit), "{label}: commit_track failed");
+            assert!(
+                plx_media::route::play_verdict(&ps).is_none(),
+                "{label}: must not raise a refusal verdict"
+            );
+            assert!(plx_media::route::play_pending(), "{label}: must trigger ViewerReconfigure resolve");
+            assert_eq!(
+                ps.attempt_origin(),
+                plx_media::player::attempt_metrics::Origin::ViewerReconfigure,
+                "{label}: origin must be ViewerReconfigure"
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let replacement = loop {
+                if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                    break plan;
+                }
+                assert!(Instant::now() < deadline, "{label}: reconfigure resolve timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(
+                recorded.lock().unwrap().as_slice(),
+                &[expected_pair],
+                "{label}: URI qualifier must receive the viewer's selected tracks"
+            );
+            let offer = replacement.uri_offer.expect("reconfigure must qualify URI");
+            assert!(pa.offer_qualified_uri(&mut ps, offer).is_ok());
+            let uri_route = match plx_media::player::start_playback_tracked(&mut ps, &mut pa) {
+                plx_media::player::BufferfeedStartOutcome::Launched(route) => route,
+                other => panic!("{label}: expected Feed retirement + Launched URI route, got {other:?}"),
+            };
+            assert_ne!(uri_route, feed_route);
+            assert_eq!(
+                ps.attempt_view().backend(),
+                Some(plx_media::player::attempt_view::Backend::Uri),
+                "{label}: live Feed attempt must be retired and replaced by URI"
+            );
+            assert_eq!(
+                pa.backend_snapshot().backend,
+                Some(plx_playback_contract::BackendKind::Uri),
+                "{label}: Feed attempt must be retired in favor of URI"
+            );
+            if let Some(sub_mode) = expected_sub_mode {
+                assert_eq!(
+                    plx_media::route::cur_sub_mode(&ps),
+                    sub_mode,
+                    "{label}: URI-original landing must preserve sub_mode"
+                );
+            }
+            assert!(
+                !ps.readout().paused() && !ps.readout().seek_preroll(),
+                "{label}: Feed transport pause/preroll must be reset on Feed->URI retirement"
+            );
+            plx_media::player::stop_playback(&mut ps, &mut pa);
+            plx_media::route::reset_player_control_for_test(&ps);
+        };
+
+        let truehd_pick = || plx_appkit::track_menu::TrackCommit::Audio {
+            carried: plx_media::route::CarriedAudio {
+                sid: 71,
+                ordinal: 0,
+                codec: "truehd".into(),
+                channels: 8,
+                can_normalize_loudness: false,
+                immersive: true,
+                sample_rate: 48_000,
+                bit_depth: 24,
+                dts_extension: false,
+            },
+            memo: None,
+        };
+        // 1. Forced Direct Play: picking TrueHD from Feed re-enters URI without ForcedFailure.
+        run_case(
+            plx_media::route::DirectPlayMode::Forced,
+            0,
+            truehd_pick(),
+            (71, 0),
+            None,
+            "forced TrueHD from Feed",
+        );
+        // 2. Auto Direct Play: picking TrueHD from Feed re-enters URI instead of Feed retranscode.
+        run_case(
+            plx_media::route::DirectPlayMode::Auto,
+            0,
+            truehd_pick(),
+            (71, 0),
+            None,
+            "auto TrueHD from Feed",
+        );
+        // 3. Embedded PGS on Feed -> Subtitle Off re-enters URI and preserves SubMode::Off.
+        run_case(
+            plx_media::route::DirectPlayMode::Auto,
+            81,
+            plx_appkit::track_menu::TrackCommit::Subtitle {
+                render_ordinal: -1,
+                stream_id: 0,
+                sidecar_key: None,
+                sidecar_codec: String::new(),
+                memo: None,
+            },
+            (72, 0),
+            Some(plx_media::route::SubMode::Off),
+            "embedded PGS to Off from Feed",
+        );
+        // 4. Embedded PGS on Feed -> Forced Only (no forced match -> sid 0) re-enters URI and
+        // preserves SubMode::ForcedOnly.
+        run_case(
+            plx_media::route::DirectPlayMode::Auto,
+            81,
+            plx_appkit::track_menu::TrackCommit::SubtitleForcedOnly {
+                render_ordinal: -1,
+                stream_id: 0,
+                lang: "eng".into(),
+                changed: true,
+            },
+            (72, 0),
+            Some(plx_media::route::SubMode::ForcedOnly),
+            "embedded PGS to ForcedOnly from Feed",
+        );
+
+        plx_media::route::restore_uri_engine(prior_engine);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// Regression for PR #1927 review findings:
+    /// 1. Replacing an active Feed transcode via ViewerReconfigure retires the outgoing Feed PMS
+    ///    transcode session (`transcode/universal/stop`) once without a spurious stopped scrobble.
+    /// 2. If the qualified URI offer is declined before native start (`retry_declined_uri_source`
+    ///    changes `attempt_origin` to `Recovery`), the fallback Feed landing still retires the
+    ///    outgoing Feed attempt instead of hitting `LiveEngineStartRelation::Conflict`.
+    /// 3. When `request_viewer_reconfigure` refuses (e.g. `PLAYER_CONTROL` is `Starting`), Feed
+    ///    re-entry branches fall through to normal Feed track commit rather than dropping the pick.
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn feed_reconfigure_retires_outgoing_transcode_handles_declined_uri_and_falls_back_when_busy() {
+        use plx_media::route::uri_preflight::{ProductEvidence, ResolvePort};
+        use plx_playback_contract::test_support::FakeUriDriver;
+        use plx_playback_contract::uri::DisplayEvidence;
+        use plx_plex::plex::session::UriEngine;
+
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("feed-uri-reentry-safety");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        static STOP_QUERIES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        static DECISION_SESSIONS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        STOP_QUERIES.lock().unwrap().clear();
+        DECISION_SESSIONS.lock().unwrap().clear();
+        fn handle_pms(path: &str, query: &str) -> (&'static str, String) {
+            if path.starts_with("/video/:/transcode/universal/stop") {
+                STOP_QUERIES.lock().unwrap().push(query.to_owned());
+                return ("200 OK", String::new());
+            }
+            if path.starts_with("/library/metadata/") || path.starts_with("/playQueues") {
+                return (
+                    "200 OK",
+                    r#"{"MediaContainer":{"machineIdentifier":"reentry-safe-pms","size":1,"playQueueID":1,"playQueueSelectedItemID":11,"playQueueTotalCount":1,"Metadata":[{"ratingKey":"42","playQueueItemID":11,"type":"movie","title":"Film","duration":1800000,"Media":[{"id":1,"videoCodec":"hevc","audioCodec":"truehd","bitrate":12000,"width":3840,"height":2160,"Part":[{"id":7,"key":"/library/parts/7/file.mkv","Stream":[{"id":70,"streamType":1,"codec":"hevc","width":3840,"height":2160},{"id":71,"streamType":2,"codec":"truehd","channels":8,"languageCode":"eng","selected":true},{"id":72,"streamType":2,"codec":"ac3","channels":6,"languageCode":"eng"},{"id":81,"streamType":3,"codec":"pgs","languageCode":"eng"}]}]}]}]}}"#.into(),
+                );
+            }
+            if path.starts_with("/video/:/transcode/universal/decision") {
+                if let Some(sess) = query.split('&').find_map(|kv| kv.strip_prefix("session=")) {
+                    DECISION_SESSIONS.lock().unwrap().push(sess.to_owned());
+                }
+                return (
+                    "200 OK",
+                    r#"{"MediaContainer":{"generalDecisionCode":1000,"Metadata":[{"Media":[{"Part":[{"id":7,"key":"/library/parts/7/file.mkv","decision":"transcode","Stream":[{"id":70,"streamType":1,"codec":"hevc","decision":"copy"},{"id":71,"streamType":2,"codec":"eac3","channels":6,"decision":"transcode"}]}]}]}]}}"#.into(),
+                );
+            }
+            ("200 OK", r#"{"MediaContainer":{}}"#.into())
+        }
+        let pms = Pms::serve_query(handle_pms);
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test(
+            "reentry-safe-pms",
+            "127.0.0.1",
+            pms.port,
+            "t",
+            "c-reentry-safe",
+        );
+        plx_plex::plex::client_for(sid)
+            .unwrap()
+            .set_link(plx_plex::plex::probe::Location::Local);
+
+        let mut truehd_caps = plx_os::devcaps::Caps::assumed();
+        truehd_caps.audio_channels.insert("truehd".into(), 8);
+        truehd_caps.dts_restored = true;
+        let truehd_caps = std::sync::Arc::new(truehd_caps);
+
+        let caps = Capabilities {
+            progressive_uri: true,
+            hls_uri: false,
+            packet_feed: false,
+            pause: true,
+            seek: true,
+            audio_track: true,
+            subtitle_track: false,
+            audio_off: false,
+            subtitle_off: true,
+        };
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+        ];
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let prior_engine = plx_media::route::uri_engine();
+
+        struct OptInQualifier(MappedQualifier);
+        impl plx_media::route::uri_preflight::OriginalQualifier for OptInQualifier {
+            fn qualify(
+                &self,
+                off: &plx_base::task::OffFrame,
+                request: plx_media::route::uri_preflight::OriginalRequest,
+            ) -> plx_media::route::uri_preflight::Verdict {
+                if !request.uri_opt_in || request.requires_subtitle_burn {
+                    return plx_media::route::uri_preflight::Verdict::Unknown(
+                        plx_media::route::uri_preflight::UriDecline::NotOffered,
+                    );
+                }
+                self.0.qualify(off, request)
+            }
+        }
+
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        plx_media::route::reset_player_control_for_test(&ps);
+        ps.install_backends(plx_playback_contract::BackendSet::BOTH);
+        ps.install_uri_preflight_port(Some(ResolvePort::new(
+            ProductEvidence {
+                display: DisplayEvidence::ready("test"),
+                callable: caps,
+                certified: caps,
+            },
+            std::sync::Arc::new(OptInQualifier(MappedQualifier {
+                mapped: mapped.clone(),
+                recorded: std::sync::Arc::clone(&recorded),
+            })),
+        )));
+
+        let mut pa = crate::app::adapters::backends::test_adapter();
+        let (driver, handle) = FakeUriDriver::new(caps);
+        for track in &mapped {
+            handle.map_track(track.selection);
+        }
+        assert!(pa.install_uri_driver(Box::new(driver)).is_ok());
+
+        // Start a Feed transcode (TrueHD converted on Feed because initial UriEngine is Off).
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        plx_media::route::restore_uri_engine(UriEngine::Off);
+        assert!(plx_media::route::request_play(
+            &mut ps,
+            &mut meta,
+            std::sync::Arc::clone(&truehd_caps),
+            sid,
+            "42",
+            "/library/parts/7/file.mkv",
+            "hevc",
+            "truehd",
+            "Film",
+            "",
+            None,
+            "",
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let first = loop {
+            if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                break plan;
+            }
+            assert!(Instant::now() < deadline, "initial Feed transcode resolve timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(first.uri_offer.is_none());
+        let feed_route = match plx_media::player::start_playback_tracked(&mut ps, &mut pa) {
+            plx_media::player::BufferfeedStartOutcome::Launched(route) => route,
+            other => panic!("expected live Feed transcode route, got {other:?}"),
+        };
+        // Case 3: While PLAYER_CONTROL is still Starting (busy), request_viewer_reconfigure
+        // refuses. Turning an embedded subtitle Off on Feed must fall through to Feed's own
+        // commit_subtitle_track instead of silently dropping the pick.
+        plx_media::route::set_uri_engine_for_test(&mut ps, UriEngine::On);
+        plx_media::route::set_subtitle(&mut ps, 81);
+        ps.bind_source_selection(plx_media::route::SourceSelection {
+            server: sid,
+            part_id: 7,
+            audio_sid: 71,
+            subtitle_sid: 81,
+            audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+        });
+        assert!(ps.ingest_attempt_facts(
+            feed_route,
+            plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts {
+                position_ns: Some(420_000_000_000),
+                ..Default::default()
+            },
+        ));
+        assert!(commit_track(
+            &mut ps,
+            &mut pa,
+            &mut meta,
+            plx_appkit::track_menu::TrackCommit::Subtitle {
+                render_ordinal: -1,
+                stream_id: 0,
+                sidecar_key: None,
+                sidecar_codec: String::new(),
+                memo: None,
+            },
+        ));
+        assert!(
+            !plx_media::route::play_pending(),
+            "busy Starting phase must fall through to Feed commit rather than dropping the pick"
+        );
+        assert_eq!(plx_media::route::cur_sub_sid(&ps), 0);
+
+        // Now settle Feed to Stable, re-trigger Feed->URI ViewerReconfigure for TrueHD, and verify:
+        // (1) outgoing Feed transcode session receives /video/:/transcode/universal/stop, and
+        // (2) declining the landed URI offer via retry_declined_uri_source (AttemptOrigin::Recovery)
+        //     still retires the outgoing Feed attempt cleanly on the fallback Feed landing.
+        assert!(plx_media::route::settle_route_start(
+            &mut ps,
+            feed_route,
+            plx_media::route::RouteStartResult::Started,
+        ));
+        let outgoing_tsession = DECISION_SESSIONS
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("Feed transcode must have sent a /decision session");
+        STOP_QUERIES.lock().unwrap().clear();
+        assert!(commit_track(
+            &mut ps,
+            &mut pa,
+            &mut meta,
+            plx_appkit::track_menu::TrackCommit::Audio {
+                carried: plx_media::route::CarriedAudio {
+                    sid: 71,
+                    ordinal: 0,
+                    codec: "truehd".into(),
+                    channels: 8,
+                    can_normalize_loudness: false,
+                    immersive: true,
+                    sample_rate: 48_000,
+                    bit_depth: 24,
+                    dts_extension: false,
+                },
+                memo: None,
+            },
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let uri_landing = loop {
+            if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                break plan;
+            }
+            assert!(Instant::now() < deadline, "URI reconfigure resolve timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        assert!(
+            STOP_QUERIES
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|q| q.contains(&outgoing_tsession)),
+            "outgoing Feed transcode {outgoing_tsession} must be stopped on reconfigure landing; stops={:?}",
+            *STOP_QUERIES.lock().unwrap()
+        );
+        // Simulate pre-start URI offer decline -> retry_declined_uri_source moves attempt_origin to Recovery.
+        let offer = uri_landing.uri_offer.expect("reconfigure must qualify URI");
+        let ticket = uri_landing.route_start.expect("reconfigure must carry a route_start ticket");
+        assert!(plx_media::route::retry_declined_uri_source(
+            &mut ps,
+            &mut meta,
+            ticket,
+            offer.offer_id(),
+        ));
+        assert_eq!(
+            ps.attempt_origin(),
+            plx_media::player::attempt_metrics::Origin::Recovery
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let feed_fallback = loop {
+            if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                break plan;
+            }
+            assert!(Instant::now() < deadline, "fallback Feed resolve timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(feed_fallback.uri_offer.is_none(), "declined URI must fall back to Feed");
+        assert!(
+            plx_media::player::retire_feed_for_reconfigure(&mut ps, &mut pa),
+            "fallback Feed landing must still retire outgoing Feed attempt even after Recovery origin"
+        );
+        let fallback_route = match plx_media::player::start_playback_tracked(&mut ps, &mut pa) {
+            plx_media::player::BufferfeedStartOutcome::Launched(route) => route,
+            other => panic!("expected Launched fallback Feed route, got {other:?}"),
+        };
+        assert_ne!(fallback_route, feed_route);
+        assert_eq!(
+            ps.attempt_view().backend(),
+            Some(plx_media::player::attempt_view::Backend::Feed)
+        );
+        // Case 4: If a ViewerReconfigure from Feed lands an unplayable/refused plan (here Forced
+        // Direct Play with TrueHD where URI declines because the qualifier refuses it),
+        // `pump_play` returns `None` after `apply_plan` installs `play_verdict` and retires PMS
+        // resources; `retire_feed_for_reconfigure` must still tear down the live Feed attempt so
+        // it does not keep running behind the Error screen, while preserving `play_verdict`.
+        assert!(plx_media::route::settle_route_start(
+            &mut ps,
+            fallback_route,
+            plx_media::route::RouteStartResult::Started,
+        ));
+        assert!(ps.ingest_attempt_facts(
+            fallback_route,
+            plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts {
+                position_ns: Some(500_000_000_000),
+                ..Default::default()
+            },
+        ));
+        plx_media::route::set_uri_engine_for_test(&mut ps, UriEngine::On);
+        plx_media::route::set_direct_play_mode_for_test(
+            &mut ps,
+            plx_media::route::DirectPlayMode::Forced,
+        );
+        // Replace URI port with a refusing qualifier so the reconfigure resolves to Forced refusal.
+        struct RefuseQualifier;
+        impl plx_media::route::uri_preflight::OriginalQualifier for RefuseQualifier {
+            fn qualify(
+                &self,
+                _: &plx_base::task::OffFrame,
+                _: plx_media::route::uri_preflight::OriginalRequest,
+            ) -> plx_media::route::uri_preflight::Verdict {
+                plx_media::route::uri_preflight::Verdict::Refused(
+                    plx_media::route::uri_preflight::UriDecline::NotOffered,
+                )
+            }
+        }
+        ps.install_uri_preflight_port(Some(ResolvePort::new(
+            ProductEvidence {
+                display: DisplayEvidence::ready("test"),
+                callable: caps,
+                certified: caps,
+            },
+            std::sync::Arc::new(RefuseQualifier),
+        )));
+        assert!(commit_track(
+            &mut ps,
+            &mut pa,
+            &mut meta,
+            plx_appkit::track_menu::TrackCommit::Audio {
+                carried: plx_media::route::CarriedAudio {
+                    sid: 71,
+                    ordinal: 0,
+                    codec: "truehd".into(),
+                    channels: 8,
+                    can_normalize_loudness: false,
+                    immersive: true,
+                    sample_rate: 48_000,
+                    bit_depth: 24,
+                    dts_extension: false,
+                },
+                memo: None,
+            },
+        ));
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        assert!(
+            plx_media::route::pump_play(&mut ps, &mut meta).is_none(),
+            "refused Forced reconfigure must land unplayable (pump_play -> None)"
+        );
+        assert!(plx_media::route::play_verdict(&ps).is_some(), "refusal verdict must be installed");
+        assert!(
+            plx_media::player::retire_feed_for_reconfigure(&mut ps, &mut pa),
+            "refused landing must tear down the still-live Feed attempt"
+        );
+        assert!(
+            plx_media::route::play_verdict(&ps).is_some(),
+            "Reload-scope Feed teardown must preserve play_verdict for the Error screen"
+        );
+        assert!(
+            !ps.feed_reconfigure_retires(fallback_route),
+            "retire marker must be cleared after teardown"
+        );
+        plx_media::player::stop_playback(&mut ps, &mut pa);
+        plx_media::route::restore_uri_engine(prior_engine);
         plx_media::route::reset_player_control_for_test(&ps);
         plx_plex::plex::reset_servers_for_test();
     }

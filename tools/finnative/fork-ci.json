@@ -2,6 +2,10 @@
   "_doc": "FinNative's part of the generated/pinned CI files. merge-ci-files.py takes upstream's version of each file, then reapplies exactly this. Edit here, never in the files.",
   "keep_ours": [
     "assets/logo-master.png",
+    "assets/plyn-dvd.png",
+    "assets/plyn-wordmark-dark-shadow.png",
+    "assets/plyn-wordmark-dark.png",
+    "assets/plyn-wordmark-light.png",
     "assets/splash-master.png",
     "pkg/splash.png",
     "pkg/icon.png",
@@ -15,6 +19,12 @@
     "pkg/nightly/largeIcon.png"
   ],
   "budget_overrides": {
+    "binary_bytes": {
+      "limit": 26000000,
+      "measured": 25021904,
+      "measured_on": "2026-12-31",
+      "headroom": "3.9% (limit raised from upstream's 25,000,000 to 26,000,000 at the 2026-12-31 upstream merge: upstream's idle screen saver over the whole library (#1921, #1949), Dolby Vision Profile 7 FEL (#1920) and Experimental re-entry (#1939), on top of the Jellyfin backend crate and FinNative's screens; runtime performance comes before size)"
+    },
     "packages_default": {
       "limit": 95,
       "measured": 95,

@@ -1025,7 +1025,7 @@ pub fn resolve_card_art_fitted(p: Painter, rect: Rect, art: &Art<'_>, fit: ArtFi
     let req = card_art_request_fitted(art, fit);
     let admission = art.motion_identity_for(req.as_ref().map(|q| (q.srv, q.path)))
         .map(|id| crate::card_motion::Scope::card(id, p.to_screen(rect).0));
-    let crate::tex::ArtTex { id: tex, w, h, backdrop, ink } = req
+    let crate::tex::ArtTex { id: tex, w, h, backdrop, ink, .. } = req
         .map_or(crate::tex::ArtTex::default(), |q| crate::tex::resolve_art_on(q.srv, q.path, q.w, q.h, q.png, q.derive));
     #[cfg(feature = "devtriggers")]
     {
@@ -2038,41 +2038,49 @@ pub fn keyline_chip(p: Painter, x: f32, cy: f32, text: &str, col: [f32; 4], meas
 /// its column.
 /// Returns the width drawn, from `r.x` to the last chip's edge.
 pub fn hero_identity(p: Painter, r: Rect, parts: &[&str], resolution: Option<&str>, chips: &[&str], measure: &dyn plx_machine::machine::Measure) -> f32 {
-    identity_row(Some(p), r, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
+    identity_row(Some(p), r, theme::hero::IDENTITY_SIZE, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
 }
 
 /// The width [`hero_identity`] draws in `r`, asking the same measurements and drawing nothing: the
 /// extent the hero shade stands behind ([`crate::hero_shade::HeroShade::add_ink`]).
 pub fn hero_identity_w(r: Rect, parts: &[&str], resolution: Option<&str>, chips: &[&str], measure: &dyn plx_machine::machine::Measure) -> f32 {
-    identity_row(None, r, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
+    identity_row(None, r, theme::hero::IDENTITY_SIZE, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
 }
 
 /// Home's metadata band uses brighter reading ink over the hero art and reserves room for the rating.
 pub fn hero_metadata(p: Painter, r: Rect, parts: &[&str], quality: Option<&str>, range: Option<&str>, rating: &str, measure: &dyn plx_machine::machine::Measure) {
+    hero_metadata_sized(p, r, theme::hero::IDENTITY_SIZE, parts, quality, range, rating, measure);
+}
+
+/// [`hero_metadata`] drawn at a named `theme::size` rung (used by the idle artwork presentation,
+/// where the clearLogo above it is scaled up and stands alone on the screen).
+#[allow(clippy::too_many_arguments)]
+pub fn hero_metadata_sized(p: Painter, r: Rect, size: c_int, parts: &[&str], quality: Option<&str>, range: Option<&str>, rating: &str, measure: &dyn plx_machine::machine::Measure) {
     let rating = (!rating.is_empty() && keyline_chip_w(rating, measure) <= r.w * 0.5).then_some(rating);
     let chips: Vec<&str> = range.into_iter().chain(rating).collect();
-    identity_row(Some(p), r, parts, quality, &chips, theme::hero::INK_READING, measure);
+    identity_row(Some(p), r, size, parts, quality, &chips, theme::hero::INK_READING, measure);
 }
 
 /// The one layout of the identity band, painted with `paint` or only measured without it.
-fn identity_row(paint: Option<Painter>, r: Rect, parts: &[&str], resolution: Option<&str>, chips: &[&str], ink: [f32; 4], measure: &dyn plx_machine::machine::Measure) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn identity_row(paint: Option<Painter>, r: Rect, size: c_int, parts: &[&str], resolution: Option<&str>, chips: &[&str], ink: [f32; 4], measure: &dyn plx_machine::machine::Measure) -> f32 {
     use crate::hstack::{Flow, Item};
     let labels: Vec<&str> = resolution.into_iter().chain(chips.iter().copied()).collect();
     let widths: Vec<Item> = labels.iter().map(|s| Item::new(keyline_chip_w(s, measure))).collect();
     let chip_w = HStack::new(&widths, theme::space::XS, StackAlign::Leading(0.0)).width();
     let budget = (r.w - chip_w - if labels.is_empty() { 0.0 } else { theme::space::SM }).max(0.0);
     let cy = r.y + r.h * 0.5;
-    let y = plx_gfx::text::text_vcenter_y(theme::hero::IDENTITY_SIZE, 0, cy);
-    let run = DottedRun::new(theme::hero::IDENTITY_SIZE, ink, theme::space::SM).measured(measure);
+    let y = plx_gfx::text::text_vcenter_y(size, 0, cy);
+    let run = DottedRun::new(size, ink, theme::space::SM).measured(measure);
     let natural = run.width(measure, parts);
     let text_w = if natural > budget {
         let joined = parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" \u{b7} ");
         let elided = plx_gfx::text::elide_by(&joined, budget, false,
-            |text| measure.width_str(text, theme::hero::IDENTITY_SIZE, false));
+            |text| measure.width_str(text, size, false));
         if let (Some(p), Ok(text)) = (paint, CString::new(elided.as_str())) {
-            p.text(text.as_ptr(), r.x, y, theme::hero::IDENTITY_SIZE, ink, 0, 0);
+            p.text(text.as_ptr(), r.x, y, size, ink, 0, 0);
         }
-        measure.width_str(&elided, theme::hero::IDENTITY_SIZE, false)
+        measure.width_str(&elided, size, false)
     } else if let Some(p) = paint {
         run.draw(p, parts, r.x, y)
     } else {
@@ -2166,6 +2174,10 @@ fn pdf_proposal_facts_keep_air_on_both_sides_of_each_dot() {
     for pair in runs.windows(2) {
         let right = pair[0].at.x + m.width_str(&pair[0].text, theme::size::CAPTION, false);
         assert!((pair[1].at.x - right - theme::space::SM).abs() < 0.01);
+    }
+    for dot in [&runs[1], &runs[3]] {
+        assert_eq!(dot.ink, theme::TEXT_SEPARATOR);
+        assert!(dot.ink[3] >= theme::hero::INK_READING[3], "small dots need at least reading contrast");
     }
     assert_eq!(runs[2].ink, theme::TEXT_PRIMARY);
     assert_eq!(runs[4].ink, theme::TEXT_SECONDARY);
@@ -2537,11 +2549,8 @@ pub fn hairline_in(p: Painter, x: f32, y: f32, w: f32, ink: [f32; 4]) {
 /// that fits chips into a room) or that bolds the parts, or continues another run, sets those here.
 ///
 /// **Empty parts are ABSENT, not blank**: a run with no content contributes neither a draw nor a
-/// separator, so a person with no birthplace gets "Actor · 1987" and never "Actor · 1987 · ". That
-/// is the whole reason this is a component and not a `join(" · ")` — the dot is a *different ink*
-/// from the runs it divides ([`theme::TEXT_SEPARATOR`], .45 of the words' own, which is what every
-/// mock in the design project sets a separator to). A dot sharing the ink of the words either side
-/// JOINS them instead of punctuating them, and one `p.text` call cannot express the difference.
+/// separator, so a person with no birthplace gets "Actor · 1987" and never "Actor · 1987 · ".
+/// Drawing dots separately preserves their contrast when the surrounding words are dimmed.
 ///
 /// The cells (parts and dots) stand where the shared [`crate::hstack::HStack`] puts them, `pad`
 /// apart. Their widths are the [`Self::measured`] capability's when it is set, else what each

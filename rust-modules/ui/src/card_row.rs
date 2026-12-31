@@ -1415,7 +1415,10 @@ pub fn draw_focused_tile_led(
     let f = pop_factor(s, sty.focus_scale);
     // `card` takes the RESTING rect and the scale, not the popped rect: whatever it sets from the
     // tile's size (a fan's live name) must not re-layout on every frame of a pop.
-    crate::widgets::card_fitted(p, rect.scaled(1.0 / s), art, None, rad, true, s, f, led, sty.fit);
+    {
+        let _focused = crate::tex::FocusedScope::enter();
+        crate::widgets::card_fitted(p, rect.scaled(1.0 / s), art, None, rad, true, s, f, led, sty.fit);
+    }
     if let Some(frac) = resume {
         resume_bar(p, rect, frac, rad);
     }
@@ -4256,5 +4259,80 @@ mod rest_tests {
         assert!(most_painted_at_rest(&style(1.0, 0.0, 0.0), 0.0) >= SCR_W as usize);
         let wide = most_painted_at_rest(&style(1920.0, 0.0, 96.0), 0.0);
         assert!((1..=3).contains(&wide), "{wide}");
+    }
+
+    /// `draw_tile_led` passes `focused = true` to `widgets::card_fitted` so scaling uses the
+    /// resting frame; that must NOT mark unfocused tiles as the focused opener card for low-RAM
+    /// pinning. Only `draw_focused_tile_led` (and a caller that enters `FocusedScope` around its
+    /// focused `lead_focused`) may populate `tex::focused_keys()`.
+    #[test]
+    fn unfocused_draw_tile_does_not_capture_focused_keys() {
+        use crate::art_fit::Derive;
+        use crate::tex::{self, FocusedScope, Source, Warm};
+        use plx_machine::machine::PosterKey;
+
+        struct Spy;
+        impl Source for Spy {
+            fn probe(&self, _: u16, path: &str, _: i32, _: i32, _: bool, _: Option<Derive>) -> Option<PosterKey> {
+                match path {
+                    "/unfocused" => Some(PosterKey(10)),
+                    "/focused" => Some(PosterKey(20)),
+                    "/grid-led" => Some(PosterKey(30)),
+                    _ => None,
+                }
+            }
+            fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<Derive>) -> Warm { Warm::Known }
+            fn logo(&self, _: u16, _: &str) -> Option<PosterKey> { None }
+            fn logo_warm(&self, _: u16, _: &str) -> Warm { Warm::Known }
+            fn unresident(&self, _: PosterKey, _: bool) {}
+            fn idle(&self) -> bool { true }
+        }
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                tex::reset_for_test(0);
+                tex::begin_focused_capture();
+            }
+        }
+
+        static SPY: Spy = Spy;
+        let _guard = plx_base::testlock::serial();
+        let _reset = ResetGuard;
+        tex::reset_for_test(1 << 20);
+        tex::install(&SPY);
+        tex::begin_focused_capture();
+
+        let rect = Rect::new(100.0, 200.0, RowStyle::HOME.w, RowStyle::HOME.h);
+        let tile = |thumb| crate::tile::TileFacts { owner: 1, thumb, ..Default::default() };
+
+        // Unfocused tile draw (and bare lead_focused for resting sample tiles) must not capture.
+        draw_tile(Painter::root(), Art::Poster(Some(tile("/unfocused"))), rect, 1.0, &RowStyle::HOME, None);
+        let _ = lead_focused(Painter::root(), &Art::Poster(Some(tile("/unfocused"))), rect, 1.0, &RowStyle::HOME);
+        assert!(tex::focused_keys().is_empty(), "unfocused tile draw must not capture opener pin keys");
+
+        // Focused tile draw captures its key.
+        draw_focused_tile_led(
+            Painter::root(),
+            Art::Poster(Some(tile("/focused"))),
+            rect.scaled(RowStyle::HOME.focus_scale),
+            RowStyle::HOME.focus_scale,
+            &RowStyle::HOME,
+            None,
+            None,
+        );
+        assert_eq!(tex::focused_keys(), vec![PosterKey(20)]);
+
+        // Pre-resolved focused grid lead captures when wrapped in FocusedScope.
+        {
+            let _scope = FocusedScope::enter();
+            let _ = lead_focused(
+                Painter::root(),
+                &Art::Poster(Some(tile("/grid-led"))),
+                rect.scaled(RowStyle::HOME.focus_scale),
+                RowStyle::HOME.focus_scale,
+                &RowStyle::HOME,
+            );
+        }
+        assert_eq!(tex::focused_keys(), vec![PosterKey(20), PosterKey(30)]);
     }
 }

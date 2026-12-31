@@ -22,6 +22,8 @@ pub(super) struct Resources {
     run_w: f32,
     head_w: f32,
     scope: Option<SourceScopeSnapshot>,
+    /// Whether the line in `scope_line` names Plex's catalog: it is rebuilt when that changes too.
+    scope_catalog: bool,
     scope_line: Option<CString>,
     recents: Option<plx_data::search::recents::RecentsSnapshot>,
     recent_runs: Vec<CString>,
@@ -32,6 +34,11 @@ pub(super) struct Resources {
 }
 
 impl Resources {
+    /// The scope line the page draws under the field, as prepared.
+    #[cfg(test)]
+    pub(super) fn scope_line_for_test(&self) -> Option<String> {
+        self.scope_line.as_ref().map(|line| line.to_string_lossy().into_owned())
+    }
     pub(super) fn prepare<H: SearchLike>(
         &mut self,
         query: &str,
@@ -66,8 +73,10 @@ impl Resources {
             .scope
             .as_ref()
             .is_none_or(|old| !old.same_publication(scope))
+            || self.scope_catalog != H::search(cx).catalog_searched()
         {
-            self.scope_line = scope_text(scope.sources()).map(|line| {
+            self.scope_catalog = H::search(cx).catalog_searched();
+            self.scope_line = scope_text(scope.sources(), H::search(cx).catalog_searched()).map(|line| {
                 cstring(&elide(
                     &line,
                     layout::FIELD.w,
@@ -566,6 +575,9 @@ fn source_label(source: &ScopeSource) -> String {
         plx_os::i18n::msg::browse_search_shared_server().into()
     }
 }
+/// Plex's own catalog in the scope line: a brand name, the same in every language.
+const PLEX: &str = "Plex";
+
 fn join(names: &[String]) -> String {
     match names {
         [] => String::new(),
@@ -575,12 +587,18 @@ fn join(names: &[String]) -> String {
     }
 }
 fn name_set(sources: &[&ScopeSource]) -> String {
+    name_set_with(sources, None)
+}
+/// [`name_set`] with one more name last in the same list (Plex's catalog), so it joins as
+/// "A, B and Plex" rather than "A and B and Plex".
+fn name_set_with(sources: &[&ScopeSource], extra: Option<&str>) -> String {
     let shares: Vec<_> = sources.iter().filter(|source| !source.household).collect();
     if shares.len() <= 2 {
         return join(
             &sources
                 .iter()
                 .map(|source| source_label(source))
+                .chain(extra.map(str::to_owned))
                 .collect::<Vec<_>>(),
         );
     }
@@ -604,15 +622,20 @@ fn name_set(sources: &[&ScopeSource]) -> String {
     } else {
         plx_os::i18n::msg::browse_search_shared_sources(shares.len() as i64)
     });
+    names.extend(extra.map(str::to_owned));
     join(&names)
 }
-fn scope_text(sources: &[ScopeSource]) -> Option<String> {
+/// The line under the field: which sources this query searches. `catalog` is whether Plex's catalog
+/// is asked too (`SearchView::catalog_searched`): it is then the last name of the "Searching …"
+/// line ("Searching nas-home and Plex", the v3 board), joined the way server names are. The
+/// unreachable lines are about servers alone and stay as they are.
+fn scope_text(sources: &[ScopeSource], catalog: bool) -> Option<String> {
     if sources.is_empty() {
         return None;
     }
     let (live, down): (Vec<_>, Vec<_>) = sources.iter().partition(|source| source.live);
     if down.is_empty() {
-        let mut line = plx_os::i18n::msg::browse_search_searching(&name_set(&live));
+        let mut line = plx_os::i18n::msg::browse_search_searching(&name_set_with(&live, catalog.then_some(PLEX)));
         let mut shares = live
             .iter()
             .filter(|source| !source.household && !source.handle.is_empty());
@@ -657,7 +680,7 @@ mod tests {
         let es = LocaleContext::resolve(Preference::Es, None, None, None, None);
         assert_eq!(msg::browse_search_partial_in(&es, "Biblioteca A", "Servidor B"),
             "No se puede conectar con Servidor B · solo hay resultados de Biblioteca A");
-        assert_eq!(msg::browse_search_placeholder_c_in(&be).to_str().unwrap(), "Пошук у вашай бібліятэцы");
+        assert_eq!(msg::browse_search_placeholder_c_in(&be).to_str().unwrap(), "Пошук фільмаў і серыялаў");
     }
 
     use plx_data::search::{Item, Kind, State};
@@ -888,19 +911,36 @@ mod tests {
     #[test]
     fn one_source_is_named_and_only_no_source_is_silent() {
         assert_eq!(
-            scope_text(&[own("nas-home")]).unwrap(),
+            scope_text(&[own("nas-home")], false).unwrap(),
             "Searching nas-home"
         );
-        assert_eq!(scope_text(&[own("")]).unwrap(), "Searching your server");
+        assert_eq!(scope_text(&[own("")], false).unwrap(), "Searching your server");
         assert_eq!(
-            scope_text(&[share("Film Club", "friend")]).unwrap(),
+            scope_text(&[share("Film Club", "friend")], false).unwrap(),
             "Searching Film Club"
         );
         assert_eq!(
-            scope_text(&[down(own("nas-home"))]).unwrap(),
+            scope_text(&[down(own("nas-home"))], false).unwrap(),
             "nas-home unreachable"
         );
-        assert_eq!(scope_text(&[]), None);
+        assert_eq!(scope_text(&[], false), None);
+    }
+
+    /// **Plex's catalog is named when the query asks it** (the v3 board's "Searching Demo Library and
+    /// Plex"): the last name of the line, joined like server names, and only on the line that says
+    /// what is searched. With no account to ask the catalog as, the line is the servers' alone, and
+    /// the unreachable lines stay about servers.
+    #[test]
+    fn the_catalog_is_named_beside_the_servers_only_when_it_is_searched() {
+        assert_eq!(scope_text(&[own("nas-home")], true).unwrap(), "Searching nas-home and Plex");
+        assert_eq!(scope_text(&[own("nas-home")], false).unwrap(), "Searching nas-home");
+        assert_eq!(scope_text(&[own("")], true).unwrap(), "Searching your server and Plex");
+        assert_eq!(
+            scope_text(&[household("nas-home"), share("Film Club", "friend")], true).unwrap(),
+            "Searching nas-home, Film Club and Plex · friend"
+        );
+        assert_eq!(scope_text(&[down(own("nas-home"))], true).unwrap(), "nas-home unreachable");
+        assert_eq!(scope_text(&[], true), None, "no server: the line says nothing, as before");
     }
 
     /// A managed/Guest profile's household server was the whole bug: `source_label`/`name_set` read
@@ -911,11 +951,11 @@ mod tests {
     #[test]
     fn a_household_profiles_only_source_is_named_not_read_as_a_shared_server() {
         assert_eq!(
-            scope_text(&[household("nas-home")]).unwrap(),
+            scope_text(&[household("nas-home")], false).unwrap(),
             "Searching nas-home"
         );
         assert_eq!(
-            scope_text(&[household("")]).unwrap(),
+            scope_text(&[household("")], false).unwrap(),
             "Searching your server"
         );
     }
@@ -928,7 +968,7 @@ mod tests {
     #[test]
     fn a_household_source_is_named_while_a_friends_share_stays_credited_and_counted() {
         assert_eq!(
-            scope_text(&[household("nas-home"), share("Film Club", "friend")]).unwrap(),
+            scope_text(&[household("nas-home"), share("Film Club", "friend")], false).unwrap(),
             "Searching nas-home and Film Club · friend"
         );
         let many = vec![
@@ -938,10 +978,11 @@ mod tests {
             share("C", "cat"),
         ];
         assert_eq!(
-            scope_text(&many).unwrap(),
+            scope_text(&many, false).unwrap(),
             "Searching nas-home and 3 shared libraries",
             "the household source must not inflate — or hide inside — the shared-library count"
         );
+        assert_eq!(scope_text(&many, true).unwrap(), "Searching nas-home, 3 shared libraries and Plex");
     }
 
     /// An unnamed, unhandled friend's share must still read as "a shared server" even when a
@@ -950,7 +991,7 @@ mod tests {
     #[test]
     fn an_unnamed_friends_share_still_reads_as_a_shared_server_beside_a_household_source() {
         assert_eq!(
-            scope_text(&[household("nas-home"), share("", "")]).unwrap(),
+            scope_text(&[household("nas-home"), share("", "")], false).unwrap(),
             "Searching nas-home and a shared server"
         );
     }
@@ -958,20 +999,20 @@ mod tests {
     #[test]
     fn two_live_sources_name_both_and_attribute_the_share() {
         assert_eq!(
-            scope_text(&[own("nas-home"), share("Film Club", "friend")]).unwrap(),
+            scope_text(&[own("nas-home"), share("Film Club", "friend")], false).unwrap(),
             "Searching nas-home and Film Club · friend"
         );
     }
 
     #[test]
     fn a_share_is_named_by_its_library_and_never_by_its_hostname() {
-        let t = scope_text(&[own("nas-home"), share("Film Club", "friend")]).unwrap();
+        let t = scope_text(&[own("nas-home"), share("Film Club", "friend")], false).unwrap();
         assert!(t.contains("Film Club"));
         assert!(!t.contains("a-hostname"));
         assert!(t.contains("nas-home"));
         let mut two = share("Film Club", "friend");
         two.libraries = vec!["Film Club".into(), "Archive".into()];
-        let t = scope_text(&[own("nas-home"), two]).unwrap();
+        let t = scope_text(&[own("nas-home"), two], false).unwrap();
         assert_eq!(t, "Searching nas-home and friend");
         assert_eq!(t.matches("friend").count(), 1);
     }
@@ -986,7 +1027,7 @@ mod tests {
             mk("C", "cat"),
         ];
         assert_eq!(
-            scope_text(&many).unwrap(),
+            scope_text(&many, false).unwrap(),
             "Searching nas-home and 3 shared libraries"
         );
         let mut blank = vec![
@@ -999,7 +1040,7 @@ mod tests {
             source.libraries.clear();
         }
         assert_eq!(
-            scope_text(&blank).unwrap(),
+            scope_text(&blank, false).unwrap(),
             "Searching nas-home and 3 shared sources"
         );
     }
@@ -1007,7 +1048,7 @@ mod tests {
     #[test]
     fn a_share_with_no_handle_is_named_but_not_attributed() {
         assert_eq!(
-            scope_text(&[own("nas-home"), share("Film Club", "")]).unwrap(),
+            scope_text(&[own("nas-home"), share("Film Club", "")], false).unwrap(),
             "Searching nas-home and Film Club"
         );
     }
@@ -1015,7 +1056,7 @@ mod tests {
     #[test]
     fn an_unreachable_source_names_itself_and_what_is_left() {
         assert_eq!(
-            scope_text(&[own("nas-home"), down(share("Film Club", "friend"))]).unwrap(),
+            scope_text(&[own("nas-home"), down(share("Film Club", "friend"))], false).unwrap(),
             "Film Club unreachable · results from nas-home only"
         );
     }
@@ -1023,7 +1064,7 @@ mod tests {
     #[test]
     fn your_own_server_going_quiet_reads_the_same_way() {
         assert_eq!(
-            scope_text(&[down(own("nas-home")), share("Film Club", "friend")]).unwrap(),
+            scope_text(&[down(own("nas-home")), share("Film Club", "friend")], false).unwrap(),
             "nas-home unreachable · results from Film Club only"
         );
     }
@@ -1031,7 +1072,7 @@ mod tests {
     #[test]
     fn with_nothing_answering_there_is_no_results_from_clause_to_write() {
         assert_eq!(
-            scope_text(&[down(own("nas-home")), down(share("Film Club", "friend"))]).unwrap(),
+            scope_text(&[down(own("nas-home")), down(share("Film Club", "friend"))], false).unwrap(),
             "nas-home and Film Club unreachable"
         );
     }
@@ -1043,7 +1084,7 @@ mod tests {
                 own("nas-home"),
                 share("Film Club", "friend"),
                 share("Archive", "pal")
-            ])
+            ], false)
             .unwrap(),
             "Searching nas-home, Film Club and Archive"
         );
@@ -1052,7 +1093,7 @@ mod tests {
     #[test]
     fn two_shares_are_named_but_neither_is_attributed() {
         assert_eq!(
-            scope_text(&[share("Film Club", "friend"), share("Archive", "pal")]).unwrap(),
+            scope_text(&[share("Film Club", "friend"), share("Archive", "pal")], false).unwrap(),
             "Searching Film Club and Archive"
         );
     }
@@ -1060,11 +1101,11 @@ mod tests {
     #[test]
     fn an_unnamed_source_still_produces_a_sentence() {
         assert_eq!(
-            scope_text(&[own(""), share("Film Club", "friend")]).unwrap(),
+            scope_text(&[own(""), share("Film Club", "friend")], false).unwrap(),
             "Searching your server and Film Club · friend"
         );
         assert_eq!(
-            scope_text(&[own("nas-home"), share("", "")]).unwrap(),
+            scope_text(&[own("nas-home"), share("", "")], false).unwrap(),
             "Searching nas-home and a shared server"
         );
     }
@@ -1072,7 +1113,7 @@ mod tests {
     #[test]
     fn an_undescribed_roster_does_not_call_every_machine_yours() {
         assert_eq!(
-            scope_text(&[own(""), share("", "")]).unwrap(),
+            scope_text(&[own(""), share("", "")], false).unwrap(),
             "Searching your server and a shared server"
         );
     }

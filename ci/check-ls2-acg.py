@@ -112,6 +112,7 @@ DEV_ONLY_METHODS: frozenset[str] = frozenset({
 COMMUNITY_ONLY_METHODS: dict[str, str] = {
     "org.webosbrew.hbchannel.service/exec": '#[cfg(not(feature = "hosted-entry"))]\npub mod jail_repair;',
     "com.webos.service.audio/getSoundOutput": '#[cfg(not(feature = "hosted-entry"))]\npub mod sound_watch;',
+    "com.webos.applicationManager/launchDefaultApp": '#[cfg(all(not(test), not(feature = "hosted-entry")))]\nfn launch_default_app() -> bool {',
 }
 
 LUNA_URI_RE = re.compile(r'"(?:luna|palm)://([^"]+)"')

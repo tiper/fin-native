@@ -100,6 +100,13 @@ impl SearchStore {
         self.state.snapshot()
     }
 
+    /// [`Self::snapshot`] as published for a profile with a plex.tv account, so the publication says
+    /// the catalog is searched (`SearchView::catalog_searched`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn snapshot_with_account_for_test(&self) -> SearchSnapshot {
+        self.state.snapshot_with_account_for_test()
+    }
+
     /// `household`: the signed-in profile's household member ids, read by the application's
     /// `Bridge` and handed in (`SearchState::snapshot_with_directory`).
     pub fn snapshot_with_directory_and_input(

@@ -72,7 +72,7 @@ pub trait Backend: Send + Sync {
     fn section_directory(&self, section_key: i64, directory: &str, filters: &[(String, String)]) -> Option<MediaContainer> {
         None
     }
-    /// The A-Z rail's count-only read and extent read, as `Client::section_total` and
+    /// The count-only read (the A-Z rail's and the idle screen saver's) and the rail's extent read, as `Client::section_total` and
     /// `Client::section_oldest` answer them.
     fn section_total(&self, section_key: i64, terms: &[(String, String)]) -> Option<SectionTotal> {
         None

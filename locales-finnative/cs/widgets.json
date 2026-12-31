@@ -4,7 +4,6 @@
   "widgets.repair.body": "Pomocí root přístupu Homebrew Channelu aktualizujte sandbox FinNative nativním profilem LG. Je nutná TV s root přístupem. Poté FinNative zavřete a znovu spusťte.",
   "widgets.repair.reopen": "Před přehráváním videa FinNative zavřete a znovu spusťte.",
   "widgets.repair.start_failed": "Opravu se nepodařilo spustit. Zavřete FinNative a zkuste to znovu.",
-  "widgets.tracks.enh_note_burn": "Titulky zůstanou zapnuté. Server kvůli nim video upraví, takže obraz může být o něco méně ostrý.",
   "widgets.tracks.enh_reason_not_analyzed": "Pro toto video zatím není k dispozici. Server musí nejprve analyzovat zvuk.",
   "widgets.tracks.enh_reason_refused": "Váš server tuto funkci u tohoto videa nemohl zapnout.",
   "widgets.menu.quality_converted_note": "Váš server toto video převádí.",

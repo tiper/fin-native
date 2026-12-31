@@ -1543,6 +1543,8 @@ pub(crate) unsafe fn construct(
         motion_defer_uploads,
         platform,
         last_input,
+        idle_art: Default::default(),
+        idle_assets: Default::default(),
         loop_t,
         iters_ct,
         loop_shown,

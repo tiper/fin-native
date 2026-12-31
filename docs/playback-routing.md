@@ -85,7 +85,7 @@ flowchart TD
     Dv8Check -->|"No"| HdrBase["Direct Play HDR10 / SDR / HLG base layer (no DV declaration)"]
 
     VideoCodec -->|"Dolby Vision P7 (Blu-ray MEL/FEL)"| Dv7Check{"DV-capable TV (webOS 4+) and DV = Auto?"}
-    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV. Experimental on a dts_restore_plus set: MKV offered to the TV's player — see Section 4"]
+    Dv7Check -->|"Yes"| Dv7Conv["Plyn converts P7 -> P8.1 in app (FEL residual dropped) -> Native DV. Experimental on a dts_restore_plus set (webOS 10.3+): offered to the TV's player — see Section 4"]
     Dv7Check -->|"No"| HdrBase
 
     VideoCodec -->|"HEVC / H.264 / HDR10 / HLG / supported AV1 or VP9 (10-bit VP9 webOS 4 only)"| Engine{"Engine = Experimental?"}
@@ -123,7 +123,7 @@ flowchart TD
     SubGate -->|"No (None, Subtitles: Off, or an external text file, drawn by Plyn)"| StdVerdict{"StandardDirectPlay (TV video, TV native audio, DV, container)?"}
 
     StdVerdict -->|"No (incl. app-decoded lossy DTS or wider-than-TV DTS-HD in Auto)"| StdLog
-    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or P7 other than an MKV on a set with a TRUEHD row), or EDID-blocked DTS?"}
+    StdVerdict -->|"Yes"| DvDts{"DV file with (DV Off, MKV < webOS 10.3, or P7 before webOS 10.3 or without a TRUEHD row), or EDID-blocked DTS?"}
     DvDts -->|"Yes"| StdLog
     DvDts -->|"No"| UriLoad["LG URI pipeline Load (subtitle.show=false when Off)"]
 

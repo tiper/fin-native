@@ -75,7 +75,12 @@ impl ArtPhase {
     /// A page backdrop owns its history across held frames. Only advance
     /// on a visible paint, so prewarming cannot consume the dissolve.
     pub fn arrival(self, hit: bool) -> (Self, f32) {
-        let (phase, shown) = art_after(self, hit, frame_ms());
+        self.arrival_over(hit, crate::xfade::IN_MS)
+    }
+
+    /// [`arrival`](Self::arrival) over an explicit smoothstep duration in milliseconds.
+    pub fn arrival_over(self, hit: bool, duration_ms: f32) -> (Self, f32) {
+        let (phase, shown) = art_after_over(self, hit, frame_ms(), duration_ms);
         if matches!(phase, Self::Arriving { .. }) { plx_machine::motion::report::note_motion(); }
         (phase, shown)
     }
@@ -200,13 +205,17 @@ impl History {
 /// after [`xfade::IN_MS`](crate::xfade::IN_MS)); a hit with nothing to dissolve over is fully
 /// shown. Frame time that goes backwards (a replay rewound) reads as the start.
 fn art_after(prev: ArtPhase, hit: bool, now: u32) -> (ArtPhase, f32) {
+    art_after_over(prev, hit, now, crate::xfade::IN_MS)
+}
+
+fn art_after_over(prev: ArtPhase, hit: bool, now: u32, duration_ms: f32) -> (ArtPhase, f32) {
     if !hit { return (ArtPhase::Waiting, 0.0) }
     match prev {
         ArtPhase::Settled => (ArtPhase::Settled, 1.0),
         ArtPhase::Waiting => (ArtPhase::Arriving { since: now }, 0.0),
         ArtPhase::Arriving { since } => {
             let age = if now >= since { (now - since) as f32 } else { 0.0 };
-            if age >= crate::xfade::IN_MS { (ArtPhase::Settled, 1.0) } else { (ArtPhase::Arriving { since }, crate::xfade::arrived(age)) }
+            if age >= duration_ms { (ArtPhase::Settled, 1.0) } else { (ArtPhase::Arriving { since }, crate::xfade::smooth(age / duration_ms)) }
         }
     }
 }

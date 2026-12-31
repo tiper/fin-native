@@ -38,7 +38,7 @@ pub(crate) const IN_MS: f32 = 140.0;
 
 /// The dissolve's easing: a smoothstep of the linear ramp `t` (clamped to 0..1). The one curve
 /// every fade-in on this page's dissolve shares — [`Xfade::alpha`] and [`arrived`].
-pub(crate) fn smooth(t: f32) -> f32 {
+pub fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

@@ -84,6 +84,7 @@ pub(crate) fn take_upload_stats() -> (u32, u64) {
 }
 
 const PT_CAP: usize = 64;
+const _: () = assert!(PT_CAP <= u64::BITS as usize);
 /// Decoded pixels waiting for upload, independent of the persistent and GPU cache budgets.
 /// Existing active decodes can exceed this threshold; no further demand work starts until
 /// the upload queue drains. This prevents a fast disk from queuing 64 large backdrops.
@@ -101,9 +102,15 @@ const LOW_RAM_ART_H: c_int = 720;
 static LOW_RAM: AtomicBool = AtomicBool::new(false);
 static BACKLOG_PEAK: AtomicU64 = AtomicU64::new(0);
 
+/// Decoded RGBA byte size of a slot's picture (`0` before a decode lands).
+fn slot_decoded_bytes(s: &Pslot) -> usize {
+    (s.pw.max(0) as usize)
+        .saturating_mul(s.ph.max(0) as usize)
+        .saturating_mul(4)
+}
+
 fn decoded_slot_bytes(slots: &[Pslot; PT_CAP]) -> usize {
-    slots.iter().filter(|s| s.state == P_DECODED)
-        .map(|s| s.pw.max(0) as usize * s.ph.max(0) as usize * 4).sum()
+    slots.iter().filter(|s| s.state == P_DECODED).map(slot_decoded_bytes).sum()
 }
 
 fn decode_admitted_under(slots: &[Pslot; PT_CAP], pending_bytes: usize, limit: usize) -> bool {
@@ -474,6 +481,9 @@ pub(crate) enum ResourceOutcome {
 
 struct Store {
     slots: [Pslot; PT_CAP],
+    /// Bitmask of non-residency slots pinned while an active card transition is open
+    /// (`PosterSource::set_pinned`).
+    pinned_mask: u64,
     results: Vec<ResourceOutcome>,
     clock: c_uint,
     frame: c_uint,
@@ -485,6 +495,7 @@ impl Store {
     const fn new() -> Store {
         Store {
             slots: [Pslot::ZERO; PT_CAP],
+            pinned_mask: 0,
             results: Vec::new(),
             clock: 0,
             frame: 0,
@@ -993,10 +1004,38 @@ fn settled_failed(srv: ServerId, key_s: &str) -> bool {
     slot_failed || (baked_prefix(key_s) && miss::known(srv, key_s, miss::Currency::live(srv)))
 }
 
+/// Pure half of [`PosterSource::set_pinned`]: compute the `u64` slot bitmask of valid,
+/// non-residency slots named by `keys` (`PosterKey(i)` names slot `i`, including `0`).
+/// Out-of-range keys, empty/failed/unmeasured slots, and heavy [`tex::RESIDENCY_BYTES`]
+/// entries (backdrops, large hero logos) are never pinned so low-RAM budgets stay bounded.
+fn pinned_mask_for(slots: &[Pslot; PT_CAP], keys: &[PosterKey]) -> u64 {
+    let mut mask = 0u64;
+    for &key in keys {
+        let idx = key.0 as usize;
+        if idx >= PT_CAP {
+            continue;
+        }
+        let s = &slots[idx];
+        let bytes = slot_decoded_bytes(s);
+        if matches!(s.state, P_READY | P_DECODED | P_EVICTED | P_WANT | P_LOADING)
+            && bytes > 0
+            && bytes <= tex::RESIDENCY_BYTES
+        {
+            mask |= 1u64 << idx;
+        }
+    }
+    mask
+}
+
+#[inline]
+fn slot_pinned(pinned_mask: u64, idx: usize) -> bool {
+    (pinned_mask & (1u64 << idx)) != 0
+}
+
 /// The slot a miss claims, as a PURE function of what the store looks like: the first EMPTY, else
-/// the least-recently-used SETTLED (`P_READY`/`P_EVICTED`/`P_FAILED`/`P_RETRY`) slot no draw has
-/// touched for [`WANT_STALE_FRAMES`] frames, else the oldest stale request, else `None` —
-/// "everything is either in flight or on screen; skip this request".
+/// the least-recently-used unpinned SETTLED (`P_READY`/`P_EVICTED`/`P_FAILED`/`P_RETRY`) slot no
+/// draw has touched for [`WANT_STALE_FRAMES`] frames, else the oldest unpinned stale request, else
+/// `None` — "everything is in flight, pinned, or on screen; skip this request".
 ///
 /// **A slot a draw touched LAST frame is a card on screen, exactly as one touched this frame is**
 /// ([`drawn_recently`]). The per-frame stamp alone protects only the cards drawn BEFORE the miss
@@ -1028,13 +1067,16 @@ fn settled_failed(srv: ServerId, key_s: &str) -> bool {
 /// is drawn, and a later draw simply asks again. Settled slots still go first, so this never costs
 /// a picture the store holds. Only DRAWN demand qualifies (`visible`): a speculative warm or a
 /// lookahead entry has never been drawn and is bounded by [`warm_admissible`] instead.
-fn victim(slots: &[Pslot; PT_CAP], frame: c_uint) -> Option<usize> {
+fn victim(slots: &[Pslot; PT_CAP], frame: c_uint, pinned_mask: u64) -> Option<usize> {
     if let Some(i) = (0..PT_CAP).find(|&i| slots[i].state == P_EMPTY) {
         return Some(i);
     }
     let mut oldest = c_uint::MAX;
     let mut pick = None;
     for i in 0..PT_CAP {
+        if slot_pinned(pinned_mask, i) {
+            continue;
+        }
         let s = &slots[i];
         if is_settled_victim(s, frame) && s.use_ < oldest {
             oldest = s.use_;
@@ -1045,6 +1087,9 @@ fn victim(slots: &[Pslot; PT_CAP], frame: c_uint) -> Option<usize> {
         return pick;
     }
     for i in 0..PT_CAP {
+        if slot_pinned(pinned_mask, i) {
+            continue;
+        }
         let s = &slots[i];
         if want_is_stale(s, frame) && s.use_ < oldest {
             oldest = s.use_;
@@ -1086,11 +1131,11 @@ fn want_is_stale(s: &Pslot, frame: c_uint) -> bool {
 /// be: the rule, in order, is
 ///
 /// 1. the first EMPTY slot;
-/// 2. else the least-recently-used settled slot that is NOT itself a lookahead entry, was not
+/// 2. else the least-recently-used unpinned settled slot that is NOT itself a lookahead entry, was not
 ///    drawn this frame, and is OLDER than the [`AHEAD_PROTECT`] most recently used ordinary
 ///    slots. At rest nothing is stamped with the current frame, so recency is the only thing that
 ///    tells the cards on screen (the newest draws) from the rows that scrolled away;
-/// 3. else, only once [`AHEAD_MAX`] slots are already lookahead entries, the oldest of THEM.
+/// 3. else, only once [`AHEAD_MAX`] slots are already lookahead entries, the oldest unpinned of THEM.
 ///    Clause 3 is what lets a jump to a new place reclaim the old place's lookahead, and is bounded
 ///    for the reason the next paragraph gives.
 ///
@@ -1103,14 +1148,17 @@ fn want_is_stale(s: &Pslot, frame: c_uint) -> bool {
 /// so every clause-3 eviction removes an entry older than the set's newest, and the screen runs
 /// out of older strangers after finitely many. A Draw is unaffected by any of this: [`victim`]
 /// still sees a lookahead slot as an ordinary settled one, so a visible miss always finds a slot
-/// unless every slot is in flight or a card on screen ([`drawn_recently`]).
-fn ahead_victim(slots: &[Pslot; PT_CAP], frame: c_uint) -> Option<usize> {
+/// unless every slot is in flight, pinned, or a card on screen ([`drawn_recently`]).
+fn ahead_victim(slots: &[Pslot; PT_CAP], frame: c_uint, pinned_mask: u64) -> Option<usize> {
     if let Some(i) = (0..PT_CAP).find(|&i| slots[i].state == P_EMPTY) {
         return Some(i);
     }
     let mut oldest = c_uint::MAX;
     let mut pick = None;
     for i in 0..PT_CAP {
+        if slot_pinned(pinned_mask, i) {
+            continue;
+        }
         let s = &slots[i];
         if !s.ahead && is_settled_victim(s, frame) && s.use_ < oldest
             // `newer` counts every ordinary slot younger than this one, in flight or settled.
@@ -1125,6 +1173,9 @@ fn ahead_victim(slots: &[Pslot; PT_CAP], frame: c_uint) -> Option<usize> {
         return pick;
     }
     for i in 0..PT_CAP {
+        if slot_pinned(pinned_mask, i) {
+            continue;
+        }
         let s = &slots[i];
         if s.ahead && is_settled_victim(s, frame) && s.use_ < oldest {
             oldest = s.use_;
@@ -1387,8 +1438,12 @@ fn lookup_art(srv: ServerId, key_s: &str, touch: Touch, derive: Option<Derive>) 
         trace::outcome("declined_new");
         return (None, Warm::Full);
     }
-    // miss: prefer EMPTY, else LRU-evict a settled slot no card on screen is using
-    let chosen = if touch == Touch::Ahead { ahead_victim(&g.slots, g.frame) } else { victim(&g.slots, g.frame) };
+    // miss: prefer EMPTY, else LRU-evict an unpinned settled slot no card on screen is using
+    let chosen = if touch == Touch::Ahead {
+        ahead_victim(&g.slots, g.frame, g.pinned_mask)
+    } else {
+        victim(&g.slots, g.frame, g.pinned_mask)
+    };
     let idx = match chosen {
         Some(i) => i,
         None => { trace::outcome("store_full"); return (None, Warm::Full) } // all visible: skip
@@ -1569,6 +1624,10 @@ impl tex::Source for PosterSource {
             }
             log_residency();
         }
+    }
+    fn set_pinned(&self, keys: &[PosterKey]) {
+        let mut g = store();
+        g.pinned_mask = pinned_mask_for(&g.slots, keys);
     }
     fn idle(&self) -> bool {
         store_idle()
@@ -2152,13 +2211,15 @@ fn build_decoded(rgba: Box<[u8]>, w: c_int, h: c_int, derive: Option<Derive>) ->
     if rgba.len() != expected {
         return None;
     }
-    let picture = Decoded {
+    let mut picture = Decoded {
         w: w as u16,
         h: h as u16,
         rgba,
         backdrop: None,
         ink: None,
+        top_left_luma: None,
     };
+    picture.top_left_luma = plx_ui::art_fit::top_left_brand_luma(&picture);
     Some(match derive {
         Some(spec) => plx_ui::art_fit::attach_derived(picture, spec),
         None => picture,
@@ -2182,6 +2243,12 @@ fn poster_worker() {
                 note_backlog(&g.slots);
                 if decode_admitted_under(&g.slots, tex::pending_bytes(), g.decode_backlog_max) {
                     if let Some(i) = next_wanted(&g.slots) { break i; }
+                }
+                if plx_os::imgcache::idle_writes_due() {
+                    drop(g);
+                    plx_os::imgcache::flush_idle_writes();
+                    g = store();
+                    continue;
                 }
                 g = CV.wait_timeout(g, Duration::from_millis(50))
                     .map(|(guard, _)| guard).unwrap_or_else(|e| e.into_inner().0);
@@ -2384,6 +2451,7 @@ pub(crate) fn init() {
         g.quit = false;
         g.decode_backlog_max = backlog_max;
         g.slots = [Pslot::ZERO; PT_CAP];
+        g.pinned_mask = 0;
         g.workers.clear();
     }
     plx_base::eventlog::log(&format!(
@@ -2403,6 +2471,7 @@ pub(crate) fn shutdown() {
     {
         let mut g = store();
         g.quit = true;
+        g.pinned_mask = 0;
     }
     CV.notify_all();
     refresh::shutdown();
@@ -3097,6 +3166,7 @@ mod tests {
                 rgba: vec![0; BYTES].into_boxed_slice(),
                 backdrop: None,
                 ink: None,
+                top_left_luma: None,
             }),
         };
         tex::accept(decoded(PosterKey(0)));
@@ -3234,7 +3304,7 @@ mod tests {
 
         let decoded = |key| PosterReady {
             key,
-            result: Ok(Decoded { w: 2, h: 2, rgba: vec![0; BYTES].into_boxed_slice(), backdrop: None, ink: None }),
+            result: Ok(Decoded { w: 2, h: 2, rgba: vec![0; BYTES].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }),
         };
         let mut budget = plx_ui::frame::Budget::new();
         let mut present = plx_machine::present::Present::new();
@@ -4153,7 +4223,7 @@ mod tests {
     fn victim_prefers_empty_then_oldest_settled() {
         let empty = [Pslot::ZERO; PT_CAP];
         assert_eq!(
-            victim(&empty, 7),
+            victim(&empty, 7, 0),
             Some(0),
             "an untouched store fills from the front"
         );
@@ -4161,7 +4231,7 @@ mod tests {
         let mut one_hole: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(100, 1));
         one_hole[40] = Pslot::ZERO;
         assert_eq!(
-            victim(&one_hole, 7),
+            victim(&one_hole, 7, 0),
             Some(40),
             "an empty slot beats every settled one"
         );
@@ -4170,7 +4240,7 @@ mod tests {
         full[17].use_ = 3; // the oldest
         full[52].use_ = 9;
         assert_eq!(
-            victim(&full, 7),
+            victim(&full, 7, 0),
             Some(17),
             "with nothing empty, the least recently used goes"
         );
@@ -4183,10 +4253,10 @@ mod tests {
             frame: 1,
             ..Pslot::ZERO
         };
-        assert_eq!(victim(&failed, 7), Some(8));
+        assert_eq!(victim(&failed, 7, 0), Some(8));
         // …and so is a parked RETRY: a tile that scrolled away must not hold its slot
         failed[8].state = P_RETRY;
-        assert_eq!(victim(&failed, 7), Some(8));
+        assert_eq!(victim(&failed, 7, 0), Some(8));
     }
 
     /// **A transient failure is parked, not burnt** (#107): the boot's plaintext window, a refused
@@ -4305,14 +4375,14 @@ mod tests {
         let mut slots: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(c_uint::MAX - 1, f)); // 64 tiles this frame drew
         slots[31] = ready(0, f.wrapping_sub(1)); // …and one warmed a moment ago
         assert_eq!(
-            victim(&slots, f),
+            victim(&slots, f, 0),
             Some(31),
             "the prefetched slot is the cheapest to throw away"
         );
 
         let drawn: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(5, f));
         assert_eq!(
-            victim(&drawn, f),
+            victim(&drawn, f, 0),
             None,
             "a frame that drew every slot claims nothing"
         );
@@ -4321,7 +4391,7 @@ mod tests {
         // c_uint::MAX — which must still read as "not this frame" rather than as protection.
         let mut wrapped: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(c_uint::MAX - 1, 0));
         wrapped[2] = ready(0, 0u32.wrapping_sub(1));
-        assert_eq!(victim(&wrapped, 0), Some(2));
+        assert_eq!(victim(&wrapped, 0, 0), Some(2));
     }
 
     /// The sharp edge behind the depth budget: a slot that is fetching is never a victim, so enough
@@ -4336,7 +4406,7 @@ mod tests {
                 frame: 0,
                 ..Pslot::ZERO
             });
-            assert_eq!(victim(&slots, 7), None, "state {st} must not be evictable");
+            assert_eq!(victim(&slots, 7, 0), None, "state {st} must not be evictable");
         }
     }
 
@@ -4731,19 +4801,19 @@ mod tests {
         for (i, s) in slots.iter_mut().enumerate().take(30) {
             *s = drawn(1000 + i as c_uint, f - 1); // the screenful the last frame drew
         }
-        let pick = victim(&slots, f).expect("a dead request is there to recycle");
+        let pick = victim(&slots, f, 0).expect("a dead request is there to recycle");
         assert_eq!(slots[pick].state, P_WANT, "the miss recycled a poster that was on screen (slot {pick})");
         assert_eq!(pick, 30, "the request drawn longest ago goes");
         // Nothing but the screen and the workers' own slots: the newcomer waits a frame.
         for s in slots.iter_mut().skip(30) {
             s.state = P_LOADING;
         }
-        assert_eq!(victim(&slots, f), None, "no picture on screen is given up for a new card");
+        assert_eq!(victim(&slots, f, 0), None, "no picture on screen is given up for a new card");
         // A card that left the screen is ordinary LRU again once the window has passed.
         slots[7].frame = f - WANT_STALE_FRAMES;
-        assert_eq!(victim(&slots, f), Some(7));
+        assert_eq!(victim(&slots, f, 0), Some(7));
         // The lookahead's claim obeys the same rule (it had only recency before).
-        assert_eq!(ahead_victim(&std::array::from_fn(|_| drawn(5, f - 1)), f), None);
+        assert_eq!(ahead_victim(&std::array::from_fn(|_| drawn(5, f - 1)), f, 0), None);
     }
 
     /// The same defect through the store itself: a held scroll whose server answers slower than
@@ -4806,23 +4876,23 @@ mod tests {
         let mut slots: [Pslot; PT_CAP] = std::array::from_fn(|i| want(f - 1, 1000 + i as c_uint, true));
         slots[5] = want(stale, 400, true);
         slots[9] = want(stale - 3, 300, true);
-        assert_eq!(victim(&slots, f), Some(9), "the request drawn longest ago is the one a draw recycles");
+        assert_eq!(victim(&slots, f, 0), Some(9), "the request drawn longest ago is the one a draw recycles");
         slots[9].state = P_LOADING;
-        assert_eq!(victim(&slots, f), Some(5), "a request a worker holds is never recycled");
+        assert_eq!(victim(&slots, f, 0), Some(5), "a request a worker holds is never recycled");
         slots[5].frame = stale + 1;
-        assert_eq!(victim(&slots, f), None, "a request drawn within the window is a card still on screen");
+        assert_eq!(victim(&slots, f, 0), None, "a request drawn within the window is a card still on screen");
         // Speculation (a warm, a lookahead entry) was never drawn: not this clause's to take.
         slots[5] = want(0, 1, false);
-        assert_eq!(victim(&slots, f), None);
+        assert_eq!(victim(&slots, f, 0), None);
         slots[5] = Pslot { ahead: true, ..want(0, 1, false) };
-        assert_eq!(victim(&slots, f), None);
+        assert_eq!(victim(&slots, f, 0), None);
         // A settled slot is always preferred to a stale request: no picture is thrown away for it.
         slots[5] = want(stale, 400, true);
         slots[20] = ready(2000, f - 1);
-        assert_eq!(victim(&slots, f), Some(20));
+        assert_eq!(victim(&slots, f, 0), Some(20));
         // An empty slot first of all.
         slots[33] = Pslot::ZERO;
-        assert_eq!(victim(&slots, f), Some(33));
+        assert_eq!(victim(&slots, f, 0), Some(33));
     }
 
     /// The lookahead's victim is untouched: a stale drawn request is not lookahead's to take.
@@ -4830,7 +4900,7 @@ mod tests {
     fn a_lookahead_claim_never_recycles_a_queued_request() {
         let f: c_uint = 100;
         let slots: [Pslot; PT_CAP] = std::array::from_fn(|i| want(1, 1 + i as c_uint, true));
-        assert_eq!(ahead_victim(&slots, f), None);
+        assert_eq!(ahead_victim(&slots, f, 0), None);
     }
 
     /// Queued DRAWN requests are served newest-draw first (ties in reading order); speculation
@@ -4931,22 +5001,22 @@ mod tests {
         // 32 ordinary slots drawn most recently (the cards on screen), 32 older ones.
         let mut slots: [Pslot; PT_CAP] = std::array::from_fn(|i| ready(1000 + i as c_uint, 3));
         for (i, s) in slots.iter_mut().enumerate().take(32) { s.use_ = 1 + i as c_uint; }
-        assert_eq!(ahead_victim(&slots, f), Some(0), "the oldest of the unprotected half");
+        assert_eq!(ahead_victim(&slots, f, 0), Some(0), "the oldest of the unprotected half");
         // Protect: only the 32 newest are off limits, so a store with exactly 32 ordinary slots
         // and the rest lookahead offers no ordinary victim.
         let mut mixed: [Pslot; PT_CAP] = std::array::from_fn(|i| ahead_slot(1 + i as c_uint));
         for (i, s) in mixed.iter_mut().enumerate().take(32) { *s = ready(500 + i as c_uint, 3); }
         for s in mixed.iter_mut().skip(32).take(31) { s.frame = 0; }
         mixed[63] = Pslot { state: P_LOADING, ..ready(2, 0) }; // 31 settled lookahead + 1 ordinary in flight
-        assert_eq!(ahead_victim(&mixed, f), None,
+        assert_eq!(ahead_victim(&mixed, f, 0), None,
             "below the lookahead cap with every ordinary slot protected: no slot, the warming stops");
         // A drawn-this-frame slot is never a victim, protected or not.
         let drawn: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(1, f));
-        assert_eq!(ahead_victim(&drawn, f), None);
+        assert_eq!(ahead_victim(&drawn, f, 0), None);
         // Empty first.
         let mut one_hole: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(1, 3));
         one_hole[40] = Pslot::ZERO;
-        assert_eq!(ahead_victim(&one_hole, f), Some(40));
+        assert_eq!(ahead_victim(&one_hole, f, 0), Some(40));
     }
 
     /// At the cap the oldest LOOKAHEAD entry is recycled (a jump reclaims the old place's rows);
@@ -4957,11 +5027,11 @@ mod tests {
         let mut slots: [Pslot; PT_CAP] = std::array::from_fn(|i| ready(1000 + i as c_uint, 3));
         for (i, s) in slots.iter_mut().enumerate().take(AHEAD_MAX) { *s = ahead_slot(50 + i as c_uint); }
         slots[11].use_ = 4;
-        assert_eq!(ahead_victim(&slots, f), Some(11), "at the cap the oldest lookahead entry goes");
+        assert_eq!(ahead_victim(&slots, f, 0), Some(11), "at the cap the oldest lookahead entry goes");
         // One lookahead entry short of the cap, with an old ordinary slot to take instead.
         slots[0] = ready(1, 3);
         assert_eq!(slots.iter().filter(|s| s.ahead).count(), AHEAD_MAX - 1);
-        assert_eq!(ahead_victim(&slots, f), Some(0), "below the cap an ordinary old slot is taken, never a lookahead one");
+        assert_eq!(ahead_victim(&slots, f, 0), Some(0), "below the cap an ordinary old slot is taken, never a lookahead one");
     }
 
     /// **Two lookahead warms do not evict each other in a loop.** The store is simulated purely
@@ -4984,7 +5054,7 @@ mod tests {
             for _frame in 0..500 {
                 let Some(&want) = set.iter().find(|&&id| !slots.iter().any(|s| s.state != P_EMPTY && s.pw == id))
                 else { return claims };
-                let Some(at) = ahead_victim(slots, f) else { return claims };
+                let Some(at) = ahead_victim(slots, f, 0) else { return claims };
                 clock += 1;
                 slots[at] = Pslot { pw: want, ahead: true, ..ready(clock, f - 1) };
                 claims += 1;
@@ -5003,5 +5073,156 @@ mod tests {
             "the cards on screen (the newest ordinary slots) were never recycled");
         // And a third ask for the same set claims nothing: the page can go idle.
         assert_eq!(run(&mut slots, &second), 0);
+    }
+
+    // ---- Card-transition opener pinning (`Source::set_pinned`) --------------------------------
+
+    /// A pinned slot is skipped by both `victim` (settled and stale-want) and `ahead_victim`
+    /// (ordinary unprotected and lookahead-cap) even when it is the oldest/LRU slot.
+    #[test]
+    fn a_pinned_slot_is_skipped_by_victim_and_ahead_victim_even_when_oldest() {
+        let f: c_uint = 100;
+        // 32 newer ordinary slots (1000..1032) and 32 older ordinary slots (10..42),
+        // with slot 0 strictly oldest and slot 5 second oldest.
+        let mut slots: [Pslot; PT_CAP] = std::array::from_fn(|i| {
+            let age = if i < 32 { 10 + i as c_uint } else { 1000 + i as c_uint };
+            ready(age, 1)
+        });
+        slots[0].use_ = 1;
+        slots[5].use_ = 2;
+
+        assert_eq!(victim(&slots, f, 0), Some(0));
+        assert_eq!(ahead_victim(&slots, f, 0), Some(0));
+
+        let pin0 = 1u64 << 0;
+        assert_eq!(victim(&slots, f, pin0), Some(5), "victim must skip pinned oldest slot 0");
+        assert_eq!(ahead_victim(&slots, f, pin0), Some(5), "ahead_victim must skip pinned oldest slot 0");
+
+        // When the only settled slot is pinned, victim returns None rather than recycling it.
+        let mut only_one: [Pslot; PT_CAP] = std::array::from_fn(|_| ready(100, f));
+        only_one[3] = ready(1, 1);
+        assert_eq!(victim(&only_one, f, 0), Some(3));
+        assert_eq!(victim(&only_one, f, 1u64 << 3), None);
+
+        // Stale-want fallback in `victim` also respects `pinned_mask`.
+        let stale = f - WANT_STALE_FRAMES;
+        let mut wants: [Pslot; PT_CAP] = std::array::from_fn(|i| want(f - 1, 1000 + i as c_uint, true));
+        wants[9] = want(stale - 3, 300, true);
+        wants[5] = want(stale, 400, true);
+        assert_eq!(victim(&wants, f, 0), Some(9));
+        assert_eq!(victim(&wants, f, 1u64 << 9), Some(5));
+
+        // Clause-3 lookahead recycling in `ahead_victim` also skips pinned lookahead slots.
+        let mut at_cap: [Pslot; PT_CAP] = std::array::from_fn(|i| ready(1000 + i as c_uint, 3));
+        for (i, s) in at_cap.iter_mut().enumerate().take(AHEAD_MAX) {
+            *s = ahead_slot(50 + i as c_uint);
+        }
+        at_cap[11].use_ = 4;
+        at_cap[12].use_ = 5;
+        assert_eq!(ahead_victim(&at_cap, f, 0), Some(11));
+        assert_eq!(ahead_victim(&at_cap, f, 1u64 << 11), Some(12));
+    }
+
+    /// `PosterSource::set_pinned` pins only valid, light (<= `RESIDENCY_BYTES`) slots, refuses
+    /// heavy residency-sized backdrops and invalid/empty/failed entries, and unpins cleanly on `&[]`.
+    #[test]
+    fn set_pinned_excludes_residency_entries_and_unpins_on_empty() {
+        struct ResetStore;
+        impl Drop for ResetStore {
+            fn drop(&mut self) {
+                let mut g = store();
+                g.slots = [Pslot::ZERO; PT_CAP];
+                g.pinned_mask = 0;
+            }
+        }
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetStore;
+
+        {
+            let mut g = store();
+            g.frame = 50;
+            g.pinned_mask = 0;
+            g.slots = std::array::from_fn(|i| Pslot {
+                pw: 250,
+                ph: 375,
+                ..ready(if i < 32 { 10 + i as c_uint } else { 1000 + i as c_uint }, 1)
+            });
+            // Slot 0: light poster (375 KB <= RESIDENCY_BYTES), oldest LRU.
+            g.slots[0].use_ = 1;
+            g.slots[0].pw = 250;
+            g.slots[0].ph = 375;
+            // Slot 1: full-HD backdrop (1920x1080x4 = 8.29 MB > RESIDENCY_BYTES), second oldest.
+            g.slots[1].use_ = 2;
+            g.slots[1].pw = 1920;
+            g.slots[1].ph = 1080;
+            // Slot 2: exact RESIDENCY_BYTES boundary (512x512x4 = 1 MiB, inclusive).
+            g.slots[2].use_ = 3;
+            g.slots[2].pw = 512;
+            g.slots[2].ph = 512;
+            // Slot 3: 720p backdrop (1280x720x4 = 3.69 MB > RESIDENCY_BYTES).
+            g.slots[3].use_ = 4;
+            g.slots[3].pw = 1280;
+            g.slots[3].ph = 720;
+            // Slot 4: P_FAILED with prior dimensions must not be pinned.
+            g.slots[4].state = P_FAILED;
+            g.slots[4].use_ = 5;
+            g.slots[4].pw = 250;
+            g.slots[4].ph = 375;
+        }
+
+        tex::Source::set_pinned(
+            &SOURCE,
+            &[
+                PosterKey(0),
+                PosterKey(1),
+                PosterKey(2),
+                PosterKey(3),
+                PosterKey(4),
+                PosterKey(PT_CAP as u32),
+                PosterKey(u32::MAX),
+            ],
+        );
+
+        {
+            let g = store();
+            assert_eq!(
+                g.pinned_mask,
+                (1u64 << 0) | (1u64 << 2),
+                "only valid non-residency slots (0 and 2) may be pinned; backdrops, failed, and out-of-range keys are excluded"
+            );
+            assert_eq!(
+                victim(&g.slots, g.frame, g.pinned_mask),
+                Some(1),
+                "victim skips pinned poster slot 0 and recycles unpinned full-HD backdrop slot 1"
+            );
+            assert_eq!(
+                ahead_victim(&g.slots, g.frame, g.pinned_mask),
+                Some(1),
+                "ahead_victim skips pinned poster slot 0 and recycles unpinned full-HD backdrop slot 1"
+            );
+        }
+
+        // Empty slots are never pinned either.
+        store().slots[6] = Pslot::ZERO;
+        tex::Source::set_pinned(&SOURCE, &[PosterKey(0), PosterKey(6)]);
+        assert_eq!(store().pinned_mask, 1u64 << 0, "empty slot 6 must not be pinned");
+        store().slots[6] = Pslot { pw: 250, ph: 375, ..ready(16, 1) };
+
+        // Unpinning via `&[]` clears the mask and makes slot 0 recyclable again.
+        tex::Source::set_pinned(&SOURCE, &[]);
+        {
+            let g = store();
+            assert_eq!(g.pinned_mask, 0);
+            assert_eq!(
+                victim(&g.slots, g.frame, g.pinned_mask),
+                Some(0),
+                "unpinned slot 0 is recyclable by victim again"
+            );
+            assert_eq!(
+                ahead_victim(&g.slots, g.frame, g.pinned_mask),
+                Some(0),
+                "unpinned slot 0 is recyclable by ahead_victim again"
+            );
+        }
     }
 }

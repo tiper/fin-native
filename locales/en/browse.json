@@ -368,8 +368,8 @@
     "description": "browse login instructions"
   },
   "browse.search.placeholder": {
-    "value": "Search your library",
-    "description": "browse search placeholder"
+    "value": "Search movies & shows",
+    "description": "Hint in the empty Search field. Search finds titles on the user's servers and, for a profile with a Plex account, in Plex's catalog, so it names what is found rather than where."
   },
   "browse.search.one_more": {
     "value": "one more character",

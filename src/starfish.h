@@ -71,7 +71,7 @@ int acb_select(long handle);                               /* make a handle acb_
  * pace them. 1 = the library confirmed AcbAPI_initialize (a created handle alone is not that), 0 not. */
 int acb_initialized(void);
 int acb_probe_dass_available(void);                         /* developer arm only */
-int acb_media_id(const char *mediaId);                      /* setSinkType(MAIN)+setMediaId; 1 = both accepted */
+int acb_media_id(const char *mediaId);                      /* setSinkType(MAIN)+setMediaId; 1 = setMediaId accepted and sink pinned (repeat setSinkType returning 0 on a pinned handle is accepted) */
 int acb_loaded(void);                                       /* setState(FOREGROUND, LOADED); setState's answer */
 int acb_probe_connect_dass(void);                           /* developer arm only */
 /* setDisplayWindow(0,0,1280,720,fullscreen)+setState(PLAYING); 1 = both accepted. *displayTask and

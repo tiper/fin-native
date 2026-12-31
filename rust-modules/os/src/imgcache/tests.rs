@@ -577,7 +577,9 @@ fn eviction_replacement_and_removal_release_retained_write_descriptors() {
     let assert_all_retained_linked = |expected_len: usize| {
         let index = cache.index.lock().unwrap();
         assert_eq!(index.recent_writes.len(), expected_len);
-        for (name, file) in &index.recent_writes {
+        for entry in &index.recent_writes {
+            let name = &entry.name;
+            let file = &entry.file;
             assert!(
                 index.entries.contains_key(name),
                 "evicted or removed entry {name} must not stay open in recent_writes"
@@ -620,3 +622,87 @@ fn eviction_replacement_and_removal_release_retained_write_descriptors() {
     cache.clear();
     assert_all_retained_linked(0);
 }
+
+#[test]
+fn idle_retry_evicts_recent_write_batch_below_cap_without_more_writes() {
+    let dir = TestDir::new();
+    let cache = dir.cache(MAX_ENTRIES, MAX_BYTES);
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_secs(1);
+
+    {
+        let mut index = cache.index.lock().unwrap();
+        cache.initialize(&mut index);
+        let fetched = unix_seconds(SystemTime::now());
+        assert!(cache.write_locked_at(&mut index, &poster(0), b"zero", fetched, t0));
+        assert!(cache.write_locked_at(&mut index, &poster(1), b"one", fetched, t0));
+        assert!(cache.write_locked_at(&mut index, &poster(2), b"two", fetched, t1));
+        assert!(cache.write_locked_at(&mut index, &poster(3), b"three", fetched, t1));
+        assert_eq!(index.recent_writes.len(), 4);
+    }
+
+    assert!(!cache.idle_writes_due_at(t1));
+    assert_eq!(cache.flush_idle_writes_at(t1, RECENT_WRITE_IDLE_DELAY), 0);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 0);
+
+    let before_first_due = t0 + RECENT_WRITE_IDLE_DELAY - Duration::from_millis(1);
+    assert!(!cache.idle_writes_due_at(before_first_due));
+    assert_eq!(cache.flush_idle_writes_at(before_first_due, RECENT_WRITE_IDLE_DELAY), 0);
+
+    // Once the first sub-batch ages past RECENT_WRITE_IDLE_DELAY, idle retry evicts it
+    // without waiting for a 9th write, while keeping younger writes until they settle too.
+    let after_first_due = t0 + RECENT_WRITE_IDLE_DELAY + Duration::from_millis(2);
+    assert!(cache.idle_writes_due_at(after_first_due));
+    assert_eq!(cache.flush_idle_writes_at(after_first_due, RECENT_WRITE_IDLE_DELAY), 2);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 2);
+    assert_eq!(cache.index.lock().unwrap().recent_writes.len(), 2);
+    assert!(!cache.idle_writes_due_at(after_first_due));
+
+    // Remaining two entries drain once their settle window elapses, leaving zero pending work.
+    let after_second_due = t1 + RECENT_WRITE_IDLE_DELAY + Duration::from_millis(2);
+    assert!(cache.idle_writes_due_at(after_second_due));
+    assert_eq!(cache.flush_idle_writes_at(after_second_due, RECENT_WRITE_IDLE_DELAY), 2);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 4);
+    assert!(cache.index.lock().unwrap().recent_writes.is_empty());
+
+    // Once drained, idle checks stay false and repeat flushes do nothing.
+    let later = after_second_due + Duration::from_secs(60);
+    assert!(!cache.idle_writes_due_at(later));
+    assert_eq!(cache.flush_idle_writes_at(later, RECENT_WRITE_IDLE_DELAY), 0);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 4);
+
+    // All four cached files remain intact on disk.
+    for (id, expected) in [(0, &b"zero"[..]), (1, b"one"), (2, b"two"), (3, b"three")] {
+        assert_eq!(cache.read_at(0, &poster(id)).unwrap().bytes, expected);
+    }
+}
+
+#[test]
+fn removal_and_clear_cancel_pending_idle_write_due_state() {
+    let dir = TestDir::new();
+    let cache = dir.cache(MAX_ENTRIES, MAX_BYTES);
+    let t0 = Instant::now();
+    let later = t0 + RECENT_WRITE_IDLE_DELAY + Duration::from_secs(10);
+
+    {
+        let mut index = cache.index.lock().unwrap();
+        cache.initialize(&mut index);
+        let fetched = unix_seconds(SystemTime::now());
+        assert!(cache.write_locked_at(&mut index, &poster(0), b"a", fetched, t0));
+        assert!(cache.write_locked_at(&mut index, &poster(1), b"b", fetched, t0));
+    }
+
+    cache.remove_at(0, &poster(0));
+    assert!(cache.idle_writes_due_at(later));
+    cache.remove_at(0, &poster(1));
+    assert!(!cache.idle_writes_due_at(later));
+    assert_eq!(cache.flush_idle_writes_at(later, RECENT_WRITE_IDLE_DELAY), 0);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 0);
+
+    assert!(cache.write_at(0, &poster(2), b"c"));
+    cache.clear();
+    assert!(!cache.idle_writes_due_at(later));
+    assert_eq!(cache.flush_idle_writes_at(later, RECENT_WRITE_IDLE_DELAY), 0);
+    assert_eq!(cache.counters.deferred_evict.load(Ordering::Relaxed), 0);
+}
+

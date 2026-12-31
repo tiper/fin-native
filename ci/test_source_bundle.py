@@ -810,7 +810,7 @@ class RepositoryTreeScan(unittest.TestCase):
                     missing_bundled.append(f'{origin}: {path}')
 
         for flavor in flavors:
-            generated = {'pkg/plxnative', 'pkg/libass-plx.so.0', *sentry_handler, *ffmpeg_staged}
+            generated = {'pkg/plxnative', 'pkg/libass-plx.so.0', 'pkg/libgstdovifel.so', *sentry_handler, *ffmpeg_staged}
             if flavor != 'stable':
                 generated.add(f'pkg/.flavor/{flavor}/appinfo.json')
             app_files = [p for p in make_print('print-app-files', flavor) if p not in generated]

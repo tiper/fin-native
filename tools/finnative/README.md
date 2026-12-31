@@ -29,7 +29,7 @@ tree, for when a fork-side change to a pinned source (a `lib.rs`, an `os/` sourc
 | `ci/build-budgets.json` | upstream's; the fork's rows from `budget_overrides`, only while above upstream's limit |
 | `ci/module-layers.ini` | upstream's; the `[jellyfin]` section before `[telemetry]`, `jellyfin` after `plex` in `uses` of session, screens, app |
 | `ci/test_no_host_staticlib.py` | upstream's; `plx_jellyfin` after `plx_plex`, `jellyfin` after `plex` |
-| splash and icon PNGs (`keep_ours`) | ours, always |
+| FinNative's artwork (`keep_ours`: splash, icons, and the idle screen saver's wordmarks, which keep upstream's `plyn-*` names) | ours, always |
 
 ### fork-ci.json
 

@@ -1905,6 +1905,21 @@ pub(super) fn resolve_src_kbps(
 #[derive(Default)]
 pub struct Plan {
     pub direct_play_mode: DirectPlayMode,
+    /// Snapshot of `ResolveEnv::uri_engine` frozen for this attempt alongside `direct_play_mode`.
+    pub uri_engine: plx_plex::plex::session::UriEngine,
+    /// Snapshot of `ResolveEnv::dolby_vision_mode` frozen for this attempt alongside `uri_engine`.
+    pub dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode,
+    /// True when the resolved server link is a Plex Relay (which never carries a URI original).
+    pub uri_link_blocked: bool,
+    /// True when the resolved server link is non-Local on an adaptive-capable host (where Quality::Auto refuses URI original).
+    pub uri_auto_blocked: bool,
+    /// True when the captured EDID DTS probe reported Unsupported (blocking URI DTS on webOS 8+).
+    pub uri_edid_dts_unsupported: bool,
+    /// True when URI video preflight (`video_direct_plays && vp9_bit_depth_allowed`) rejected the
+    /// video (even if Feed's relaxed Forced Direct Play `video_feed_supported` accepted it).
+    pub uri_video_blocked: bool,
+    /// True when this resolve ran under Quality::Auto.
+    pub cur_quality_auto: bool,
     /// The server this plan was resolved against — copied straight from [`ResolveEnv::sid`], so
     /// what `apply_plan` installs as `cur_sid` is the id the request captured and not a re-read of
     /// whatever became current while the worker ran. `UNSET` only on the default `Plan` a panicking
@@ -2181,12 +2196,25 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         // PMS calls through it, and a server that is gone ends either one the same way.
         let client = plx_plex::plex::client_for(env.sid);
         let plan_token_hold = client.map(|c| c.hold_token_for_teardown());
+        let link = client.and_then(|c| c.link());
+        let adaptive_capable = env.backends.feed
+            || env.uri_preflight_port.as_ref().is_some_and(|port| {
+                port.evidence().callable.hls_uri && port.evidence().certified.hls_uri
+            });
         // The caller's Part and codecs are the default candidate. Replace all of them together
         // for a picked version, including the Part used for track selection requests.
         let base_plan = || Plan {
             sid: env.sid,
             video_remux_only: env.video_remux_only,
             direct_play_mode: env.direct_play_mode,
+            uri_engine: env.uri_engine,
+            dolby_vision_mode: env.dolby_vision_mode,
+            uri_link_blocked: link == Some(plx_plex::plex::probe::Location::Relay),
+            uri_auto_blocked: client.is_some()
+                && link != Some(plx_plex::plex::probe::Location::Local)
+                && adaptive_capable,
+            uri_edid_dts_unsupported: env.edid_dts == plx_os::devcaps::edid::EdidDts::Unsupported,
+            cur_quality_auto: env.quality == Quality::Auto,
             part_id: part_id_of(part),
             part: part.to_owned(),
             src_vcodec: vcodec.to_string(),
@@ -2492,6 +2520,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let source_decodable = video_direct_plays(vcodec, width, height,
                     dv_decision.presentation, &env.caps)
                     && super::uri_preflight::vp9_bit_depth_allowed(vcodec, video_bit_depth, env.caps.vp9_bit_depth);
+                plan.uri_video_blocked = !source_decodable;
                 // The track the URI source would play is the intended one, with no sibling stand-in, and
                 // only the set's own decoder reaches it ([`uri_original_audio_plays`]).
                 let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
@@ -2598,6 +2627,11 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         plan.playing.as_ref().and_then(|p| consulted_memory(p, env.subtitle_override, memory_sub))
                     };
                     let uri_sub_mode = landed_sub_mode(source_sub_decision.as_ref(), uri_consulted_memo, env);
+                    if uri_sub_mode == SubMode::ForcedOnly
+                        || (env.subtitle_override.is_some() && env.sub_mode == SubMode::Off)
+                    {
+                        plan.sub_mode = uri_sub_mode;
+                    }
                     let uri_forced_only = uri_sub_mode == SubMode::ForcedOnly && env.subtitle_override.is_none();
                     let uri_preserve_external = uri_forced_only
                         && plan.playing.as_ref().is_some_and(|p| external_on_part(&p.subs));
@@ -2630,10 +2664,14 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                             Some(plx_data::metadata::sub_render_ordinal(&item.subs, i)).filter(|ord| *ord >= 0)
                         });
                     }
-                    if source_sub_decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced) {
-                        plan.sub_mode = SubMode::ForcedOnly;
-                        plan.track_ctx = plan.playing.as_ref().map(|p|
-                            TrackContext::of_landing(p, &source_audio_lang, Some(&forced_memo)));
+                    if uri_sub_mode == SubMode::ForcedOnly {
+                        plan.track_ctx = plan.playing.as_ref().map(|p| {
+                            let mut ctx = TrackContext::of_landing(p, &source_audio_lang, uri_consulted_memo);
+                            if env.subtitle_override.is_some() && env.sub_mode == SubMode::ForcedOnly {
+                                ctx.keep_forced_lang(&env.forced_lang);
+                            }
+                            ctx
+                        });
                     }
                     plan.src_measure = (ceiling_source_kbps, width, height);
                     plan.transport_kbps = source_kbps;
@@ -5630,7 +5668,7 @@ pub(super) fn part_is_streamable(part_key: &str) -> bool {
 }
 
 /// The file name a Part key ends in, without its query.
-fn part_file_name(part_key: &str) -> &str {
+pub(super) fn part_file_name(part_key: &str) -> &str {
     let name = part_key.rsplit('/').next().unwrap_or(part_key);
     name.split('?').next().unwrap_or(name)
 }

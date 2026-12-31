@@ -1936,6 +1936,12 @@ if data_blob is not None:
         shipped_storage_helper = [t.extractfile(m).read() for m in members if Path(m.name).name == "plxnative-storage"]
         _shipped_subs = {Path(m.name).name: t.extractfile(m).read() for m in members
                          if Path(m.name).parent.as_posix().endswith("/fonts/subs")}
+    fel_expected = not IS_STORE and "play-feed" in STAMP_TEXT
+    check(("libgstdovifel.so" in names) == fel_expected,
+          "FEL parser packaged only for non-Store Feed")
+    for source in ("felshvc.c", "felshvc.h", "gstdovifel.c", "dovi-rpu-normalize.h",
+                   "compat-fel-114.h", "build-fel.py", "fel-sources.txt", "fel-last-use.patch", "deps.py"):
+        check((source in names) == fel_expected, f"FEL source isolation: {source}")
     check(expected <= names, f"payload carries all {len(expected)} app files")
     _plyn_roots_pem = ROOT / "pkg/plyn-roots.pem"
     if IS_STORE:

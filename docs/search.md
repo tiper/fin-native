@@ -258,6 +258,14 @@ it is the first stop under the field.
 - **The row never pages and never waits.** It is one read per query (`CATALOG_LIMIT`), so
   `page_rows` skips it; a failed search's read-out (`faulted`) shows no catalog row, so *Try again*
   stays its one control; a keystroke drops it with the server rows.
+- **The field and the scope line say so.** The empty field's hint names what Search finds, not where
+  ("Search movies & shows", `browse.search.placeholder`), and the line under it names Plex last
+  among the sources whenever the query asks the catalog: "Searching nas-home and Plex"
+  (`render::scope_text`, the v3 board), joined into the same list as the server names
+  (`name_set_with`), so two servers read "A, B and Plex". Whether the catalog is asked is the
+  publication's (`SearchView::catalog_searched`: the profile on screen has a plex.tv account the
+  lane asks as), so a profile with none keeps the servers-only line. "Plex" is a brand and is not
+  translated. The unreachable lines are about servers and do not name it.
 
 ---
 

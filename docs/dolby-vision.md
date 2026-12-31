@@ -586,7 +586,9 @@ human at the panel, check whether the platform already publishes it.
   the panel's Dolby Vision to HDR10 switch on the withdrawing reload and a PMS video-copy remux
   landing on a CRA are unmeasured.
 - **Profile 7.** Converted to 8.1 in-app (§1), which plays the base layer and the dynamic metadata
-  and discards a full enhancement layer's residual detail. Playing that detail would need to know
+  and discards a full enhancement layer's residual detail. The Experimental engine has one
+  exception, on a set patched with `dts_restore_plus` ([URI mode](uri-mode.md#dolby-vision-on-the-load)).
+  Playing that detail would need to know
   whether `gst_dvbin_pipeline_dovi_dual` can be fed from a single appsrc, or whether a second one
   can be created — unexamined. Not measured on the dev set: the conversion's panel state
   (`dimension.dynamicRange`, §6a), and its per-frame cost on that set's CPU.
