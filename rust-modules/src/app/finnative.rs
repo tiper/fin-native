@@ -77,14 +77,14 @@ pub(crate) fn record_text(
 pub(crate) fn remote_keys(app: &mut super::App, toks: &mut Vec<String>) {
     plx_plex::plex::allow_remote_control(plx_media::route::remote_control().is_on());
     let keys = plx_plex::plex::take_remote_keys();
-    if keys.iter().any(|key| matches!(key.as_str(), "play" | "pause" | "playpause" | "stop" | "rew" | "ff")) {
+    if keys.iter().any(|key| matches!(key.as_str(), "play" | "pause" | "playpause" | "end" | "rew" | "ff")) {
         super::idle_art::uncover(app, super::clock::now());
     }
     toks.extend(keys);
 }
 
 /// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): the tokens
-/// `stop`, `seek:<ms>`, `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`),
+/// `end`, `seek:<ms>`, `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`),
 /// as the Companion's playback commands, which the Companion's own executor performs with its
 /// guards (a seated player, never a live channel) and the same seek, queue steps and track commit.
 pub(crate) fn remote_playback(token: &str) -> Option<super::companion::PlaybackCommand> {
@@ -92,7 +92,7 @@ pub(crate) fn remote_playback(token: &str) -> Option<super::companion::PlaybackC
     let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
     let id = || arg.parse().ok();
     Some(match kind {
-        "stop" => Stop,
+        "end" => Stop,
         "seek" => SeekTo { offset_ms: id()? },
         "next" => SkipNext,
         "prev" => SkipPrevious,
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_remote_asks_in_the_companions_playback_commands() {
-        assert_eq!(remote_playback("stop"), Some(Stop));
+        assert_eq!(remote_playback("end"), Some(Stop));
         assert_eq!(remote_playback("seek:90000"), Some(SeekTo { offset_ms: 90_000 }));
         assert_eq!(remote_playback("next"), Some(SkipNext));
         assert_eq!(remote_playback("prev"), Some(SkipPrevious));

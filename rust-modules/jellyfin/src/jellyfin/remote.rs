@@ -12,7 +12,7 @@
 //!   remote FIFO's alphabet, which the app takes from [`take_keys`] each frame. A stop, a seek to a
 //!   position, the next and previous item and a track change (`SetAudioStreamIndex`,
 //!   `SetSubtitleStreamIndex`) are not keys, which a menu over the player would take: they are the
-//!   tokens `stop`, `seek:<ms>`, `next`, `prev`, `audio:<id>` and `sub:<id>`, which
+//!   tokens `end`, `seek:<ms>`, `next`, `prev`, `audio:<id>` and `sub:<id>`, which
 //!   `app::finnative::remote_playback` performs.
 //!
 //! Settings > Playback > Remote control decides whether any of it happens ([`allow`]). Off, the
@@ -91,7 +91,7 @@ fn parse(kind: &str, data: &serde_json::Value) -> Option<Command> {
             "Pause" => key("pause"),
             "Unpause" => key("play"),
             "PlayPause" => key("playpause"),
-            "Stop" => key("stop"),
+            "Stop" => key("end"),
             "Seek" => {
                 let ticks = data["SeekPositionTicks"].as_i64().filter(|t| *t >= 0)?;
                 key(&format!("seek:{}", ticks_to_ms(Some(ticks))))
@@ -202,7 +202,7 @@ mod tests {
         assert_eq!(msg("Playstate", r#"{"Command":"Pause"}"#), key("pause"));
         assert_eq!(msg("Playstate", r#"{"Command":"Unpause"}"#), key("play"));
         assert_eq!(msg("Playstate", r#"{"Command":"PlayPause"}"#), key("playpause"));
-        assert_eq!(msg("Playstate", r#"{"Command":"Stop"}"#), key("stop"));
+        assert_eq!(msg("Playstate", r#"{"Command":"Stop"}"#), key("end"));
         assert_eq!(msg("Playstate", r#"{"Command":"FastForward"}"#), key("ff"));
         assert_eq!(msg("Playstate", r#"{"Command":"Seek","SeekPositionTicks":12345678}"#), key("seek:1234"));
         assert_eq!(msg("Playstate", r#"{"Command":"Seek"}"#), None);
