@@ -87,6 +87,7 @@ pub(crate) fn remote_keys(app: &mut super::App, toks: &mut Vec<String>) {
 /// `end`, `seek:<ms>`, `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`),
 /// as the Companion's playback commands, which the Companion's own executor performs with its
 /// guards (a seated player, never a live channel) and the same seek, queue steps and track commit.
+/// `end` is the exception: it ends whatever is playing or starting, as the Companion's stop does.
 pub(crate) fn remote_playback(token: &str) -> Option<super::companion::PlaybackCommand> {
     use super::companion::PlaybackCommand::{SeekTo, SetStreams, SkipNext, SkipPrevious, Stop};
     let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
