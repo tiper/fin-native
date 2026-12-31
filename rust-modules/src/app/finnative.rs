@@ -70,9 +70,17 @@ pub(crate) fn record_text(
 /// Keys pressed from another device (a phone app's remote), appended to the FIFO's tokens
 /// (`run.rs`'s `ingest`) so they go the FIFO's way. The backend hears the Remote control setting
 /// first, so a frame that turned it off takes no key after it.
-pub(crate) fn remote_keys(toks: &mut Vec<String>) {
+///
+/// Whoever presses play or stop on a phone aims at the film, not at the idle art over it: a
+/// transport key takes the art away before it is pressed, so it is not spent on the wake. The
+/// arrows and OK wake the screen, as the television's own remote does.
+pub(crate) fn remote_keys(app: &mut super::App, toks: &mut Vec<String>) {
     plx_plex::plex::allow_remote_control(plx_media::route::remote_control().is_on());
-    toks.extend(plx_plex::plex::take_remote_keys());
+    let keys = plx_plex::plex::take_remote_keys();
+    if keys.iter().any(|key| matches!(key.as_str(), "play" | "pause" | "playpause" | "stop" | "rew" | "ff")) {
+        super::idle_art::uncover(app, super::clock::now());
+    }
+    toks.extend(keys);
 }
 
 /// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): the tokens

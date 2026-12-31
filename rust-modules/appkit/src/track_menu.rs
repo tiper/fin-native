@@ -4355,6 +4355,33 @@ mod enhancement_menu_tests {
         assert!(!plx_media::route::audio_converted_by_server(&ps, &ac3.codec, ac3.channels, ac3.sampling_rate));
     }
 
+    /// Issue #1927: when Experimental is on and the TV's codec table carries a `TRUEHD` row, the
+    /// Audio tab (which reads `PlaybackSession::snapshot()`) must not mark TrueHD as
+    /// "converted by your server".
+    #[test]
+    fn experimental_truehd_audio_line_omits_converted_mark_across_snapshot() {
+        use plx_plex::plex::session::UriEngine;
+        let _g = plx_base::testlock::serial();
+        let truehd = metadata::Stream { codec: "truehd".into(), channels: 8, sampling_rate: 48_000, ..Default::default() };
+        let mut caps = plx_os::devcaps::Caps::assumed();
+        caps.audio_channels.insert("truehd".into(), 8);
+        caps.dts_restored = true;
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        plx_media::route::begin_attempt_for_test(&mut ps, std::sync::Arc::new(caps));
+        plx_media::route::set_uri_offer_ready_for_test(&mut ps, true);
+        assert_eq!(
+            audio_sub_line(&ps.publication(), "Dolby TrueHD 7.1".into(), &truehd),
+            "Dolby TrueHD 7.1 \u{b7} converted by your server",
+            "Standard engine keeps the server-converted mark"
+        );
+        plx_media::route::set_uri_engine_for_test(&mut ps, UriEngine::On);
+        assert_eq!(
+            audio_sub_line(&ps.publication(), "Dolby TrueHD 7.1".into(), &truehd),
+            "Dolby TrueHD 7.1",
+            "Experimental with TRUEHD row omits the server-converted mark even across publication()"
+        );
+    }
+
     /// **A surround track the app decodes says it plays in stereo** (Auto's very last rung, which put DTS
     /// in force on a set whose pipeline refused it): the descriptor alone ("DTS 5.1") would promise a
     /// layout the downmix does not keep. Force Direct Play never takes a surround track down, so it says

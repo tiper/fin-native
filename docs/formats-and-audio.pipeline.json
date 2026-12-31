@@ -303,7 +303,7 @@
         "out": ["TV fetches & decodes directly", "depends on the patch and sound output", "tv"]
       },
       {
-        "in": ["Dolby Vision Profile 7 MKV", "MEL or FEL"],
+        "in": ["Dolby Vision Profile 7", "MEL or FEL · MKV or MP4"],
         "caps": [["Root + dts_restore_plus", "root"], ["webOS 10.3+", "hw"]],
         "pills": [["Experimental", "exp"]],
         "pms": ["offered to the TV's player", "its demuxer may be the patched one", ""],
@@ -311,7 +311,7 @@
         "out": ["Dolby Vision", "from the TV's player, or as P8.1 from Standard", "tv"]
       },
       {
-        "in": ["Dolby Vision file with MKV (before webOS 10.3), any other Profile 7, or DV Off", "DV rules the TV URI demuxer cannot match"],
+        "in": ["Dolby Vision file with MKV (before webOS 10.3), Profile 7 before webOS 10.3 or without the TRUEHD row, or DV Off", "DV rules the TV URI demuxer cannot match"],
         "caps": [["webOS 4–10.2 / P7", "hw"]],
         "pills": [["Experimental", "exp"]],
         "pms": ["URI cannot match DV setting", "MKV DV needs webOS 10.3+; URI cannot convert P7 or force base layer", ""],

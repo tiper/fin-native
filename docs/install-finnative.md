@@ -162,6 +162,8 @@ A crash writes no core file.
 
 The television's codec table at `/etc/umediaserver/device_codec_capability_config.json`, and its firmware identity at `/var/run/nyx/os_info.json` and `/var/run/nyx/device_info.json`. All three are published by the platform, read once at boot, and never written.
 
+Opening a Dolby Vision Profile 7 title also reads `/usr/lib/os-release`, `/etc/prefs/properties/machineName`, the video driver's `vdec_lite_model` flag under `/sys/module/fwload_vdec/` and LG's own `/usr/lib/gstreamer-1.0/libgstlxvideodec.so`, to decide whether the television can take the enhancement layer. None of them is ever written.
+
 ### What it reaches
 
 The Jellyfin server you sign in to, and nothing else. While you sign in, the app also sends a discovery broadcast on your home network to find Jellyfin servers there.

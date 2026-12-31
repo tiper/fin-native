@@ -105,8 +105,10 @@ pub trait DisplaySink: Sync {
     unsafe fn plane_initialized(&self, mt: &MainThread) -> bool;
     #[cfg(feature = "devtriggers")]
     unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool;
-    /// `setSinkType(MAIN)` + `setMediaId`, as `plane_bind`'s first half: 1 only when both were
-    /// accepted. The paced URI bind calls it once the service has loaded the media.
+    /// `setSinkType(MAIN)` + `setMediaId`, as `plane_bind`'s first half: 1 when `setMediaId` was
+    /// accepted and the handle's sink is pinned (first bind requires `setSinkType == 1`; repeat
+    /// binds on an already-pinned handle accept `setSinkType == 0`). The paced URI bind calls it
+    /// once the service has loaded the media.
     unsafe fn plane_media_id(&self, mt: &MainThread, media_id: *const c_char) -> c_int;
     /// `setState(FOREGROUND, LOADED)`: `plane_bind`'s second half, `setState`'s own answer.
     unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int;

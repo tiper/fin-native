@@ -112,7 +112,7 @@ mod tests {
     }
 
     fn picture(w: u16, h: u16, px: [u8; 4]) -> Decoded {
-        Decoded { w, h, rgba: px.repeat(w as usize * h as usize).into_boxed_slice(), backdrop: None, ink: None }
+        Decoded { w, h, rgba: px.repeat(w as usize * h as usize).into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }
     }
 
     /// The window is the cover window shrunk by the zoom about its centre, so a 16:9 picture on the 16:9

@@ -781,7 +781,8 @@ impl PageHeader {
         let mut value_end = x;
         if sep_alpha > 0.0 && !look.value_only {
             if let Ok(sep) = CString::new(SEP) {
-                let advance = p.alpha(sep_alpha).text(sep.as_ptr(), x, y, theme::size::BODY, to_accent(rest), 0, 0);
+                let ink = if face.dimmed { rest } else { theme::TEXT_SEPARATOR };
+                let advance = p.alpha(sep_alpha).text(sep.as_ptr(), x, y, theme::size::BODY, to_accent(ink), 0, 0);
                 x += advance;
                 value_end = x;
             }

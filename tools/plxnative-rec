@@ -94,7 +94,7 @@ UI_ENUMS = {
     'skip_interval': ('5s', '10s', '15s', '30s', '60s'),
     'instant_dpad_seeking': ('off', 'on'),
     'uri_engine': ('off', 'on'),
-    'dolby_vision_mode': ('auto', 'off'),
+    'dolby_vision_mode': ('p81', 'auto', 'off'),
     'deck_press': ('details', 'play'),
 }
 # The two caption settings a profile may also hold as a number: a size as the face's px and a position as

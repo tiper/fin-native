@@ -4,6 +4,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod bind_machine;
+mod fel;
 
 use std::ffi::CString;
 use std::ops::Deref;
@@ -385,9 +386,16 @@ struct PendingSinkRelease {
     handed_off_at: Instant,
 }
 
+struct LoadWorker {
+    thread: JoinHandle<()>,
+    // Only the explicit pre-Load return can prove no native object was created.
+    // A panic, failed Load or absent probe leaves normal quarantine rules intact.
+    cancelled_before_load: Option<Arc<AtomicBool>>,
+}
+
 struct AbandonedOpen {
     epoch: u32,
-    load_th: JoinHandle<()>,
+    worker: LoadWorker,
     _payload: Option<Arc<CString>>,
     abandoned_at: Instant,
 }
@@ -405,7 +413,7 @@ pub struct StarfishPacketSink {
     has_release_hooks: AtomicBool,
     sync_only_release: AtomicBool,
     release_job: Mutex<Option<PendingSinkRelease>>,
-    load_th: Mutex<Option<JoinHandle<()>>>,
+    load_th: Mutex<Option<LoadWorker>>,
     abandoned_open: Mutex<Option<AbandonedOpen>>,
     epoch: AtomicU32,
     hbr_carrier: AtomicBool,
@@ -421,7 +429,8 @@ pub struct StarfishPacketSink {
     phase: Mutex<SinkPhase>,
     bind: Mutex<StarfishAcbBindMachine>,
     era_watch: Mutex<era_callbacks::Watch>,
-    open_payload: Mutex<Option<OpenPayload>>,
+    reserve_fel: fn() -> bool,
+    open_payload: Arc<Mutex<Option<OpenPayload>>>,
     open_refusal: Mutex<Option<OpenRefusalKind>>,
     vp9_hdr: Mutex<Option<ContainerHdr>>,
     vp9_hdr_rewritten: AtomicBool,
@@ -469,7 +478,8 @@ impl StarfishPacketSink {
             phase: Mutex::new(SinkPhase::Idle),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             era_watch: Mutex::new(era_callbacks::Watch::new()),
-            open_payload: Mutex::new(None),
+            reserve_fel: fel::reserve,
+            open_payload: Arc::new(Mutex::new(None)),
             open_refusal: Mutex::new(None),
             vp9_hdr: Mutex::new(None),
             vp9_hdr_rewritten: AtomicBool::new(false),
@@ -514,7 +524,8 @@ impl StarfishPacketSink {
             phase: Mutex::new(SinkPhase::Presenting),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             era_watch: Mutex::new(era_callbacks::Watch::new()),
-            open_payload: Mutex::new(None),
+            reserve_fel: fel::reserve,
+            open_payload: Arc::new(Mutex::new(None)),
             open_refusal: Mutex::new(None),
             vp9_hdr: Mutex::new(None),
             vp9_hdr_rewritten: AtomicBool::new(false),
@@ -558,7 +569,8 @@ impl StarfishPacketSink {
             phase: Mutex::new(SinkPhase::Idle),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             era_watch: Mutex::new(era_callbacks::Watch::new()),
-            open_payload: Mutex::new(None),
+            reserve_fel: fel::reserve,
+            open_payload: Arc::new(Mutex::new(None)),
             open_refusal: Mutex::new(None),
             vp9_hdr: Mutex::new(None),
             vp9_hdr_rewritten: AtomicBool::new(false),
@@ -653,7 +665,8 @@ impl StarfishPacketSink {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_open_worker_for_test(&self, th: std::thread::JoinHandle<()>) {
-        *self.load_th.lock().unwrap_or_else(|e| e.into_inner()) = Some(th);
+        *self.load_th.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(LoadWorker { thread: th, cancelled_before_load: None });
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -944,13 +957,13 @@ impl PacketSink for StarfishPacketSink {
         {
             let mut slot = self.load_th.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(prev) = slot.as_ref() {
-                if !prev.is_finished() {
+                if !prev.thread.is_finished() {
                     log("start_bufferfeed: previous Load worker is still running (refusing open)");
                     return OpenAnswer::Busy;
                 }
                 let finished = slot.take().expect("checked above");
                 drop(slot);
-                plx_base::task::join("media", finished);
+                plx_base::task::join("media", finished.thread);
             }
         }
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
@@ -960,10 +973,22 @@ impl PacketSink for StarfishPacketSink {
             return OpenAnswer::Busy;
         }
         let display_mode = self.display_mode();
+        // Window creation stays on the frame. The Load worker supplies the DV
+        // node only after it knows whether the paired parser is usable.
+        let mut template;
+        let candidate = fel::candidate(session)
+            .filter(|_| self.open_hooks.spawn_load && self.static_shared_ptr().is_some());
+        let payload_session = if candidate.is_some() {
+            template = session.clone();
+            template.video.as_mut().expect("FEL video").dovi = None;
+            &template
+        } else {
+            session
+        };
         let built = match build_open_payload_for_mode(
             mt,
             (self.sink)(),
-            session,
+            payload_session,
             display_mode == DisplayMode::Exported,
             self.open_hooks.on_exported_window_create,
         ) {
@@ -1063,7 +1088,29 @@ impl PacketSink for StarfishPacketSink {
                 let carrier = self.carrier;
                 let ep = epoch.0;
                 let spawn_load = *self.spawn_load_fn.lock().unwrap_or_else(|e| e.into_inner());
+                let reserve = self.reserve_fel;
+                let cancelled_before_load = candidate.map(|_| Arc::new(AtomicBool::new(false)));
+                let pending = candidate.zip(cancelled_before_load.clone()).map(|(node, flag)| {
+                    (node, shared.begin_fel_decision(ep), Arc::clone(&self.open_payload), flag)
+                });
                 let th = spawn_load(Box::new(move || {
+                    let payload_c = if let Some((node, tx, slot, cancelled)) = pending {
+                        let (payload, mode) = fel::prepare(&payload_c, node, reserve);
+                        if let Some(built) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                            built.payload_c = Arc::clone(&payload);
+                        }
+                        // Stop can park this worker mid-probe. Never issue a late
+                        // Load for an epoch which no longer owns the session.
+                        if shared.with_active_demux_epoch(ep, || ()).is_none() {
+                            fel::reset();
+                            cancelled.store(true, Ordering::Release);
+                            return;
+                        }
+                        let _ = tx.send(mode);
+                        payload
+                    } else {
+                        payload_c
+                    };
                     native_load::load_thread_owned(
                         sink_fn,
                         shared,
@@ -1090,7 +1137,8 @@ impl PacketSink for StarfishPacketSink {
                     }
                     return OpenAnswer::Refused;
                 }
-                *self.load_th.lock().unwrap_or_else(|e| e.into_inner()) = th;
+                *self.load_th.lock().unwrap_or_else(|e| e.into_inner()) =
+                    th.map(|thread| LoadWorker { thread, cancelled_before_load });
             }
         }
 
@@ -1550,14 +1598,14 @@ impl PacketSink for StarfishPacketSink {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_none_or(|th| th.is_finished())
+            .is_none_or(|worker| worker.thread.is_finished())
     }
 
     fn join_open_worker(&self, may_abandon: bool) -> bool {
-        let Some(th) = self.load_th.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        let Some(worker) = self.load_th.lock().unwrap_or_else(|e| e.into_inner()).take() else {
             return false;
         };
-        if !th.is_finished() && may_abandon {
+        if !worker.thread.is_finished() && may_abandon {
             let ep = self.epoch.load(Ordering::Acquire);
             self.shared.hbr_carrier_epoch.store(0, Ordering::Release);
             self.carrier.disarm_if_epoch(ep);
@@ -1581,13 +1629,13 @@ impl PacketSink for StarfishPacketSink {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(AbandonedOpen {
                 epoch: ep,
-                load_th: th,
+                worker,
                 _payload: payload,
                 abandoned_at: Instant::now(),
             });
             true
         } else {
-            plx_base::task::join("media", th);
+            plx_base::task::join("media", worker.thread);
             false
         }
     }
@@ -1601,13 +1649,13 @@ impl PacketSink for StarfishPacketSink {
 
     fn reap_abandoned_open(&self, mt: &MainThread) -> Option<ReleaseStatus> {
         let mut slot = self.abandoned_open.lock().unwrap_or_else(|e| e.into_inner());
-        let finished = slot.as_ref().is_some_and(|p| p.load_th.is_finished());
+        let finished = slot.as_ref().is_some_and(|p| p.worker.thread.is_finished());
         if !finished {
             return None;
         }
         let parked = slot.take().expect("checked above");
         drop(slot);
-        plx_base::task::join("media", parked.load_th);
+        plx_base::task::join("media", parked.worker.thread);
         self.carrier.disarm_if_epoch(parked.epoch);
         log(&format!(
             "native lifecycle: abandoned Load epoch={} returned {}ms after teardown; releasing it",
@@ -1615,7 +1663,16 @@ impl PacketSink for StarfishPacketSink {
             parked.abandoned_at.elapsed().as_millis(),
         ));
         let hooks = self.release_hooks.lock().unwrap_or_else(|e| e.into_inner());
-        let status = if let Some(hooks) = hooks.as_ref() {
+        let cancelled = parked.worker.cancelled_before_load
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        let status = if cancelled {
+            let retired = self.shared.retire_native_session(parked.epoch);
+            if let Some(hooks) = hooks.as_ref() {
+                destroy_native_window_with(mt, &mut TeardownSpans::new(), hooks);
+                self.fence.fence();
+            }
+            if retired { ReleaseStatus::Released } else { ReleaseStatus::Quarantined }
+        } else if let Some(hooks) = hooks.as_ref() {
             let s = release_native_object_timed(
                 mt,
                 parked.epoch,
@@ -1961,6 +2018,9 @@ mod tests {
     use plx_play_feed::shared::{EventScope, NativeEventClass};
 
     struct TestVideoSink {
+        ready: c_int,
+        loads: AtomicUsize,
+        destroyed: AtomicUsize,
         full: AtomicBool,
         accepted: AtomicUsize,
     }
@@ -1968,6 +2028,9 @@ mod tests {
     impl TestVideoSink {
         const fn new() -> Self {
             Self {
+                ready: 1,
+                loads: AtomicUsize::new(0),
+                destroyed: AtomicUsize::new(0),
                 full: AtomicBool::new(false),
                 accepted: AtomicUsize::new(0),
             }
@@ -1996,7 +2059,9 @@ mod tests {
         ) -> c_int {
             1
         }
-        unsafe fn destroy_window(&self, _mt: &MainThread) {}
+        unsafe fn destroy_window(&self, _mt: &MainThread) {
+            self.destroyed.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe fn plane_create(
             &self,
             _mt: &MainThread,
@@ -2056,10 +2121,11 @@ mod tests {
             true
         }
         unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int {
+            self.loads.fetch_add(1, Ordering::Relaxed);
             1
         }
         unsafe fn ready(&self, _mt: &MainThread) -> c_int {
-            1
+            self.ready
         }
         unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int {
             1
@@ -3880,6 +3946,111 @@ mod tests {
         assert_eq!(crate::receiver_carrier::active_carrier().queued_len(), 0);
         crate::receiver_carrier::active_carrier().disarm();
         let _ = sink.release(ReleaseTicket::issue(&mt));
+    }
+
+    #[test]
+    fn fel_abandoned_during_probe_releases_window_and_allows_next_open() {
+        use std::sync::Barrier;
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        static SHARED: Shared = Shared::new();
+        static PLANE: PlaneOwner = PlaneOwner::new();
+        static RAW: TestVideoSink = TestVideoSink { ready: 0, ..TestVideoSink::new() };
+        static PROBE: Barrier = Barrier::new(2);
+        fn raw() -> &'static dyn StarfishSeam { &RAW }
+        let mut sink = StarfishPacketSink::for_shared(raw, &SHARED)
+            .with_open_hooks(OpenHooks { spawn_load: true, ..OpenHooks::INERT })
+            .with_release_hooks(ReleaseHooks::over(raw, &PLANE));
+        sink.reserve_fel = || {
+            PROBE.wait();
+            PROBE.wait();
+            true
+        };
+        let mut session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        let video = session.video.as_mut().unwrap();
+        video.codec = "hevc".into();
+        video.dovi = Some(plx_playback_contract::packet_sink::DoviConfig {
+            profile_id: 7, track_type: "single", encryption_type: "clear",
+        });
+        session.hints.original_dv = plx_playback_contract::feed::OriginalDvFacts {
+            present: true, profile: 7, bl_compat: 6, el_present: true,
+        };
+        let ep = SHARED.begin_native_session().unwrap();
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(ep)), OpenAnswer::Started);
+        let decision = SHARED.take_fel_decision(ep).unwrap();
+        PROBE.wait();
+        assert!(sink.join_open_worker(true));
+        let _ = sink.release(ReleaseTicket::issue(&mt));
+        assert!(sink.reap_abandoned_open(&mt).is_none());
+        PROBE.wait();
+        let status = loop {
+            if let Some(status) = sink.reap_abandoned_open(&mt) { break status; }
+            std::thread::yield_now();
+        };
+        assert!(decision.recv().is_err());
+        assert_eq!(RAW.loads.load(Ordering::Relaxed), 0);
+        assert_eq!(RAW.destroyed.load(Ordering::Relaxed), 1);
+        assert_eq!(status, ReleaseStatus::Released);
+        let next = SHARED.begin_native_session().unwrap();
+        let plain = plx_playback_contract::packet_sink_fake::sample_session_open();
+        assert_eq!(sink.open(&mt, &plain, SinkEpoch(next)), OpenAnswer::Started);
+        assert!(!sink.join_open_worker(false));
+        assert_eq!(RAW.loads.load(Ordering::Relaxed), 1);
+        // This time Load ran. With ready=0 and no proof, quarantine still applies.
+        sink.prepare_release(&mt, true);
+        let _ = sink.release(ReleaseTicket::issue(&mt));
+        assert_eq!(sink.finish_release(&mt), Poll::Ready(ReleaseTail::Quarantined));
+    }
+
+    #[test]
+    fn fel_worker_commits_the_same_profile_to_load_and_demux() {
+        use plx_play_feed::shared::{await_fel, FelMode};
+        use plx_playback_contract::packet_sink::DoviConfig;
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        static SHARED: Shared = Shared::new();
+        static CALLER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+        fn accept() -> bool {
+            assert_ne!(Some(std::thread::current().id()), *CALLER.lock().unwrap());
+            true
+        }
+        *CALLER.lock().unwrap() = Some(std::thread::current().id());
+        for (profile, suppress, accept_parser, expected, preserve) in [
+            (Some(7), false, true, Some(7), true),
+            (Some(7), false, false, Some(8), false),
+            (Some(8), false, false, Some(8), false), // ConvertP7
+            (None, false, false, None, false),       // Off
+            (Some(7), true, false, None, false),
+        ] {
+            SHARED.test_force_native_idle();
+            SHARED.reset_session();
+            let ep = SHARED.begin_native_session().unwrap();
+            let mut sink = StarfishPacketSink::for_shared(test_sink, &SHARED)
+                .with_open_hooks(OpenHooks { spawn_load: true, ..OpenHooks::INERT });
+            sink.reserve_fel = if accept_parser { accept } else { || false };
+            let mut session = plx_playback_contract::packet_sink_fake::sample_session_open();
+            let video = session.video.as_mut().unwrap();
+            video.codec = "hevc".into();
+            video.dovi = profile.map(|profile_id| DoviConfig {
+                profile_id, track_type: "single", encryption_type: "clear",
+            });
+            session.hints.original_dv = plx_playback_contract::feed::OriginalDvFacts {
+                present: true, profile: 7, bl_compat: 6, el_present: true,
+            };
+            session.hints.suppress_dv_node = suppress;
+            assert_eq!(sink.open(&mt, &session, SinkEpoch(ep)), OpenAnswer::Started);
+            let decision = SHARED.take_fel_decision(ep);
+            assert_eq!(decision.is_some(), profile == Some(7) && !suppress);
+            assert!(!sink.join_open_worker(false));
+            let mode = await_fel(decision, || false).unwrap();
+            assert_eq!(mode == FelMode::Preserve, preserve);
+            assert_eq!(mode.convert_packets(true), !preserve);
+            assert!(!mode.convert_packets(false));
+            let payload = sink.take_open_payload().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(payload.payload_c.as_bytes()).unwrap();
+            assert_eq!(json["args"][0]["option"]["externalStreamingInfo"]["contents"]["DolbyHdrInfo"]["profileId"].as_i64(), expected, "{json}");
+            SHARED.retire_native_session(ep);
+        }
     }
 
     #[test]

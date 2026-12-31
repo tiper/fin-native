@@ -91,7 +91,7 @@
   "browse.login.slow": "这比平时花费的时间更长。",
   "browse.login.title": "登录 Plex",
   "browse.login.instructions": "用手机摄像头扫描代码，或使用此处显示的地址和代码在此电视上手动关联。",
-  "browse.search.placeholder": "搜索你的媒体库",
+  "browse.search.placeholder": "搜索电影和电视剧",
   "browse.search.one_more": "还需 1 个字符",
   "browse.search.recents": "最近搜索",
   "browse.search.clear": "清除最近搜索",

@@ -732,7 +732,7 @@ pub trait Rig<H: Host> {
     /// surface owns the member (the chrome pass leaves it out for all of them), so it must paint.
     fn lift_bar_member(&mut self, _elem: H::Elem, _presented: super::screen::NavPresentation,
         _material: Option<plx_gfx::gfx::GlassFace>, _ground: &super::underlay::UnderlayField) {}
-    /// Coexistence adapter for a legacy overlay which freezes an owned host (phase 10 retirement).
+    /// A covering presentation can pause page and surface ticks and preparation while results still land.
     fn page_updates(&self) -> bool { true }
     /// The application lifts its legacy host-cache cull before drawing an owned surface.
     fn surface_scope(&mut self) -> Option<super::popover::host::Live> { None }
@@ -1953,9 +1953,14 @@ where
                 fx: Fx::Deliver(owner, delivery),
             });
         }
-        let page_active = host_update == HostUpdate::Live && rig.page_updates();
+        let updates = rig.page_updates();
+        let page_active = host_update == HostUpdate::Live && updates;
         let held_tick = Tick { dt_us: 0, ..tick };
-        let bodies = page_bodies.iter().map(|&id| (id, false)).filter(|_| page_active).chain(surface_bodies);
+        let bodies = page_bodies
+            .iter()
+            .map(|&id| (id, false))
+            .filter(|_| page_active)
+            .chain(surface_bodies.into_iter().filter(|_| updates));
         for (id, held) in bodies {
             report.ticked.push(id);
             let t = if held { held_tick } else { tick };
@@ -2299,8 +2304,10 @@ where
         let parts = self.parts(tick);
         {
             let Dispatcher { nav, input, budget, .. } = self;
+            let updates = rig.page_updates();
+            let prepare_page = host_render == HostRender::Live && updates;
             let Split { views, measure, .. } = rig.split();
-            if host_render == HostRender::Live {
+            if prepare_page {
                 let beneath = nav.tabs.stack.top().and_then(|e| nav.tabs.stack.beneath_id(e.id));
                 if let Some(e) = nav.tabs.stack.top_mut() {
                     let page_cx = parts.page_cx::<H>(views, measure, e.id,
@@ -2310,12 +2317,14 @@ where
                     }
                 }
             }
-            for s in &mut nav.modals.surfaces {
-                if let Some(inst) = s.entry.inst.as_mut() {
-                    let mut surface_cx = parts.cx::<H>(views, measure);
-                    surface_cx.owner = InputOwner::Entry(s.entry.id);
-                    surface_cx.focus = input.engine.read(surface_cx.owner);
-                    inst.screen.prepare(budget, &surface_cx);
+            if updates {
+                for s in &mut nav.modals.surfaces {
+                    if let Some(inst) = s.entry.inst.as_mut() {
+                        let mut surface_cx = parts.cx::<H>(views, measure);
+                        surface_cx.owner = InputOwner::Entry(s.entry.id);
+                        surface_cx.focus = input.engine.read(surface_cx.owner);
+                        inst.screen.prepare(budget, &surface_cx);
+                    }
                 }
             }
         }
@@ -2359,7 +2368,7 @@ where
                 let paint = image.plan(entry.id, transition.in_flight(),
                     transition.page_alpha(), self.last_tick.ms, valid,
                     self.page_quiescent);
-                let paint = self.page_snapshot.covered_paint(transition.as_ref(), paint, false);
+                let paint = self.page_snapshot.covered_paint(transition.as_ref(), paint);
                 if let Some(alpha) = paint.frozen_alpha() {
                     // Only a held image blocks: the replacement capture walks the page live to take
                     // the image it shows, and a blocking layer there refuses the page's own glass in
@@ -2595,17 +2604,22 @@ where
             let pending = self.page_snapshot.handoff().is_some_and(|h| h.active());
             if expansion.is_some_and(|f| f.incoming && f.cover < 1.0 && f.content < 1.0)
                 || (pending && (opening || expansion.is_none())) {
-                let (expired, keep_opener) = self.page_snapshot.handoff().map_or((false, false), |h|
-                    (!opening && h.art_expired(tick.ms), h.keep_opener()));
+                let keep_opener = self.page_snapshot.handoff().is_some_and(|h| h.keep_opener());
                 let (picture, readiness) = self.nav.top_page().and_then(|entry| {
                     let inst = entry.inst.as_ref()?;
                     let Split { views, measure, .. } = rig.split();
                     let cx = self.page_cx(tick, entry.id, views, measure);
-                    Some(inst.screen.transition_art(&cx, expired, keep_opener))
+                    Some(inst.screen.transition_art(&cx, keep_opener))
                 }).unwrap_or_default();
                 art = picture;
                 if let Some(h) = self.page_snapshot.handoff() {
-                    h.advance(tick.ms, readiness, opening, art.id != 0);
+                    h.advance_with_reveal(
+                        tick.ms,
+                        readiness,
+                        opening,
+                        art.id != 0,
+                        expansion.is_some_and(|f| f.content == 0.0),
+                    );
                     waiting = h.active();
                 }
             }
@@ -2621,7 +2635,7 @@ where
             if valid { super::containers::transition::PagePaint::Held(1.0) }
             else { super::containers::transition::PagePaint::Capture }
         } else {
-            self.page_snapshot.covered_paint(transition, paint, art.id != 0)
+            self.page_snapshot.covered_paint(transition, paint)
         };
         let page_suppressed = matches!(paint, super::containers::transition::PagePaint::Held(_))
             || (host_render == HostRender::Cached
@@ -2742,6 +2756,11 @@ where
                     let mut page_cx = parts.page_cx::<H>(views, measure, e.id,
                         input.engine.read(InputOwner::Entry(e.id)), beneath[index.min(1)]);
                     use super::containers::transition::PagePaint;
+                    let page_opener_blur = (top_entry == Some(e.id)
+                        && expansion.is_none_or(|f| f.incoming)
+                        && !restoring)
+                        .then(|| page_snapshot.opener_blur())
+                        .flatten();
                     let capture_guard = if paint.captures_page() && !source_pass {
                         super::containers::transition::PageCapture::begin(page_snapshot.as_mut())
                     } else { None };
@@ -2772,6 +2791,10 @@ where
                         let mut f = DrawFrame::with_navigation(&page_cx, Painter::root(), page_navigation);
                         f.lifted = lifted;
                         f.lift_owner = Some(inst.id);
+                        f.opener_blur = page_opener_blur;
+                        if !source_pass && !f.painter.is_recording() && top_entry == Some(e.id) {
+                            super::tex::begin_focused_capture();
+                        }
                         // The stack's page alpha is already in `navigation`; apply it once.
                         let drawn_from = super::placeholder::mark();
                         backdrop::draw_span("page", || inst.screen.draw(&mut f));
@@ -3955,13 +3978,39 @@ where
         }
         life.extend(self.nav.commit());
         // Follow the staged header, then the measured child. On Back keep
-        // its last position once the child leaves the stack at the floor.
-        let stack = &mut self.nav.tabs.stack;
-        if let Some(frame) = stack.transition.expansion() {
-            let child = if frame.incoming { stack.top() } else { staged.and_then(|id| stack.entry(id)) };
-            if let Some(rect) = child.and_then(|e| e.inst.as_ref())
-                .and_then(|i| i.screen.transition_portrait()) {
-                stack.transition.portrait_to(rect);
+        // its last position once the child leaves the stack at the floor, and
+        // refresh the opener rect from the returning parent's live placement so
+        // any shelf spring that settled after OK never leaves a ghost double.
+        if let Some(frame) = self.nav.tabs.stack.transition.expansion() {
+            {
+                let stack = &mut self.nav.tabs.stack;
+                let child = if frame.incoming { stack.top() } else { staged.and_then(|id| stack.entry(id)) };
+                if let Some(rect) = child.and_then(|e| e.inst.as_ref())
+                    .and_then(|i| i.screen.transition_portrait()) {
+                    stack.transition.portrait_to(rect);
+                }
+            }
+            if !frame.incoming && !self.nav.tabs.stack.transition.lifting_card() {
+                let updated = self.nav.tabs.stack.top().and_then(|entry| {
+                    let inst = entry.inst.as_ref()?;
+                    let key = entry.ret.focus.or_else(|| self.input.engine.current(InputOwner::Entry(entry.id)))?;
+                    let opener = CxParts { tick: parts.tick, ..self.opener_parts(entry.id, Some(key)) };
+                    let Split { views, measure, .. } = rig.split();
+                    let cx = opener.page_cx::<H>(
+                        views,
+                        measure,
+                        entry.id,
+                        opener.focus.clone(),
+                        self.nav.tabs.stack.beneath_id(entry.id),
+                    );
+                    inst.screen
+                        .focused_card_rect(&cx, Some(key), At::Drawn)
+                        .or_else(|| inst.screen.focused_card(&cx, Some(key), Some(At::Drawn)).and_then(|c| c.rect))
+                        .or_else(|| frame.portrait.then(|| Focusable::<H>::place(&*inst.screen, &key.elem, &cx, At::Drawn).map(|p| p.rect)).flatten())
+                });
+                if let Some(rect) = updated {
+                    self.nav.tabs.stack.transition.update_origin(rect);
+                }
             }
         }
         for step in life {
@@ -5227,7 +5276,7 @@ mod preserve_drawn_tests {
     }
 
     fn decoded_16b() -> Decoded {
-        Decoded { w: 2, h: 2, rgba: vec![0; 16].into_boxed_slice(), backdrop: None, ink: None }
+        Decoded { w: 2, h: 2, rgba: vec![0; 16].into_boxed_slice(), backdrop: None, ink: None, top_left_luma: None }
     }
 
     fn take_unresident() -> Vec<(PosterKey, bool)> {

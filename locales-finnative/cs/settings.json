@@ -3,7 +3,6 @@
   "settings.about.heading": "FinNative",
   "settings.root.copy": "Spravujte tuto televizi a svého uživatele Jellyfin. Předvolby jazyka zvuku a titulků se synchronizují s vaším uživatelem Jellyfin; nastavení přehrávání platí pro jednotlivé profily a jazyk aplikace pro tuto televizi.",
   "settings.language.detail": "Vyberte jazyk aplikace FinNative.",
-  "settings.language.copy": "Vyberte jazyk aplikace pro všechny uživatele této televize. Změna se projeví po restartování aplikace.",
   "settings.language.pending": "Změnu potvrďte restartováním aplikace FinNative.",
   "settings.language.restart_hint": "Podržte {key}, ukončete FinNative a znovu jej spusťte.",
   "settings.consent.crash.body": "Pokud aplikace FinNative spadne nebo se přihlášení nezdaří, může odeslat technické údaje, které pomohou problém najít a opravit. Hlášení mohou obsahovat signál, adresy v kódu, informace o vláknech a kompatibilitě zařízení, případně informaci o tom, který krok přihlášení selhal a jak odpovědělo připojení, a také náhodný identifikátor hlášení o pádu. Ten se vytvoří po zapnutí této možnosti a smaže po jejím vypnutí nebo odhlášení, aby se opakované pády se stejným identifikátorem počítaly jen jednou. Odesílá se také informace o tom, zda každá relace aplikace skončila normálně. Hlášení nikdy neobsahují názvy titulů, účty Plex, vyhledávání, názvy ani adresy serverů, tokeny, text titulků ani identifikátor analytických dat o používání.",

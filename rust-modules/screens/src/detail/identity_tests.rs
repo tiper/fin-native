@@ -98,7 +98,6 @@ fn body(entry: EntryId, rk: &str) -> DetailScreen {
         ctl_pop: CtlPop::new(), disc_unfurl: [Spring::at(0.0); hero::DISCS], watchlist: plx_appkit::watchlist_disc::Disc::new(plx_data::catalog::Membership::Unknown), watchlist_hex: None,
         season_metrics: season::Metrics::new(), about_rows: about::Rows::new(),
         opener_art: String::new(),
-        title_only: Default::default(),
         backdrop_phase: Default::default(),
         ground: AmbientWash::flat(theme::SURFACE_APP), selected: None, spin_ms: 0.0,
         spin_phase: plx_machine::motion::Phase::default(),

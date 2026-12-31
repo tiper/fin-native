@@ -1098,10 +1098,11 @@ impl Caps {
         self.supports_channels(codec, channels, false)
     }
 
-    /// Whether the set's own player MAY carry a Profile 7 MKV to the picture as Dolby Vision. LG's Matroska
-    /// demuxer shows one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces it with one that
+    /// Whether the set's own player MAY carry a Profile 7 MKV or MP4 to the picture as Dolby Vision. LG's
+    /// demuxers show one as HDR10; `dts_restore_plus`, which adds the `TRUEHD` row, replaces them with ones that
     /// can, but the viewer can switch that part off and its marker is outside the app's jail. So this is only
-    /// a reason to try: the URI engine holds the play to what the service then reports.
+    /// a reason to try: the URI engine holds the play to what the service then reports. `dv_matroska` stands
+    /// for webOS 10.3 here, MP4 included: no patched set before it has been tried.
     pub fn player_may_carry_dv_p7(&self) -> bool {
         self.dv_matroska && self.table_truehd_channels().is_some()
     }
@@ -1392,7 +1393,7 @@ pub fn audio_codec_id(codec: &str) -> Cow<'_, str> {
         return Cow::Owned(audio_codec_id(&codec.to_ascii_lowercase()).into_owned());
     }
     match codec {
-        "dca" | "dca-ma" | "dca_ma" | "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dts:x" | "dtsx" => Cow::Borrowed("dts"),
+        "dca" | "dca-ma" | "dca_ma" | "dtshd" | "dts-hd" | "dts_hd" | "dtsma" | "dts-ma" | "dts_ma" | "dts_hd_ma" | "dts-hd-ma" | "dts:x" | "dtsx" => Cow::Borrowed("dts"),
         "ec-3" => Cow::Borrowed("eac3"),
         // Every LPCM flavour the bundled FFmpeg decodes is one codec to the planner: PMS names the
         // media's `pcm` and the stream's `pcm_s16le`, `pcm_s24le`, … The flavour is the demuxer's
@@ -3604,6 +3605,8 @@ mod tests {
         let in_app = parse(REAL).unwrap().with_app_lossy();
         assert!(in_app.audio_channels.contains_key("truehd") && !in_app.player_decodes_truehd("truehd", 8));
         assert!(!Caps { dv_matroska: true, ..in_app }.player_may_carry_dv_p7());
+        assert!(!Caps { dv_matroska: false, ..truehd.clone() }.player_may_carry_dv_p7(), "before webOS 10.3");
+        assert!(Caps { dv_matroska: true, ..truehd }.player_may_carry_dv_p7());
 
         let files = Files {
             read: |path| match path {
@@ -3809,7 +3812,10 @@ rank=0\n";
         assert!(hbr.receiver_takes("dtsma", 8, 48_000, true));
         assert_eq!(audio_codec_id("dtshd"), "dts");
         assert_eq!(audio_codec_id("DTSMA"), "dts");
-        for alias in ["dca-ma", "dca_ma", "DCA-MA", "dts-hd", "dts_hd", "dts-ma", "dts_ma", "dts:x", "dtsx"] {
+        for alias in [
+            "dca-ma", "dca_ma", "DCA-MA", "dts-hd", "dts_hd", "dts-ma", "dts_ma", "dts_hd_ma",
+            "dts-hd-ma", "DTS_HD_MA", "DTS-HD-MA", "dts:x", "dtsx",
+        ] {
             assert_eq!(audio_codec_id(alias), "dts", "alias {alias:?} must map to dts");
         }
         assert!(!hbr.receiver_takes("dca", 8, 96_000, false), "96 kHz plain DTS without EXSS stays refused");

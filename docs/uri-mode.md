@@ -127,9 +127,9 @@ original Standard plays as Dolby Vision is therefore offered to the URI engine o
 own demuxer carries it (`pipeline_carries_dolby_vision` in `rust-modules/media/src/route/uri_preflight.rs`,
 the Matroska half `Caps::dv_matroska` / `matroska_dolby_vision_for` in `rust-modules/os/src/devcaps.rs`):
 an MP4, or an MKV from webOS 10.3 (no 10.0-10.2 image has been read, so those count as before it),
-and never a Profile 7 that Feed converts, with one exception: an MKV on a set whose codec table has a
-`TRUEHD` row (`Caps::player_may_carry_dv_p7`), where `dts_restore_plus` may have replaced LG's demuxer
-with one that carries Profile 7. The app cannot see that from its jail, so the source is offered as
+and never a Profile 7 that Feed converts, with one exception, in MKV and MP4 alike: a set on webOS 10.3 or later whose codec table has a
+`TRUEHD` row (`Caps::player_may_carry_dv_p7`), where `dts_restore_plus` may have replaced LG's Matroska
+and MP4 demuxers with ones that carry Profile 7. The app cannot see that from its jail, so the source is offered as
 expecting Dolby Vision, and a `videoInfo` whose `hdrType` is anything else before the first Play fails
 the attempt over to Standard. Anything else stays on
 Standard (`uri: original declined (the TV's own player would show only this file's Dolby Vision base
@@ -483,7 +483,7 @@ that fails over from the URI engine to Standard writes the `already tried` line 
 | `the selected subtitle is an external file` | the selected subtitle is an external file the app cannot draw (a picture format such as VobSub or PGS). An external text file is drawn by the app over the TV's own player, from the clock the service reports once a second | pick a text subtitle, or turn off subtitles (`Subtitles: Off`) if you want URI |
 | `the file has subtitle streams and none is selected; subtitle streams keep a play in Standard today` | the file has embedded subtitle streams with none selected (`TrackChoice::Off`), and the active driver or qualifier does not certify `subtitle_off` (opted-in viewers on the product driver now certify `subtitle_off: true` via `option.subtitle.show = false` + `setSubtitleEnable(false)`) | enable Experimental engine, or use a driver that certifies `subtitle_off` |
 | `the file has Dolby Vision and the Dolby Vision setting is Off` | Dolby Vision is Off in the profile | set Dolby Vision to Auto |
-| `the TV's own player would show only this file's Dolby Vision base layer; Standard plays it as Dolby Vision` | a Profile 7 that Feed converts, or a Dolby Vision MKV on a set whose Matroska demuxer reads no Dolby Vision (before webOS 10.3; "Dolby Vision on the load" above) | none: the file plays as Dolby Vision in Standard |
+| `the TV's own player would show only this file's Dolby Vision base layer; Standard plays it as Dolby Vision` | a Profile 7 that Feed converts, on a set before webOS 10.3 or without a `TRUEHD` row, or a Dolby Vision MKV on a set whose Matroska demuxer reads no Dolby Vision (before webOS 10.3; "Dolby Vision on the load" above) | none: the file plays as Dolby Vision in Standard |
 | `the TV's own player disables DTS for this model's EDID profile; Standard tries the stream directly` | the selected audio track is DTS on a webOS 8+ set whose `tv.model.edidType` lacks `"dts"` (`libpf` `GenericPipeline` omits `"dts-support"` on its demuxers) and no `dts_restore` / `dts_restore_plus` patch is installed | none: the file goes to Standard (Feed decodes natively or learns/recovers a stall) |
 | `a trailer preview` | previews are not carried | none |
 | `no duration or URL for the file` | the Part reports no duration | none |

@@ -21,7 +21,11 @@
   },
   "settings.playback.dolby_vision.copy": {
     "value": "Auto uses Dolby Vision when the TV supports it. Off plays the HDR10 layer instead. Files with no HDR10 layer are converted by your Plex server, and may not play.",
-    "description": "Explanation of the Dolby Vision playback setting. Names the picker's two labels: settings.playback.auto and settings.playback.dolby_vision.off. Off can stop a file with no HDR10 layer (Dolby Vision Profile 5) from playing, because the server may refuse to convert it."
+    "description": "Explanation of the Dolby Vision playback setting. Names the two choices available on all builds: settings.playback.auto and settings.playback.dolby_vision.off. Off can stop a file with no HDR10 layer (Dolby Vision Profile 5) from playing, because the server may refuse to convert it."
+  },
+  "settings.playback.dolby_vision.fel_off": {
+    "value": "P7 → 8.1 (FEL off)",
+    "description": "Convert Profile 7 to 8.1 while keeping Dolby Vision. FEL means Full Enhancement Layer and stays abbreviated."
   },
   "settings.playback.dolby_vision.off": {
     "value": "Off",
@@ -33,7 +37,7 @@
   },
   "settings.playback.uri_engine.copy": {
     "value": "Experimental lets the TV stream the file itself. The controls stay the same. If it fails, the video restarts in Standard. Some videos always use Standard.",
-    "description": "Explanation of the Playback engine setting. Names the picker's two labels: settings.playback.uri_engine.off (Standard) and settings.playback.uri_engine.on (Experimental). Opt-in; a failure restarts the video once in Standard. Videos with subtitles, videos the Plex server converts, and videos this television cannot show or play as they are (a codec or size it lacks, Dolby Vision it refuses, an audio codec its own decoder lacks) always use Standard. Kept to five lines in every language."
+    "description": "Explanation of the Playback engine setting. Names the two choices available on all builds: settings.playback.uri_engine.off (Standard) and settings.playback.uri_engine.on (Experimental). Opt-in; a failure restarts the video once in Standard. Videos with subtitles, videos the Plex server converts, and videos this television cannot show or play as they are (a codec or size it lacks, Dolby Vision it refuses, an audio codec its own decoder lacks) always use Standard. Kept to five lines in every language."
   },
   "settings.playback.uri_engine.off": {
     "value": "Standard",

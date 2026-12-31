@@ -1055,7 +1055,8 @@ impl Backend for Shared {
     /// The A-Z rail bands a listing by counting the items at or past each edge (`rating>>=9.49`,
     /// `addedAt>=<epoch>`); Jellyfin's item query has no such range filters for most of the fields
     /// the sort menu offers. A server that cannot count is what `Ignored` says, so the listing gets
-    /// no rail and the read is not asked again.
+    /// no rail and the read is not asked again. The idle screen saver, which asks too, then counts
+    /// through a one-row listing.
     fn section_total(&self, _section_key: i64, _terms: &[(String, String)]) -> Option<SectionTotal> {
         Some(SectionTotal::Ignored)
     }

@@ -1,0 +1,9 @@
+de563f198baec9658fc907609e1061ee88c9946e0131ccac6705fecbfcc45608 https://archive.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0_2.58.3-2+deb10u3_armel.deb
+25f0a103b0a8169bce092c7e30655b7c0fa29e42dcadb9e299e25798e921aaef https://archive.debian.org/debian/pool/main/g/glib2.0/libglib2.0-dev_2.58.3-2+deb10u3_armel.deb
+50cecddd9bca1f6ecbd7c76cc83421f652359861a0e38c1fcc97d2a84f54ee9e https://archive.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-0_1.14.4-1_armel.deb
+01deaa504e2cc55f4936f449ac23d2f6f3c3d4783079bf3eee73a37362e2dd7b https://archive.debian.org/debian/pool/main/g/gstreamer1.0/libgstreamer1.0-dev_1.14.4-1_armel.deb
+10a6dba87ebee8c7abda6dd185c1e2cb5c0b72cf850139b1d76649342803394a https://raw.githubusercontent.com/josippapez/dts_restore_plus/88e78b78fffac3d7bcaa63606916d01b82b1e84e/webos25/restore/src/gstdovifel.c
+f7cc760fc55559f5f68cdc0cc25a4311bccbe6cb0c0493e2f6ae9ada40f2482e https://raw.githubusercontent.com/josippapez/dts_restore_plus/88e78b78fffac3d7bcaa63606916d01b82b1e84e/webos25/restore/src/felshvc.c
+84f4dc15dea32d2454288dc6096f458c1f2c9c11e2b535d9fc1cabf4b95d8c4f https://raw.githubusercontent.com/josippapez/dts_restore_plus/88e78b78fffac3d7bcaa63606916d01b82b1e84e/webos25/restore/src/felshvc.h
+29d1cbbc94e2228055a0bddfd402153d38545705b648df5a3bdca825f03f6a97 https://raw.githubusercontent.com/josippapez/dts_restore_plus/88e78b78fffac3d7bcaa63606916d01b82b1e84e/webos25/restore/src/compat-fel-114.h
+53d9e615bbd2d190647b22ee21d9e96b818aa68a64fbe92be00afd26b0c58c8d https://raw.githubusercontent.com/josippapez/dts_restore_plus/88e78b78fffac3d7bcaa63606916d01b82b1e84e/webos25/restore/src/dovi-rpu-normalize.h

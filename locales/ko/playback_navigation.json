@@ -5,6 +5,7 @@
   "settings.playback.instant_dpad_seeking.on": "켬",
   "settings.playback.dolby_vision": "Dolby Vision",
   "settings.playback.dolby_vision.copy": "자동은 TV가 지원하면 Dolby Vision을 사용합니다. 끔은 HDR10 레이어를 대신 재생합니다. HDR10 레이어가 없는 파일은 Plex 서버가 변환하며, 재생되지 않을 수 있습니다.",
+  "settings.playback.dolby_vision.fel_off": "P7 → 8.1 (FEL 끔)",
   "settings.playback.dolby_vision.off": "끔",
   "settings.playback.uri_engine": "재생 엔진",
   "settings.playback.uri_engine.copy": "실험은 TV가 파일을 직접 스트리밍합니다. 컨트롤은 그대로입니다. 실패하면 표준으로 다시 재생합니다. 일부 동영상은 항상 표준을 사용합니다.",

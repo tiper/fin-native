@@ -66,14 +66,14 @@ DISCOVER_HOME = 'rust-modules/plex/src/plex/account.rs'
 
 # The server client's request methods, which the rest of the plex layer calls from any receiver.
 CLIENT_DOORS = frozenset({
-    'get_json', 'get_json_with_headers', 'get_json_with_headers_until', 'get_json_status',
+    'get_json', 'get_json_with_headers', 'get_json_with_headers_until', 'get_json_status', 'get_json_status_with_headers',
     'get_bytes', 'get_sidecar_bytes', 'get_void', 'get_ok', 'get_status', 'get_status_until',
     'post_status', 'post_status_until', 'delete_status', 'put', 'post_ok', 'post_body',
     'post_body_cancellable_for_grant', 'post_json',
     'post_value', 'fetch_built', 'fetch_built_outcome',
 })
 # The server client's private transport. A call is a site only as `self.name(` inside `impl Client`,
-# and never from a door's own body (`get_json_status` reads through `send_bulk`).
+# and never from a door's own body (`get_json_status_with_headers` reads through `send_bulk`).
 CLIENT_TRANSPORT = frozenset({'send', 'send_until', 'send_bulk', 'body_2xx', 'body_2xx_bulk'})
 # `impl AccountClient`'s request methods, called as `self.name(` inside that impl.
 ACCOUNT_SHARED_DOOR = 'send_account_request'

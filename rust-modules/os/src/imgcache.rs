@@ -17,7 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const REFRESH_AFTER: Duration = Duration::from_secs(24 * 3600);
 const TOUCH_AFTER: Duration = Duration::from_secs(3600);
@@ -28,6 +28,10 @@ const MAX_ENTRIES: usize = 8192;
 /// Ring of recently written descriptors kept so a deferred `POSIX_FADV_DONTNEED` can evict clean
 /// pages after background writeback finishes without blocking the worker on flash sync.
 const RECENT_WRITE_CAP: usize = 8;
+/// Minimum age a retained write descriptor waits before an idle retry re-issues
+/// `POSIX_FADV_DONTNEED` without waiting for further writes to overflow `recent_writes`.
+pub const RECENT_WRITE_IDLE_DELAY: Duration = Duration::from_secs(2);
+const NO_PENDING_EVICT: u64 = u64::MAX;
 const MAGIC: &[u8; 8] = b"PLXIMG02";
 const HEADER_LEN: usize = 24;
 
@@ -244,6 +248,12 @@ struct Entry {
     touched: SystemTime,
 }
 
+struct RecentWrite {
+    name: String,
+    file: File,
+    written_at: Instant,
+}
+
 #[derive(Default)]
 struct Index {
     initialized: bool,
@@ -258,7 +268,7 @@ struct Index {
     /// Recently published write descriptors held for deferred `POSIX_FADV_DONTNEED` once async
     /// writeback finishes. Keyed by entry name so eviction, replacement, and removal close
     /// unlinked descriptors immediately and release their disk blocks.
-    recent_writes: VecDeque<(String, File)>,
+    recent_writes: VecDeque<RecentWrite>,
 }
 
 #[derive(Default)]
@@ -269,6 +279,7 @@ struct Counters {
     eviction: AtomicU64,
     entries: AtomicU64,
     bytes: AtomicU64,
+    deferred_evict: AtomicU64,
 }
 
 /// All filesystem access shares this gate, including reads and removes: an old worker cannot
@@ -279,6 +290,8 @@ struct Cache {
     generation: AtomicU64,
     index: Mutex<Index>,
     counters: Counters,
+    epoch: Instant,
+    next_evict_ms: AtomicU64,
 }
 
 impl Cache {
@@ -289,6 +302,8 @@ impl Cache {
             generation: AtomicU64::new(0),
             index: Mutex::new(Index::default()),
             counters: Counters::default(),
+            epoch: Instant::now(),
+            next_evict_ms: AtomicU64::new(NO_PENDING_EVICT),
         }
     }
 
@@ -427,6 +442,17 @@ impl Cache {
     }
 
     fn write_locked(&self, index: &mut Index, key: &DiskKey, bytes: &[u8], fetched: u64) -> bool {
+        self.write_locked_at(index, key, bytes, fetched, Instant::now())
+    }
+
+    fn write_locked_at(
+        &self,
+        index: &mut Index,
+        key: &DiskKey,
+        bytes: &[u8],
+        fetched: u64,
+        written_at: Instant,
+    ) -> bool {
         if bytes.is_empty() || bytes.len() > MAX_FILE {
             return false;
         }
@@ -455,7 +481,7 @@ impl Cache {
         }
         // Kick off non-blocking async writeback (`WB_SYNC_NONE`); dirty pages are skipped here and
         // evicted by the deferred `drop_page_cache` pass once this descriptor ages out of
-        // `index.recent_writes`.
+        // `index.recent_writes` or is drained by `flush_idle_writes`.
         drop_page_cache(&f);
         let old_size = index.entries.get(&key.name).map_or(0, |e| e.size);
         let added_entries = usize::from(!index.entries.contains_key(&key.name));
@@ -475,15 +501,90 @@ impl Cache {
         }
         index.forget(&key.name);
         index.insert(key.name.clone(), size, SystemTime::now());
-        index.recent_writes.push_back((key.name.clone(), f));
-        while index.recent_writes.len() > RECENT_WRITE_CAP {
-            if let Some((_, old)) = index.recent_writes.pop_front() {
-                drop_page_cache(&old);
+        index.recent_writes.push_back(RecentWrite {
+            name: key.name.clone(),
+            file: f,
+            written_at,
+        });
+        while index.recent_writes.len() > RECENT_WRITE_CAP
+            || index.recent_writes.front().is_some_and(|entry| {
+                written_at.saturating_duration_since(entry.written_at) >= RECENT_WRITE_IDLE_DELAY
+            })
+        {
+            if let Some(old) = index.recent_writes.pop_front() {
+                self.drop_deferred_write(old.file);
             }
         }
+        self.sync_next_evict(index);
         self.counters.write.fetch_add(1, Ordering::Relaxed);
         self.publish_size(index);
         true
+    }
+
+    fn elapsed_ms(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.epoch)
+            .as_millis()
+            .min((NO_PENDING_EVICT - 1) as u128) as u64
+    }
+
+    fn due_ms(&self, written_at: Instant) -> u64 {
+        // Add 1 ms so integer ms truncation never reports due before `RECENT_WRITE_IDLE_DELAY`
+        // has actually elapsed in `flush_idle_writes_at`.
+        self.elapsed_ms(written_at)
+            .saturating_add(RECENT_WRITE_IDLE_DELAY.as_millis() as u64)
+            .saturating_add(1)
+            .min(NO_PENDING_EVICT - 1)
+    }
+
+    fn sync_next_evict(&self, index: &Index) {
+        let due = index
+            .recent_writes
+            .front()
+            .map_or(NO_PENDING_EVICT, |w| self.due_ms(w.written_at));
+        self.next_evict_ms.store(due, Ordering::Release);
+    }
+
+    fn drop_deferred_write(&self, file: File) {
+        drop_page_cache(&file);
+        self.counters.deferred_evict.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn idle_writes_due_at(&self, now: Instant) -> bool {
+        self.next_evict_ms.load(Ordering::Acquire) <= self.elapsed_ms(now)
+    }
+
+    fn flush_idle_writes(&self) -> usize {
+        let now = Instant::now();
+        if !self.idle_writes_due_at(now) {
+            return 0;
+        }
+        self.flush_idle_writes_at(now, RECENT_WRITE_IDLE_DELAY)
+    }
+
+    fn flush_idle_writes_at(&self, now: Instant, min_age: Duration) -> usize {
+        if self.next_evict_ms.load(Ordering::Acquire) == NO_PENDING_EVICT {
+            return 0;
+        }
+        let ready = {
+            let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ready = Vec::new();
+            while index
+                .recent_writes
+                .front()
+                .is_some_and(|entry| now.saturating_duration_since(entry.written_at) >= min_age)
+            {
+                if let Some(old) = index.recent_writes.pop_front() {
+                    ready.push(old.file);
+                }
+            }
+            self.sync_next_evict(&index);
+            ready
+        };
+        let count = ready.len();
+        for file in ready {
+            self.drop_deferred_write(file);
+        }
+        count
     }
 
     /// Failed unlinks remain accounted for. If capacity cannot be freed, decline the write.
@@ -533,6 +634,7 @@ impl Cache {
             Err(_) => return false,
         }
         index.forget(name);
+        self.sync_next_evict(index);
         self.publish_size(index);
         true
     }
@@ -541,6 +643,7 @@ impl Cache {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
         index.recent_writes.clear();
+        self.sync_next_evict(&index);
         // The directory we wrote to may no longer be at its original pathname.
         if let Some(root) = &index.root {
             sweep(root);
@@ -553,6 +656,7 @@ impl Cache {
             }
         }
         *index = Index::default();
+        self.sync_next_evict(&index);
         self.publish_size(&index);
     }
 
@@ -596,7 +700,7 @@ impl Index {
             self.bytes -= entry.size;
             self.lru.remove(&(entry.order, name.into()));
         }
-        self.recent_writes.retain(|(entry_name, _)| entry_name != name);
+        self.recent_writes.retain(|entry| entry.name != name);
     }
 
     fn touch(&mut self, name: &str, now: SystemTime) {
@@ -790,6 +894,17 @@ pub fn remove_at(generation: u64, key: &DiskKey) {
 }
 pub fn clear() {
     cache().clear();
+}
+/// Lock-free check for whether any retained write descriptor has aged past
+/// [`RECENT_WRITE_IDLE_DELAY`] and is ready for deferred `POSIX_FADV_DONTNEED` cleanup.
+pub fn idle_writes_due() -> bool {
+    cache().idle_writes_due_at(Instant::now())
+}
+/// Re-issue `POSIX_FADV_DONTNEED` on retained write descriptors that have aged past
+/// [`RECENT_WRITE_IDLE_DELAY`] and close them. Safe to call from idle background workers:
+/// lock-free and never initializes the disk index when nothing is due.
+pub fn flush_idle_writes() -> usize {
+    cache().flush_idle_writes()
 }
 /// Lock-free and does not initialize the index: safe for frame-loop diagnostics.
 pub fn stats() -> Snapshot {
