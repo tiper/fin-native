@@ -1791,6 +1791,7 @@ mod resume_tests {
         use super::super::client::tests::client;
         use super::{Backend, JfBackend, Shared};
         use std::sync::Arc;
+        let _serial = plx_base::testlock::serial();
         let mut routes = vec![(
             "/Items/film?",
             200,
@@ -1837,6 +1838,7 @@ mod resume_tests {
         use super::{Backend, JfBackend, Shared};
         use plx_plex::plex::{TimelineReport, TimelineState};
         use std::sync::Arc;
+        let _serial = plx_base::testlock::serial();
         let (client, server) = client(vec![("/Sessions/", 204, "")]);
         let backend = Arc::new(JfBackend::default());
         backend.set_client(Some(client));
