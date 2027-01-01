@@ -1412,7 +1412,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="the codec of every item's second audio track (truehd: a track the TV cannot play, so picking it converts)")
     ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
     ap.add_argument("--no-streams", action="store_true",
-                    help="every video lists no MediaStreams, as an RTP .strm does (use with --transcode-reasons)")
+                    help="every library video lists no MediaStreams, as an RTP .strm does (use with --transcode-reasons)")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
     ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
