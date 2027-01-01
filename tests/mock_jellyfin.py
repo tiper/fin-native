@@ -374,7 +374,8 @@ class MockJellyfin:
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
-                 token_device: str = "", utc_offset: float = 0, playback_error: str = "") -> None:
+                 token_device: str = "", utc_offset: float = 0, playback_error: str = "",
+                 video_transcoding: bool = True) -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset)
         w = self.lib.w
         self.server_id = w.id("server")
@@ -385,7 +386,7 @@ class MockJellyfin:
                                        "SubtitleLanguagePreference": "", "SubtitleMode": "Default",
                                        "OrderedViews": [], "LatestItemsExcludes": [], "MyMediaExcludes": [],
                                        "HidePlayedInLatest": True},
-                     "Policy": {"IsAdministrator": False, "EnableVideoPlaybackTranscoding": True,
+                     "Policy": {"IsAdministrator": False, "EnableVideoPlaybackTranscoding": video_transcoding,
                                 "EnableAudioPlaybackTranscoding": True, "EnableContentDeletion": True}}
         self.password = password
         self.token = w._hex("token", 32)
@@ -1300,6 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quick-connect-polls", type=int, default=1)
     ap.add_argument("--transcode-reasons", default="")
     ap.add_argument("--playback-error", default="", help="the ErrorCode every PlaybackInfo refuses with, such as NotAllowed")
+    ap.add_argument("--no-video-transcoding", action="store_true", help="the user may not have video transcoded")
     ap.add_argument("--media", help="a video file served for every stream request")
     ap.add_argument("--subtitle-codecs", default=",".join(SUBTITLES),
                     help="the codecs of the subtitle streams every item lists, in order (pgssub, dvdsub, ass, subrip)")
@@ -1318,7 +1320,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device, a.utc_offset, a.playback_error)
+                       a.token_device, a.utc_offset, a.playback_error, not a.no_video_transcoding)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

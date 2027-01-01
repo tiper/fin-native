@@ -5,6 +5,8 @@ use plx_plex::plex::PlaylistEdit;
 pub(crate) struct Fake {
     routes: Vec<(&'static str, u16, &'static str)>,
     pub(crate) log: Mutex<Vec<(String, Verb, Option<String>, Vec<String>)>>,
+    /// The server stopped answering.
+    down: std::sync::atomic::AtomicBool,
 }
 
 impl Transport for std::sync::Arc<Fake> {
@@ -17,6 +19,9 @@ impl Transport for std::sync::Arc<Fake> {
             body.map(|b| String::from_utf8_lossy(b).into_owned()),
             headers.to_vec(),
         ));
+        if self.down.load(Ordering::Relaxed) {
+            return None;
+        }
         let (_, status, body) = self.routes.iter().find(|(p, ..)| path.starts_with(p))?;
         Some(Answer { status: *status, body: body.as_bytes().to_vec() })
     }
@@ -28,7 +33,7 @@ impl Transport for std::sync::Arc<Fake> {
 }
 
 pub(crate) fn client(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
-    let fake = std::sync::Arc::new(Fake { routes, log: Mutex::new(Vec::new()) });
+    let fake = std::sync::Arc::new(Fake { routes, log: Mutex::new(Vec::new()), down: Default::default() });
     let id = ClientIdentity {
         client: "FinNative".into(),
         device: "LG C1".into(),
@@ -816,7 +821,6 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
     let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).verdict().unwrap();
     assert!(!v.direct_play && v.video_encode && !v.audio_encode);
     {
-        // The policy read runs beside the verdict, so the log's order is not fixed.
         let log = fake.log.lock().unwrap();
         let (path, _, body, _) = log.iter().find(|(_, verb, _, _)| *verb == Verb::Post).expect("the verdict is a POST");
         assert!(path.starts_with("/Items/e1/PlaybackInfo?userId=u1&isPlayback=true"));
@@ -828,23 +832,6 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
     assert!(url.contains("PlaySessionId=ours") && url.contains("StartTimeTicks=6000000000") && url.ends_with("ApiKey=tok"));
     assert!(!url.contains("srv") && !url.contains("api_key=old"));
     assert!(c.is_transcoding("ours"), "stopped with the rest of this client's transcodes");
-}
-
-/// The user's policy rides with the verdict: without video transcoding the server copies the
-/// picture, so a video reason is not an encode.
-#[test]
-fn playback_info_reads_whether_the_user_may_transcode() {
-    let (c, _) = signed_in(vec![
-        (
-            "/Items/e1/PlaybackInfo",
-            200,
-            r#"{"MediaSources":[{"Id":"ms1","SupportsDirectPlay":false,
-                "TranscodingUrl":"/videos/e1/stream.mkv?TranscodeReasons=VideoCodecNotSupported,AudioCodecNotSupported"}]}"#,
-        ),
-        ("/Users/u1", 200, r#"{"Id":"u1","Policy":{"EnableVideoPlaybackTranscoding":false,"EnableAudioPlaybackTranscoding":true}}"#),
-    ]);
-    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
-    assert!(!v.direct_play && !v.video_encode && v.audio_encode);
 }
 
 /// A refusal is told apart from an ask that gave no verdict, whose HTTP status is kept for the log.
@@ -1214,6 +1201,36 @@ fn a_forgotten_user_is_read_again() {
     c.forget_user();
     c.user_value(FRESH).unwrap();
     assert_eq!(fake.log.lock().unwrap().len(), 2);
+}
+
+/// The last policy the server answered with outlives a failed read and a change elsewhere in the user.
+#[test]
+fn the_known_policy_is_the_last_one_answered() {
+    for (user, may) in [
+        (r#"{"Id":"u1","Name":"t","Policy":{"EnableVideoPlaybackTranscoding":false}}"#, Encoders { video: false, audio: true }),
+        (r#"{"Id":"u1","Name":"t","Policy":{"EnableVideoPlaybackTranscoding":true}}"#, Encoders::ALL),
+        (r#"{"Id":"u1","Name":"t"}"#, Encoders::ALL),
+    ] {
+        let (c, fake) = signed_in(vec![("/Users/u1", 200, user)]);
+        assert_eq!(c.known_encoders(), None, "not read yet");
+        assert!(fake.log.lock().unwrap().is_empty(), "asked nothing");
+        assert_eq!(c.encoders(), may, "{user}");
+        c.forget_user();
+        assert_eq!(c.known_encoders(), Some(may), "kept until the next answer");
+        fake.down.store(true, Ordering::Relaxed);
+        assert!(c.user_value(FRESH).is_err());
+        assert_eq!(c.encoders(), may, "a failed read keeps it");
+    }
+}
+
+/// A user read a moment ago as allowed no video encode is asked for again: the owner may have lifted it.
+#[test]
+fn a_policy_that_forbids_is_asked_for_again() {
+    let policy = |video| format!(r#"{{"Id":"u1","Policy":{{"EnableVideoPlaybackTranscoding":{video}}}}}"#);
+    let (c, _) = signed_in(vec![("/Users/u1", 200, policy(true).leak())]);
+    c.remember_user(Arc::new(serde_json::from_str(&policy(false)).unwrap()));
+    assert_eq!(c.known_encoders(), Some(Encoders { video: false, audio: true }));
+    assert_eq!(c.encoders(), Encoders::ALL);
 }
 
 /// Progress keeps the item a playback's later steps read (a seek's transcode, an audio switch);

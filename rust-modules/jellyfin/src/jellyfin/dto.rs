@@ -4,6 +4,7 @@
 //! and omits nulls inconsistently across versions, so every field defaults. Field names follow the
 //! server's OpenAPI document (10.10 / 10.11).
 
+use super::playback_info::Encoders;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// A `null` reads as the type's default. Jellyfin sends `null` for empty arrays, strings and counts
@@ -315,6 +316,14 @@ pub struct UserPolicy {
 }
 
 impl UserPolicy {
+    /// What the server may encode for the user. A key left out allows, the server's default.
+    pub fn encoders(&self) -> Encoders {
+        Encoders {
+            video: self.enable_video_playback_transcoding.unwrap_or(true),
+            audio: self.enable_audio_playback_transcoding.unwrap_or(true),
+        }
+    }
+
     /// Whether the user may delete media from any library. Which items, the server decides.
     pub fn may_delete_media(&self) -> bool {
         self.enable_content_deletion == Some(true)
