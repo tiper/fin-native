@@ -2690,7 +2690,7 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   registry headlessly),
   `/tmp/plxnative-owprelay=<http://host:port>` (an Open Watch Party relay base, normally a local
   `owp-relay` in plain `ws://`; `DIAG`) with `/tmp/plxnative-owp=<create|join CODE|leave|accept|decline>` (one call to
-  the Watch Party runtime once a profile is seated, then the file is removed; not `DIAG`; refused
+  the Watch Party runtime once the stored session is read and signed in, then the file is removed; not `DIAG`; refused
   without `owprelay`, so a developer build never reaches the public relays, the page's Create room and
   Join room included; the outcomes, events and state are logged as `watchparty:` lines, and
   [owp-session.md](owp-session.md) has the recipe),

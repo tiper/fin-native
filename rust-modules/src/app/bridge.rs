@@ -1923,7 +1923,7 @@ impl Bridge<'_> {
         if !self.retained.live_screen_inputs { return false; }
         let mut next = self.watch_party.view(now);
         next.carry_from(&self.retained.screen_inputs.watch_party);
-        next.name = self.seated_profile_title().and_then(super::watch_party_ui::party_name).unwrap_or_default();
+        next.name = self.seated_name().unwrap_or_default();
         next.notice_due = !self.watch_party_notice_accepted();
         next.offered = self.retained.screen_inputs.settled && plx_net::net::threaded_tls_ready();
         let waiting = next.phase == plx_appkit::watch_party::Phase::Reconnecting;
@@ -4467,12 +4467,10 @@ impl Bridge<'_> {
         super::playback::room_allows(self.watch_party.seat())
     }
 
-    pub(crate) fn seated_profile_title(&self) -> Option<&str> {
+    pub(crate) fn seated_name(&self) -> Option<String> {
         let inputs = &self.retained.screen_inputs;
-        match inputs.profile.user.as_ref() {
-            Some(user) => Some(user.title.as_str()),
-            None => inputs.settled.then_some(inputs.session.user.title.as_str()),
-        }
+        let user = inputs.profile.user.as_ref();
+        (user.is_some() || inputs.settled).then(|| super::watch_party_ui::seat_name(&inputs.session, user)).flatten()
     }
 
     pub(crate) fn watch_party_notice_accepted(&self) -> bool {
@@ -7591,6 +7589,126 @@ mod screen_input_publication_tests {
         bridge.accept_watch_party_notice();
         bridge.retained.screen_inputs.profile = std::sync::Arc::new(CurrentProfile { generation: 3, user: None, stamp: String::new() });
         assert!(!bridge.watch_party_notice_accepted(), "signed out, nobody inherits it");
+    }
+
+    fn seated_bridge(bridge: &mut super::Bridge<'_>, stored: plx_plex::plex::session::Session, user: Option<plx_plex::plex::session::UserRef>) {
+        *bridge.watch_party = crate::app::watch_party::WatchParty::new(crate::app::adapters::watch_party::WatchPartyAdapter::fixture());
+        bridge.retained.live_screen_inputs = true;
+        bridge.retained.screen_inputs.session = std::sync::Arc::new(stored);
+        bridge.retained.screen_inputs.settled = true;
+        bridge.retained.screen_inputs.profile =
+            std::sync::Arc::new(plx_plex::plex::session::CurrentProfile { generation: 1, user, stamp: "account".to_owned() });
+        bridge.accept_watch_party_notice();
+    }
+
+    fn signed_in(title: &str, roster: &[(&str, bool)]) -> plx_plex::plex::session::Session {
+        use plx_plex::plex::session::{HomeUserRef, Session, UserRef};
+        Session {
+            account_token: "account".to_owned(),
+            user: UserRef { title: title.to_owned(), ..UserRef::default() },
+            home_users: roster.iter().map(|&(title, admin)| HomeUserRef { title: title.to_owned(), admin, ..HomeUserRef::default() }).collect(),
+            ..Session::default()
+        }
+    }
+
+    fn room_name(stored: plx_plex::plex::session::Session, user: Option<plx_plex::plex::session::UserRef>, request: plx_appkit::watch_party::WatchPartyReq) -> Result<String, plx_appkit::watch_party::Failure> {
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        seated_bridge(&mut bridge, stored, user);
+        plx_base::devtrig::with_private_triggers(|| {
+            plx_base::devtrig::write_test_file("owprelay", "http://relay.test");
+            bridge.execute_watch_party_request(request, 1000);
+        });
+        bridge.publish_watch_party(1000);
+        let view = &bridge.retained.screen_inputs.watch_party;
+        match view.failure {
+            Some(failure) => Err(failure),
+            None => {
+                let shown = view.name.clone();
+                let key = bridge.watch_party.adapter_mut().fixture_mut().opened.last().expect("a connection to the relay").0;
+                let pong = r#"{"type":"pong","id":1,"serverTime":1000}"#.to_owned();
+                for event in [plx_owp::party::NetEvent::Opened, plx_owp::party::NetEvent::Text(pong)] {
+                    bridge.watch_party.adapter_mut().fixture_mut().arrive(crate::app::adapters::watch_party::Arrival::Net { key, event });
+                    bridge.watch_party.pump(1000);
+                }
+                let sent = &bridge.watch_party.adapter_mut().fixture_mut().sent;
+                let named = format!("\"name\":\"{shown}\"");
+                assert!(sent.iter().any(|(_, message)| message.contains(&named)), "the relay gets the name the page shows: {sent:?}");
+                Ok(shown)
+            }
+        }
+    }
+
+    #[test]
+    fn an_account_without_plex_home_creates_and_joins_under_its_own_name() {
+        use plx_appkit::watch_party::WatchPartyReq;
+        use plx_plex::plex::session::UserRef;
+        let _serial = plx_base::testlock::serial();
+        for request in [WatchPartyReq::Create, WatchPartyReq::Join { code: "K7MQ2X".to_owned() }] {
+            for user in [None, Some(UserRef::default())] {
+                let named = room_name(signed_in("", &[("Ben", false), ("Gleb", true)]), user, request.clone());
+                assert_eq!(named, Ok("Gleb".to_owned()), "{request:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_home_profile_s_own_name_wins_over_the_account_s() {
+        use plx_appkit::watch_party::WatchPartyReq;
+        use plx_plex::plex::session::UserRef;
+        let _serial = plx_base::testlock::serial();
+        let sam = UserRef { uuid: "sam".to_owned(), title: "Sam".to_owned(), ..UserRef::default() };
+        assert_eq!(room_name(signed_in("Ann", &[("Gleb", true)]), Some(sam), WatchPartyReq::Create), Ok("Sam".to_owned()));
+        assert_eq!(room_name(signed_in("Ann", &[("Gleb", true)]), None, WatchPartyReq::Create), Ok("Ann".to_owned()));
+    }
+
+    #[test]
+    fn an_account_with_no_usable_name_is_seen_as_the_app() {
+        use plx_appkit::watch_party::WatchPartyReq;
+        let _serial = plx_base::testlock::serial();
+        for stored in [signed_in("", &[]), signed_in("\u{200e}", &[])] {
+            assert_eq!(room_name(stored, None, WatchPartyReq::Create), Ok("Plyn".to_owned()));
+        }
+    }
+
+    #[test]
+    fn nobody_has_a_name_before_the_stored_session_is_read() {
+        let _serial = plx_base::testlock::serial();
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        seated_bridge(&mut bridge, signed_in("Ann", &[]), None);
+        bridge.retained.screen_inputs.settled = false;
+        assert_eq!(bridge.seated_name(), None);
+        bridge.retained.screen_inputs.settled = true;
+        assert_eq!(bridge.seated_name().as_deref(), Some("Ann"));
+    }
+
+    #[test]
+    fn a_request_the_app_refuses_leaves_one_line_with_its_code_and_no_name() {
+        use plx_appkit::watch_party::{Asked, Failure, Refusal, WatchPartyReq};
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let signed_out = plx_plex::plex::session::Session::default();
+            assert_eq!(room_name(signed_out, None, WatchPartyReq::Create), Err(Failure { asked: Asked::Create, refusal: Refusal::Other }));
+            let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+            let mut bridge = owner.bridge();
+            seated_bridge(&mut bridge, signed_in("", &[("Gleb", true)]), None);
+            plx_base::devtrig::with_private_triggers(|| {
+                plx_base::devtrig::write_test_file("owprelay", "relay.test");
+                bridge.execute_watch_party_request(WatchPartyReq::Create, 1000);
+            });
+            bridge.execute_watch_party_request(WatchPartyReq::Lock(true), 1000);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).expect("the private log");
+            let said: Vec<&str> = log.lines().filter_map(|line| line.find("watchparty: ").map(|at| &line[at..])).collect();
+            assert_eq!(
+                said,
+                [
+                    "watchparty: Create refused by the app: no_name",
+                    "watchparty: Create refused by the app: invalid_message",
+                    "watchparty: Lock refused by the app: no_room",
+                ]
+            );
+        });
     }
 
     #[test]

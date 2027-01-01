@@ -267,8 +267,7 @@ impl WatchParty {
 
     pub(crate) fn open(&mut self, tick: u32, name: &str, base: Option<&str>, asked: Asked, request: Request) {
         if let Err(error) = self.start(name, base) {
-            self.feed.refuse(asked, &error.code);
-            return;
+            return self.refuse(asked, &error.code);
         }
         self.ask(tick, asked, request);
     }
@@ -277,11 +276,12 @@ impl WatchParty {
         self.gone = false;
         match self.call(tick, request) {
             Some(call) => self.feed.ask(call, asked),
-            None => self.feed.refuse(asked, "no_room"),
+            None => self.refuse(asked, "no_room"),
         }
     }
 
     pub(crate) fn refuse(&mut self, asked: Asked, code: &str) {
+        plx_base::eventlog::log(&super::watch_party_feed::refusal_line(asked, code));
         self.feed.refuse(asked, code);
     }
 

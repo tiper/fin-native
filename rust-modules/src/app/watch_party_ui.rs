@@ -4,6 +4,7 @@ use super::bridge::Bridge;
 use plx_appkit::watch_party::WatchPartyReq;
 use plx_owp::message::Control;
 use plx_owp::party::Request;
+use plx_plex::plex::session::{Session, UserRef};
 
 pub(crate) const NOTICE_VERSION: u32 = 1;
 
@@ -29,6 +30,15 @@ pub(crate) fn party_name(raw: &str) -> Option<String> {
     let cut: String = folded.chars().take(plx_owp::text::MAX_NAME_LENGTH).collect();
     let cut = cut.trim_end();
     (!cut.is_empty()).then(|| cut.to_owned())
+}
+
+pub(crate) fn seat_name(session: &Session, active: Option<&UserRef>) -> Option<String> {
+    let account = session.account(active);
+    account
+        .name
+        .as_deref()
+        .and_then(party_name)
+        .or_else(|| account.signed_in.then(|| plx_plex::plex::identity::PRODUCT.to_owned()))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,8 +87,7 @@ impl Bridge<'_> {
             Step::Notice => return self.accept_watch_party_notice(),
             Step::Open(request) => request,
         };
-        let name = self.seated_profile_title().and_then(party_name);
-        let Some(name) = name else { return self.watch_party.refuse(asked, "no_name") };
+        let Some(name) = self.seated_name() else { return self.watch_party.refuse(asked, "no_name") };
         match relay_for(cfg!(feature = "devtriggers"), relay_trigger().as_deref(), self.watch_party_notice_accepted()) {
             Relay::Local(base) => self.watch_party.open(now, &name, Some(&base), asked, request),
             Relay::Public => self.watch_party.open(now, &name, None, asked, request),

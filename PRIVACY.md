@@ -70,12 +70,12 @@ on this television and you chose Continue.
 To create a room, Płyń connects to every public relay listed at
 <https://openwatch.party/relays.json> at once, so each briefly sees this television’s IP address;
 joining a room connects only to the relay that holds it. That relay receives the name the others
-see you by, which is your Plex profile’s name cut to 32 characters, the app’s name and version, and
-your state in the room: whether you host, whether you are connected, your player state, whether
-your copy matches the room’s and by how much its length differs, and your playback offset. When you
-host, it also receives a description of what you play: its kind, title and year, its catalogue
-identifiers, for an episode its series, season and number, its length, and the size and file name
-of your copy. Everyone in the room receives the same, but not your IP address, which the relay
+see you by, which is your Plex profile’s name, or your Plex account’s when it has no Plex Home
+profile, cut to 32 characters (“Plyn” when neither gives one), the app’s name and version, and your
+state in the room: whether you host, whether you are connected, your player state, whether your copy
+matches the room’s and by how much its length differs, and your playback offset. When you host, it also receives a description of
+what you play: its kind, title and year, its catalogue identifiers, for an episode its series, season
+and number, its length, and the size and file name of your copy. Everyone in the room receives the same, but not your IP address, which the relay
 keeps in memory only. Anyone with the room code can join until the host locks the room.
 
 Płyń’s developer receives none of it, and the room code, names and titles are never written to the
