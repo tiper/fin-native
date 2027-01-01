@@ -60,6 +60,38 @@ pub(super) fn log_play_start(
     ));
 }
 
+/// The quality a play starts at, from what the server last said: a saved rung means nothing where
+/// it only copies the video, so the film plays as Original instead of being sent as a "transcode"
+/// that copies.
+pub(in crate::route) fn starting_quality(quality: Quality) -> Quality {
+    if quality.ceiling().is_some() && plx_plex::plex::video_only_copied() { Quality::Original } else { quality }
+}
+
+/// Does `preview` promise a new picture where the server only copies it? Such a film is refused, so
+/// the facts row says nothing of how it plays.
+pub(in crate::route) fn promises_unmade_picture(preview: Preview) -> bool {
+    preview == Preview::Converts && plx_plex::plex::video_only_copied()
+}
+
+/// Settle the one quality `env`'s play runs at, before anything is planned from it: with a rung
+/// saved, and a play the server could convert, what it may encode is brought up to date first
+/// ([`starting_quality`]). `stays_dropped`: this resolve goes on with a play that dropped the rung
+/// (`keeps_dropped_rung`). Returns whether the rung is dropped, which the session keeps
+/// (`play_quality`): what the server says later is the next play's.
+pub(in crate::route) fn settle_quality(off: &plx_base::task::OffFrame, env: &mut ResolveEnv, stays_dropped: bool) -> bool {
+    if env.live.is_some() || env.direct_play_mode == DirectPlayMode::Forced || env.quality.ceiling().is_none() {
+        return false;
+    }
+    let saved = env.quality;
+    env.quality = if stays_dropped {
+        Quality::Original
+    } else {
+        plx_plex::plex::refresh_video_only_copied(off);
+        starting_quality(saved)
+    };
+    env.quality != saved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

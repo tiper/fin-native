@@ -212,6 +212,13 @@ pub trait Backend: Send + Sync {
     fn runs_watch_party(&self) -> bool {
         false
     }
+    /// Whether the server is known not to encode video for the signed-in user: a play drops a saved
+    /// quality rung over it. Answered from what the app holds, never by a request.
+    fn video_transcoding_off(&self) -> bool {
+        false
+    }
+    /// Ask the server for what [`Self::video_transcoding_off`] answers, where that may be out of date.
+    fn refresh_video_transcoding(&self) {}
     /// Whether a conversion can carry the subtitle the app draws as a stream of its own
     /// (`TranscodeSpec::embedded_subtitle_stream_id`), which PMS cannot.
     fn conversion_carries_subtitles(&self) -> bool {

@@ -1841,6 +1841,8 @@ pub struct Plan {
     /// whatever became current while the worker ran. `UNSET` only on the default `Plan` a panicking
     /// resolve lands, which carries no URL either and so never starts an engine.
     pub sid: ServerId,
+    /// The play runs as Original in place of the saved rung ([`settle_quality`]).
+    pub rung_dropped: bool,
     pub url: String,
     /// Source intent is shared by URI and Feed; effective Feed streams may differ.
     pub source_selection: Option<SourceSelection>,

@@ -1336,6 +1336,14 @@ impl Backend for Shared {
     fn runs_watch_party(&self) -> bool {
         true
     }
+    fn video_transcoding_off(&self) -> bool {
+        self.0.installed().and_then(|c| c.known_encoders()).is_some_and(|may| !may.video)
+    }
+    fn refresh_video_transcoding(&self) {
+        if let Some(c) = self.0.client() {
+            c.encoders();
+        }
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec, |c| c.known_encoders().unwrap_or(Encoders::ALL))?;
         let url = match &p.server_url {
@@ -1883,6 +1891,21 @@ mod resume_tests {
             backend.transcode_start_url(&spec).expect("an address");
             let reads = server.log.lock().unwrap().iter().filter(|(path, ..)| path.starts_with("/Users/")).count();
             assert_eq!(reads, 1, "only the decision asks for the policy");
+        }
+    }
+
+    /// A play that would plan from the policy asks for it first, unknown or "off" as last heard.
+    #[test]
+    fn a_play_settles_the_policy_before_it_plans() {
+        use super::Backend;
+        let _serial = plx_base::testlock::serial();
+        for (known, policy, off) in [(None, OFF, true), (Some(OFF), r#"{"Id":"u","Policy":{}}"#, false)] {
+            let (backend, _) = answering(vec![("/Users/", 200, policy)]);
+            if let Some(known) = known {
+                backend.0.installed().expect("signed in").learn_encoders(&serde_json::from_str(known).unwrap());
+            }
+            backend.refresh_video_transcoding();
+            assert_eq!(backend.video_transcoding_off(), off, "{known:?}, now {policy}");
         }
     }
 

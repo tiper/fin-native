@@ -77,6 +77,27 @@ pub fn conversion_carries_subtitles() -> bool {
     false
 }
 
+/// Whether an alternative backend's server sends every picture as it is, whatever it is asked to
+/// convert ([`backend::Backend::video_transcoding_off`]). `false` on Plex, whose server refuses what
+/// it may not convert. Cheap: no request.
+pub fn video_only_copied() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if VIDEO_ONLY_COPIED.get() {
+        return true;
+    }
+    crate::alt!(b => b.video_transcoding_off());
+    false
+}
+
+/// Bring [`video_only_copied`] up to date before a play is planned from it. A request at most, so
+/// never on a frame.
+pub fn refresh_video_only_copied(_off: &plx_base::task::OffFrame) {
+    #[cfg(feature = "alt-backend")]
+    if let Some(b) = backend::active() {
+        b.refresh_video_transcoding();
+    }
+}
+
 /// The signed-in user's name and avatar path from an alternative backend, for the account chip
 /// when no Plex Home profile is active; `None` on Plex. Cheap: no request.
 pub fn signed_in_user() -> Option<(String, String)> {
@@ -176,4 +197,30 @@ pub fn allow_remote_control(allowed: bool) {
 /// credentials go. FRAME THREAD; no request is made on it.
 pub fn end_session() {
     crate::alt!(b => b.end_session());
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static VIDEO_ONLY_COPIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`video_only_copied`] answers `true` on this thread while it lives, for a test of what the route
+/// does on such a server.
+#[cfg(any(test, feature = "test-support"))]
+pub struct VideoOnlyCopied(());
+
+#[cfg(any(test, feature = "test-support"))]
+impl VideoOnlyCopied {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        VIDEO_ONLY_COPIED.set(true);
+        Self(())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for VideoOnlyCopied {
+    fn drop(&mut self) {
+        VIDEO_ONLY_COPIED.set(false);
+    }
 }
