@@ -114,7 +114,7 @@ def valid_subject(text):
 #   *.card.*             ui/src/cards/mod.rs `card_a11y`: <section>.card.<n>, every poster, still and headshot
 #   detail.episodes.*    screens/src/detail/mod.rs: `episodes.still.<i>` (OK plays) and `episodes.text.<i>`
 #   detail.season.*      the same file: `season.<i>`, a season tab
-#   filmography.row.*    screens/src/filmography.rs: `row.<i>`, a credit (its subject is the local copy's key)
+#   filmography.row.*    screens/src/filmography.rs: `row.<i>`, a credit (its subject is the local copy's key, else the catalog id)
 #   home.hero.play       screens/src/home/mod.rs: `hero.play|info|watchlist`, the hero item's ratingKey (three
 #   home.hero.info       explicit ids, not a glob: `home.hero.action`, the failure read-out's retry, is not a title's
 #   home.hero.watchlist  control and stays pressable)

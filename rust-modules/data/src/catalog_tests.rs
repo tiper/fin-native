@@ -668,3 +668,59 @@ fn a_catalog_pages_credits_fold_by_the_server_items_rules() {
     assert_eq!(d.directors, crate::metadata::dedup_tags(&director));
     assert_eq!(names(&d.crew), names(&crate::metadata::crew_of(&director, &writer)));
 }
+
+/// **A title opened again is shown from its record and asks nothing** (discussion #1659): BACK to a
+/// catalog page under another one (a title, its actor, a credit's own catalog page) finds the record
+/// it loaded, instead of reading it again behind a loading page. So does opening the title held
+/// again, whether the page under was kept or mounted afresh.
+#[test]
+fn a_title_opened_again_is_shown_from_its_record_and_asks_nothing() {
+    let fake = Fake::new(Ok(item("Title A", None)));
+    let mut s = store(&fake);
+    let (a, b) = ([0xa0; 12], [0xb0; 12]);
+    let fetched = || fake.fetched.lock().unwrap().len();
+    open(&mut s, a);
+    assert!(s.pump(&profile()));
+    *fake.answer.lock().unwrap() = Ok(item("Title B", None));
+    open(&mut s, b);
+    assert!(s.pump(&profile()));
+    assert_eq!(fetched(), 2);
+
+    for (hex, title) in [(a, "Title A"), (a, "Title A"), (b, "Title B")] {
+        s.open(hex, &input());
+        assert!(!s.has_jobs(), "{title}: nothing is asked");
+        assert_eq!(s.hex, Some(hex));
+        assert!(matches!(&s.load, Load::Loaded(r) if r.title == title), "{title}: {:?}", s.load);
+    }
+    assert_eq!(fetched(), 2, "two titles, two reads");
+}
+
+/// **The records kept are bounded, and none outlives the identity that read it.** The title held
+/// and the last `MAX_RECENT_RECORDS` before it are shown from memory; one opened longer ago is read
+/// again (never lost), and a new identity or a sign-out keeps none.
+#[test]
+fn the_records_kept_are_bounded_and_dropped_with_the_identity() {
+    use crate::stores::catalog::MAX_RECENT_RECORDS;
+    let fake = Fake::new(Ok(item("T", None)));
+    let mut s = store(&fake);
+    let n = MAX_RECENT_RECORDS as u8 + 2;
+    for i in 0..n {
+        open(&mut s, [i; 12]);
+        assert!(s.pump(&profile()));
+    }
+    s.open([n - 2; 12], &input());
+    assert!(!s.has_jobs(), "within the bound: shown from its record");
+    s.open([0; 12], &input());
+    assert!(s.has_jobs(), "past the bound: read again");
+    run_emitted(&mut s);
+    assert!(s.pump(&profile()));
+
+    s.open([n - 1; 12], &crate::watchlist::WatchlistInput::for_test(2));
+    assert!(s.has_jobs(), "another identity: read again");
+    run_emitted(&mut s);
+    assert!(s.pump(&crate::watchlist::WatchlistInput::profile_for_test(2)));
+
+    s.reset();
+    s.open([n - 1; 12], &crate::watchlist::WatchlistInput::for_test(2));
+    assert!(s.has_jobs(), "after a sign-out: read again");
+}
