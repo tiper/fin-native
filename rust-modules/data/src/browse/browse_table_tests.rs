@@ -19,6 +19,7 @@ fn addressed_instance_commit_validates_identity_and_selects_before_query() {
             title: "Films A".into(),
             kind: super::SecKind::Movie,
             count: 0,
+            count_stale: false,
             pinned: true,
         },
         super::BrowseSection {
@@ -27,6 +28,7 @@ fn addressed_instance_commit_validates_identity_and_selects_before_query() {
             title: "Films B".into(),
             kind: super::SecKind::Movie,
             count: 0,
+            count_stale: false,
             pinned: true,
         },
     ];

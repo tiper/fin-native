@@ -1933,6 +1933,7 @@ mod tests {
                 title: title.into(),
                 kind: super::super::SecKind::Movie,
                 count: 12,
+                count_stale: false,
                 pinned: true,
             });
             first.states.push(super::super::SecState::default());
@@ -1971,6 +1972,7 @@ mod tests {
             title: "Other Films".into(),
             kind: super::super::SecKind::Movie,
             count: 3,
+            count_stale: false,
             pinned: true,
         });
         second.states.push(super::super::SecState::default());

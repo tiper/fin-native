@@ -1582,3 +1582,73 @@ fn a_reorder_with_nothing_else_changed_redraws_the_pills() {
     page.sync(&fixture.cx(&engine));
     assert_eq!(pills(&page), [2, 0, 1], "the pills follow the profile's order");
 }
+
+/// **Filtering after an inline-collections view never compares apples to oranges.** When a primary
+/// title-sorted listing sends `includeCollections=1` on a library that may have collections, its
+/// total cannot be trusted as the pure item count even when the loaded page contains only movies
+/// (collections may sort past the loaded window). Without a pure section count filtering shows
+/// `"45 films"` instead of `"45 of 36 films"`; discovery's pure section count supplies
+/// `"45 of 50 films"`; a fresher pure listing (Date added) wins over an older discovery count; a
+/// server-change re-list clears the latched unfiltered total; and a library known to have zero
+/// collections (`CollectionsControl::Hidden`) still keeps `"12 of 36 films"` from Title sort.
+#[test]
+fn filtered_readout_omits_denominator_when_unfiltered_total_included_collections() {
+    let _guard = plx_base::testlock::serial();
+    let _lang = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::from_tag("en"));
+    let mut ms = 0u32;
+    let settle = |fixture: &Fixture, page: &mut LibraryScreen, engine: &mut FocusEngine<u32>, ms: &mut u32| {
+        for _ in 0..30 { *ms += 16; fixture.step(page, engine, ScreenEvent::Tick(Tick { ms: *ms, dt_us: 16_667 })); }
+    };
+
+    // Case 1: library has collections (`Count(7)`), unfiltered Title listing sends
+    // `includeCollections=1` with total = 36, and the loaded page happens to hold ONLY movies
+    // (collections sort past the loaded window). With no discovery section_count yet, Unwatched
+    // revealing 45 films must show "45 films", never "45 of 36 films".
+    knows_collections(&[(1, Ok(7))]);
+    let (mut fixture, mut page, mut engine) = grid_page(2);
+    fixture.listing = fixture.listing.clone().with_sorts(&READOUT_SORTS, 0).with_total(36);
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert!(fixture.listing.view().includes_collections());
+    fixture.listing = fixture.listing.clone().with_unwatched(true).with_query(2).with_total(45);
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert_eq!(page.header.row().and_then(|row| row.readout()), Some("45 films"),
+        "never reads '45 of 36 films' when the unfiltered total came from an inline-collections listing");
+
+    // Case 2: once discovery's pure section count (50 films, fetched without includeCollections=1)
+    // is known, filtering shows the exact "45 of 50 films" denominator.
+    fixture.directory = fixture.directory.clone().with_section_counts(vec![50, 20]);
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert_eq!(page.header.row().and_then(|row| row.readout()), Some("45 of 50 films"),
+        "discovery's pure section count supplies the exact denominator even with inline collections");
+
+    // Case 3: a fresher pure unfiltered listing (Date added, total = 55) wins over an older
+    // discovery count (50).
+    fixture.listing = fixture.listing.clone().with_unwatched(false).with_sorts(&READOUT_SORTS, 1).with_query(3).with_total(55);
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert!(!fixture.listing.view().includes_collections(), "premise: Date added omits collections");
+    fixture.listing = fixture.listing.clone().with_unwatched(true).with_query(4).with_total(45);
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert_eq!(page.header.row().and_then(|row| row.readout()), Some("45 of 55 films"),
+        "a fresher pure non-title unfiltered total overrides an older discovery count");
+
+    // Case 4: a server-change re-list clears the latched unfiltered total (and stale section
+    // count is omitted), so filtering falls back to "45 films" instead of showing stale numbers.
+    fixture.directory = fixture.directory.clone().with_section_counts(vec![-1, 20]);
+    fixture.listing = fixture.listing.clone().with_relist();
+    settle(&fixture, &mut page, &mut engine, &mut ms);
+    assert_eq!(page.header.row().and_then(|row| row.readout()), Some("45 films"),
+        "a relisting invalidates the latched denominator");
+
+    // Case 5: a library known to have zero collections (`CollectionsControl::Hidden`) still keeps
+    // "12 of 36 films" straight from Title sort.
+    knows_collections(&[(1, Ok(0))]);
+    let (mut fixture0, mut page0, mut engine0) = grid_page(2);
+    fixture0.listing = fixture0.listing.clone().with_sorts(&READOUT_SORTS, 0).with_total(36);
+    settle(&fixture0, &mut page0, &mut engine0, &mut ms);
+    assert_eq!(page0.collections, CollectionsControl::Hidden);
+    fixture0.listing = fixture0.listing.clone().with_unwatched(true).with_query(2).with_total(12);
+    settle(&fixture0, &mut page0, &mut engine0, &mut ms);
+    assert_eq!(page0.header.row().and_then(|row| row.readout()), Some("12 of 36 films"),
+        "a library with zero collections keeps its denominator from Title sort");
+    knows_collections(&[]);
+}

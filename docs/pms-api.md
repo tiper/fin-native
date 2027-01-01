@@ -156,18 +156,25 @@ spec's "Media Queries" section documents the full query language.
   `X-Plex-Container-Start` offset into the titleSort listing. (Spec's plural `/firstCharacters`
   404s.) `titleSort<=`/`>=` behave as a lexicographic range, not begins/ends-with.
   **`firstCharacter` takes the same terms as `/all`** (`type`, `unwatched`, `unwatchedLeaves`,
-  `genre`, composed): its counts describe the filtered listing, so they sum to that listing's
+  `genre`, `includeCollections=1`, composed): its counts describe the filtered listing, so they sum to that listing's
   `totalSize`, a letter with no title left is omitted, and a filter that matches nothing answers
   an empty `Directory` (no error). The prefix-summed offsets still land on the first title of each
   letter in `/all?sort=titleSort` with the same terms (and over the reversed letter list for
   `sort=titleSort:desc`). Measured 2026-10-25 on PMS 1.43.5: movies (none, `unwatched`, `genre`, both,
   and `unwatched` descending), shows (`type=2` with `unwatchedLeaves`, with `genre`, with both);
-  every letter's offset checked, none off. Seasons and episodes advertise no plain `titleSort`
+  every letter's offset checked, none off. Re-measured on PMS 1.43.6 for `includeCollections=1`:
+  on a Movies section with `collectionMode=2` (69 movies + 6 collections), both `/all?includeCollections=1`
+  (`titleSort:asc` and `titleSort:desc`) and `/firstCharacter?includeCollections=1` total 75 with
+  zero prefix-sum mismatches across all 18 buckets, and inline collection rows are byte-identical
+  to `type=18` rows; without `type=1` on Movies PMS does not strip inline collections on non-title
+  sorts or `unwatched=1`, so the client gates `includeCollections=1` to unfiltered primary listings
+  in title order (and sends `includeCollections=1` on unfiltered primary `/firstCharacter` even when
+  asked while on a value sort, so cached letters match the grid on return to Title order). Seasons and episodes advertise no plain `titleSort`
   sort but a composite Title key, which the letters land on (measured 2026-10-31, "Count probes for
   seasons and episodes" below): the app offers the title-sort A-Z rail for the section's own listing
   and collections by the literal `titleSort`, and for seasons and episodes by the declared Title entry
   (`SortEntry::is_title_order`), ascending, sending that entry's `key` and never `titleSort`.
-  The app sends `firstCharacter` the very terms of the grid's page request and shows the counts only
+  The app sends `firstCharacter` the title-ordered view's terms (`SecState::letters_filters`) and shows the counts only
   while they describe it (`data/src/browse/letters.rs`). A VALUE sort's bands come from count
   probes instead (next section): the data job asks them for every banded sort (critic rating,
   duration, unplayed, plays, date added, date viewed, last episode added, release date) on a movie, Other Videos or

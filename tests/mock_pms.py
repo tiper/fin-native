@@ -1616,7 +1616,8 @@ class Library:
             rows = [it for it in rows if any(str(t["id"]) == c for t in it.get("Collection", []))]
         # Range terms (`BAND_FIELDS`, the module's "band queries"); any other key is ignored.
         episodes = Episodes(self.items)
-        for values, suffix, edge in band_terms(kind, q):
+        ranges = list(band_terms(kind, q))
+        for values, suffix, edge in ranges:
             rows = [it for it in rows if band_keeps(values(it, episodes), suffix, edge)]
         sort = q.get("sort")
         if self.band_fixture and kind in ("season", "episode") and (sort is None or sort.startswith(BAND_TV_TITLE)):
@@ -1624,6 +1625,30 @@ class Library:
         field, _, rest = (sort or "titleSort").partition(":")
         direction, _, modifier = rest.partition(":")
         desc = direction == "desc"
+        # `includeCollections=1` applies the library's `collection_mode` (0 = disabled,
+        # 1 = hide items in collections, 2 = show collections and their items). As verified
+        # against PMS 1.43.6: untyped movie queries (`t is None`, how Plyn fetches Movies)
+        # still return inline collections even on non-title sorts or filters (which is why
+        # the client must omit `includeCollections=1` itself); explicit `type=1`/`type=2`
+        # queries only include them on unfiltered title-sorted listings.
+        untyped_movies = t is None and kind == "movie"
+        title_unfiltered = (
+            field == "titleSort"
+            and not (q.get("unwatched") == "1" or q.get("unwatchedLeaves") == "1"
+                     or g or a or c or ranges)
+        )
+        if (q.get("includeCollections") == "1"
+                and self.collection_mode in (1, 2)
+                and t in (None, "1", "2")
+                and kind in ("movie", "show")
+                and (untyped_movies or title_unfiltered)):
+            cols = [col for col in self.collection_metadata(key) if col.get("childCount", 0) > 0]
+            if cols:
+                if self.collection_mode == 1:
+                    hidden = {int(col["index"]) for col in cols}
+                    rows = [it for it in rows if not any(
+                        int(tag["id"]) in hidden for tag in it.get("Collection", []))]
+                rows = rows + cols
         band = BAND_FIELDS.get(field) or BAND_SORT_ONLY.get(field)
         if band is not None and kind in band[0]:
             return band_order(rows, lambda it: band[1](it, episodes), desc,
@@ -1850,6 +1875,11 @@ class Library:
         rows.extend(self._smart_collection_rows(section))
         return rows
 
+    # Opt-in (`--collection-mode=1|2`, or set on an instance): mirrors PMS's per-library
+    # `collectionMode` setting when `includeCollections=1` is sent on an unfiltered primary title
+    # listing — 0 = disabled (default, so recorded scenes keep their item set), 1 = hide items in
+    # collections, 2 = show collections and their items.
+    collection_mode = 0
     # Opt-in (`--smart-collections`, or set on an instance): a SMART collection is a saved filter,
     # so PMS lists it among the section's collections with `smart="1"` and a `childCount` that is the
     # filter's current match count, while the members are not tagged. It stays out of the default
@@ -4955,7 +4985,7 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           home_hubs=0, home_seasons=False, section_hubs=0, section_hubs_linked=0, decision_delay_ms=0,
           home_users=1, second_account=False, link=(), link_faults=(), shows=6, seasons=2, episodes=6,
           resume_fixture=False, media_next_episode=False, next_episode_remux=False,
-          media_forced_subtitle=False, smart_collections=False,
+          media_forced_subtitle=False, smart_collections=False, collection_mode=0,
           caption_edge_cases=False, multi_version=False, band_fixture=False, extra_media_audio=None,
           extra_media_subtitle=None, cw_art_fixture=None, cw_art_twin=(), extra_media_video_only=False,
           livetv_fixture=False,
@@ -5023,6 +5053,7 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
                       extra_media_video_only=extra_media_video_only,
                       theme_fixture=theme_fixture)
     lib.smart_collections = smart_collections
+    lib.collection_mode = collection_mode
     pms = MockPms(lib)
     if cw_art_fixture:
         add_cw_art_fixture(pms, cw_art_fixture)
@@ -6083,6 +6114,9 @@ def main():
     ap.add_argument("--smart-collections", action="store_true",
                     help="list one SMART collection (smart=\"1\", a filter match count as childCount) "
                          "among the movie section's collections")
+    ap.add_argument("--collection-mode", type=int, choices=(0, 1, 2), default=0,
+                    help="PMS library collectionMode for includeCollections=1: 0=disabled (default), "
+                         "1=hide items in collections, 2=show collections and their items")
     ap.add_argument("--multi-version", action="store_true",
                     help="give the first movie and the first episode a second, 4K version (seeded "
                          "library only), for the item menu's Play Version row. Default off")
@@ -6209,6 +6243,7 @@ def main():
                          next_episode_remux=a.media_next_episode_remux,
                          media_forced_subtitle=a.media_forced_subtitle,
                          smart_collections=a.smart_collections,
+                         collection_mode=a.collection_mode,
                          caption_edge_cases=a.caption_edge_cases, multi_version=a.multi_version,
                          band_fixture=a.band_fixture, cw_art_fixture=a.cw_art_fixture,
                          cw_art_twin=a.cw_art_twin, livetv_fixture=a.livetv_fixture,

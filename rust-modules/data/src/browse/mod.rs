@@ -370,6 +370,11 @@ pub struct BrowseSection {
     /// QUERY: with an unwatched filter on, that number describes what you are looking at and would
     /// misdescribe the library in a list whose whole job is naming libraries.
     pub count: i64,
+    /// True after [`BrowseState::listings_changed`] notifies that items were added or removed on
+    /// this section's server, until a fresh pure count lands (from discovery or an unfiltered
+    /// non-collection primary listing). Keeps [`view::DirectoryView::section_item_count`] from
+    /// serving a pre-scan denominator while leaving the Sources row's display line intact.
+    pub(super) count_stale: bool,
     /// **Is this library a FAVOURITE?** The user's one control — *Favorite libraries* in the words
     /// they read, `pinned` in the identifiers, which were deliberately not renamed with it (the
     /// persisted `home_pins` key is a ROLLBACK hazard, not an upgrade one).
@@ -1004,7 +1009,24 @@ impl SecState {
             .find(|&page| items.page_missing(page))
             .map(|page| page * PAGE)
     }
-    fn query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
+    /// Whether a title-ordered view (and `/firstCharacter`) of this section asks for inline
+    /// collections (`includeCollections=1`): primary listing with no filters.
+    pub(super) fn title_includes_collections(&self) -> bool {
+        listing_includes_collections(self.library_type, self.unwatched, self.genre.is_some(), None)
+    }
+
+    /// Whether the section's current grid query (`/all`) asks for inline collections
+    /// (`includeCollections=1`).
+    pub(super) fn includes_collections(&self) -> bool {
+        listing_includes_collections(
+            self.library_type,
+            self.unwatched,
+            self.genre.is_some(),
+            self.sorts.get(self.sort_idx),
+        )
+    }
+
+    fn base_query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
         let mut filters = self.library_type.type_terms(section_kind);
         if !self.library_type.filters() {
             return filters;
@@ -1021,6 +1043,43 @@ impl SecState {
         }
         filters
     }
+
+    fn query_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
+        let mut filters = self.base_query_filters(section_kind);
+        if self.includes_collections() {
+            filters.push(("includeCollections".into(), "1".into()));
+        }
+        filters
+    }
+
+    /// The query terms for `/firstCharacter`: always the title-ordered view's terms, even when
+    /// asked while the grid is on a value sort (`Directory::Letters`), so cached letters match
+    /// the grid when returning to Title order.
+    fn letters_filters(&self, section_kind: SecKind) -> Vec<(String, String)> {
+        let mut filters = self.base_query_filters(section_kind);
+        if self.title_includes_collections() {
+            filters.push(("includeCollections".into(), "1".into()));
+        }
+        filters
+    }
+}
+
+/// Whether a listing with these query terms asks the server to apply its library collection
+/// display mode (`includeCollections=1`): the library's own primary listing, unfiltered, ordered
+/// by title (ascending, descending, or default before the sort menu has landed).
+///
+/// Verified live against PMS 1.43.6: on Movies without `type=1`, PMS does not strip inline
+/// collections on non-title sorts or `unwatched=1`, so the client gates the parameter itself.
+pub(super) fn listing_includes_collections(
+    library_type: LibraryType,
+    unwatched: bool,
+    has_genre: bool,
+    sort: Option<&SortEntry>,
+) -> bool {
+    library_type == LibraryType::Primary
+        && !unwatched
+        && !has_genre
+        && sort.is_none_or(|s| s.is_title_order(library_type))
 }
 
 /// The main-thread state of Browse. Worker mailboxes and their single-flight atomics live in the
@@ -1798,9 +1857,16 @@ impl BrowseState {
         let current = self.cur();
         let mut relist = false;
         let mut hit = false;
+        let mut invalidated_count = false;
         for i in 0..self.states.len() {
             if self.section_sid(i) != Some(sid) {
                 continue;
+            }
+            if let Some(section) = self.sections.get_mut(i) {
+                if section.count >= 0 && !section.count_stale {
+                    section.count_stale = true;
+                    invalidated_count = true;
+                }
             }
             let Some(state) = self.states.get_mut(i) else { continue };
             if i != current {
@@ -1819,11 +1885,14 @@ impl BrowseState {
                 hit = true;
             }
         }
+        if invalidated_count {
+            self.bump_source_facts_gen();
+        }
         if relist {
             // A page still out for the old listing is dropped when it lands.
             self.refetch_gen();
         }
-        relist || hit
+        relist || hit || invalidated_count
     }
     /// Is a membership re-query's first page still owed, so that the store must be pumped even
     /// though no Library page is on top to do it?
@@ -2049,11 +2118,12 @@ impl BrowseState {
         let kind = self.sections[current].kind;
         let state = &self.states[current];
         let library_type = state.library_type;
-        // The letters are asked with the terms the grid's pages are, from the same source, and keyed
+        // The letters are asked with the title-ordered view's terms (including `includeCollections=1`
+        // when unfiltered on the primary listing, even if asked while on a value sort), and keyed
         // by them; the genre list is scoped by the listing's type alone.
         let (filters, letters) = match which {
             listing_jobs::Directory::Genres => (library_type.type_terms(kind), None),
-            listing_jobs::Directory::Letters => (state.query_filters(kind), Some(state.letters_key())),
+            listing_jobs::Directory::Letters => (state.letters_filters(kind), Some(state.letters_key())),
             // The bands carry the page's terms too; the family is in the key the answer comes back with.
             listing_jobs::Directory::Bands => {
                 let Some(family) = state.rail_family(kind) else { return };
@@ -2796,7 +2866,7 @@ impl BrowseState {
         let first_fresh = self.sections.len();
         for (key, title, kind) in fresh {
             self.sections.push(BrowseSection {
-                src: source, key, title, kind, count: -1, pinned: false,
+                src: source, key, title, kind, count: -1, count_stale: false, pinned: false,
             });
             self.states.push(SecState::default());
         }
@@ -2922,6 +2992,7 @@ impl BrowseState {
                     title,
                     kind,
                     count: -1,
+                    count_stale: false,
                     pinned: false,
                 });
                 self.states.push(SecState::default());
@@ -3227,6 +3298,7 @@ impl BrowseState {
                             if let Some((_, count)) =
                                 counts.iter().find(|(key, _)| *key == section.key) {
                                 section.count = *count;
+                                section.count_stale = false;
                             }
                         }
                         if answered {
@@ -3458,6 +3530,7 @@ impl BrowseState {
                             title: sec.title.clone(),
                             kind,
                             count: -1,
+                            count_stale: false,
                             pinned: false,
                         });
                         self.states.push(SecState::default());
@@ -3882,6 +3955,7 @@ impl BrowseState {
             if let Some(source) = self.sections.get(result.sec).map(|section| section.src) {
                 let client = result.client;
                 let token_gen = result.token_gen;
+                let mut pure_primary_total: Option<(usize, i64)> = None;
                 let _ = plx_plex::plex::commit_reachability_if_current(
                     client.id(), client, token_gen, result.total >= 0, None, |outcome| {
                         if !self.apply_source_outcome(source, client, outcome) {
@@ -3972,11 +4046,29 @@ impl BrowseState {
                                 } else {
                                     state.items.land(result.start, items, &keep);
                                 }
+                                if !state.relist
+                                    && state.library_type == LibraryType::Primary
+                                    && !state.unwatched
+                                    && state.genre.is_none()
+                                    && !state.includes_collections()
+                                    && state.total >= 0
+                                {
+                                    pure_primary_total = Some((result.sec, state.total));
+                                }
                                 changed = true;
                             }
                         }
                         true
                     });
+                if let Some((sec, total)) = pure_primary_total {
+                    if let Some(section) = self.sections.get_mut(sec) {
+                        if section.count != total || section.count_stale {
+                            section.count = total;
+                            section.count_stale = false;
+                            self.bump_source_facts_gen();
+                        }
+                    }
+                }
             }
         }
         self.maybe_spawn_owned(adapter, keys, jobs);
@@ -4100,6 +4192,7 @@ fn fetch_listing_page(
                 .map(|container| container.directory.iter().filter_map(genre_entry).collect::<Vec<_>>());
             if let Some(list) = list {
                 if let Some(found) = list.iter().find(|entry| &entry.id == wanted) {
+                    filters.retain(|(k, _)| k != "includeCollections");
                     filters.push(("genre".into(), found.id.clone()));
                     genre = Some(found.clone());
                 }
@@ -4160,7 +4253,12 @@ fn fetch_listing_page(
         });
         if let Some((entry, desc, key)) = order {
             let sort = entry.query(desc);
-            let sorted = SectionQuery { sort: &sort, include_meta: false, ..base };
+            let library_type = restore.map_or(LibraryType::Primary, |restore| restore.library_type);
+            let mut sorted_filters = filters.clone();
+            if !entry.is_title_order(library_type) {
+                sorted_filters.retain(|(k, _)| k != "includeCollections");
+            }
+            let sorted = SectionQuery { sort: &sort, filters: &sorted_filters, include_meta: false, ..base };
             match client.section_items_query(&sorted) {
                 Some(sorted_container) => {
                     container = sorted_container;
@@ -4736,6 +4834,18 @@ pub fn seed_items_for_owner_test(state: &mut BrowseState, n: usize) {
     });
 }
 
+/// Seed section `section`'s pure primary-item discovery count (`BrowseSection::count`), matching
+/// what `discovery_job`'s `size=0` probe lands on a real server.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seed_section_count_for_owner_test(state: &mut BrowseState, section: usize, count: i64) {
+    plx_base::testlock::assert_held("browse's section table (seed_section_count_for_test)");
+    if let Some(sec) = state.sections.get_mut(section) {
+        sec.count = count;
+        sec.count_stale = false;
+        state.bump_source_facts_gen();
+    }
+}
+
 /// [`seed_items_for_owner_test`]'s listing as the section lists on `type=18`: `n` collections,
 /// each with a ratingKey of its own (`5000<i>`, none of the films'), a title and a child count.
 #[cfg(any(test, feature = "test-support"))]
@@ -4882,6 +4992,7 @@ pub fn seed_pins_for_owner_test(state: &mut BrowseState, pinned: &[bool]) {
             title: format!("Library {index}"),
             kind: SecKind::Movie,
             count: -1,
+            count_stale: false,
             pinned: on,
         })
         .collect();
@@ -4960,6 +5071,7 @@ pub fn land_pin_for_owner_test(state: &mut BrowseState, pinned: bool) {
         title: format!("Library {}", state.sections.len()),
         kind: SecKind::Movie,
         count: -1,
+        count_stale: false,
         pinned,
     });
     state.states.push(SecState::default());

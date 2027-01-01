@@ -613,10 +613,6 @@ struct GridSrc<'a, 'v> {
 }
 
 impl GridSrc<'_, '_> {
-    /// The listing is the section's collections: the Collections page's tiles (caption "N films",
-    /// smart mark) rather than the library's.
-    fn collections(&self) -> bool { self.view.library_type() == plx_data::browse::LibraryType::Collections }
-
     /// The label the grid draws under tile `i`: the one [`CardSource::label`] answers.
     fn with_tile_label<R>(&self, i: usize, read: impl FnOnce(&ui_cards::TileLabel) -> R) -> R {
         let Some(item) = self.view.item(i) else { return read(&ui_cards::TileLabel::default()) };
@@ -671,8 +667,9 @@ impl<H: Host<Elem = u32>> CardSource<H> for GridSrc<'_, '_> {
         if let Some(item) = self.view.item(i).filter(|item| item.kind == 3) {
             plx_ui::widgets::still_overlay(p, &tile_facts::of(item), tile.rect, tile.radius, plx_ui::widgets::StillFooter::Shelf, measure);
         }
-        // A smart collection wears its mark, focused or not, on the popped tile's rect.
-        if self.collections() && self.view.item(i).is_some_and(|item| item.smart) {
+        // A smart collection wears its mark, focused or not, on the popped tile's rect — both on
+        // the Collections page and when shown inline in a primary library listing.
+        if self.view.item(i).is_some_and(|item| item.kind == plx_data::pms::KIND_COLLECTION && item.smart) {
             plx_ui::collection_tile::draw_smart_mark(p, tile.rect);
         }
     }
@@ -880,6 +877,52 @@ mod caption_cache_review_tests {
         assert_eq!(cache.borrow().today, Some([2026, 10, 31]));
     }
 
+    /// A smart collection drawn inline in a primary library listing still wears its smart mark
+    /// (not only on `LibraryType::Collections`), while a plain collection and a movie do not.
+    #[test]
+    fn inline_smart_collection_in_primary_listing_draws_smart_mark() {
+        use plx_ui::cards::{CardSource, Tile};
+        let _guard = plx_base::testlock::serial();
+        let sid = plx_plex::plex::ServerId::from_raw(0);
+        let rows = vec![
+            PmsMovie {
+                sid, rk: "59001".into(), title: "Smart".into(),
+                kind: plx_data::pms::KIND_COLLECTION, child_count: 8, smart: true, ..Default::default()
+            },
+            PmsMovie {
+                sid, rk: "50002".into(), title: "Manual".into(),
+                kind: plx_data::pms::KIND_COLLECTION, child_count: 4, smart: false, ..Default::default()
+            },
+            PmsMovie {
+                sid, rk: "100".into(), title: "Movie".into(),
+                kind: 0, smart: true, ..Default::default()
+            },
+        ];
+        let snap = plx_data::browse::view::ListingSnapshot::fixture(
+            sid, rows.into_iter().map(Some).collect(), vec![],
+        ).with_library_type(plx_data::browse::LibraryType::Primary);
+        let cache = std::cell::RefCell::new(CaptionCache::default());
+        let indexes = GridIndexes::default();
+        let src = GridSrc {
+            total: 3, windows: &[], indexes: &indexes, view: snap.view(),
+            policy: CaptionPolicy::default(), values: false, today: None, captions: &cache,
+        };
+        let tile = Tile {
+            rect: Rect::new(100.0, 200.0, 200.0, 300.0),
+            radius: 10.0, scale: 1.0, focused: false, pop: 0.0,
+        };
+        let draw_count = |i: usize| {
+            plx_ui::draw_census::capture(|| {
+                <GridSrc<'_, '_> as CardSource<crate::library::tests::HostFixture>>::overlay(
+                    &src, Painter::recording(), i, &tile, &plx_ui::fixture::FixtureMeasure,
+                );
+            }).len()
+        };
+        assert!(draw_count(0) > 0, "inline smart collection draws its mark on a primary listing");
+        assert_eq!(draw_count(1), 0, "non-smart inline collection draws no smart mark");
+        assert_eq!(draw_count(2), 0, "a non-collection row never draws a smart mark");
+    }
+
     /// A re-list's ghost under sort value lines keeps the value line every card wears,
     /// not the focused band's.
     #[test]
@@ -933,6 +976,9 @@ impl<H: Host<Elem = u32>> CardSource<H> for GhostSrc<'_> {
     fn overlay(&self, p: Painter, i: usize, tile: &Tile, measure: &dyn Measure) {
         if let Some(item) = self.item(i).filter(|item| item.kind == 3) {
             plx_ui::widgets::still_overlay(p, &tile_facts::of(item), tile.rect, tile.radius, plx_ui::widgets::StillFooter::Shelf, measure);
+        }
+        if self.item(i).is_some_and(|item| item.kind == plx_data::pms::KIND_COLLECTION && item.smart) {
+            plx_ui::collection_tile::draw_smart_mark(p, tile.rect);
         }
     }
     fn loaded(&self, i: usize) -> bool { self.item(i).is_some() }

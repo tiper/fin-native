@@ -274,7 +274,12 @@ impl World {
         bridge.browse_run(plx_data::stores::browse::BrowseCmd::SetCur(0));
         {
             let mut browse = bridge.stores.browse.borrow_mut();
-            if answered { browse.seed_items_for_test(120); } else { browse.hold_listing_for_test(); }
+            if answered {
+                browse.seed_items_for_test(120);
+                browse.seed_section_count_for_test(0, 120);
+            } else {
+                browse.hold_listing_for_test();
+            }
             if shelved {
                 browse.seed_shelves_for_test(0, &["One", "Two", "Three", "Four", "Five", "Six"], 3);
                 browse.seed_landscape_for_test(0, "Synthetic show");

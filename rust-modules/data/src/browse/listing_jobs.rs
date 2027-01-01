@@ -101,8 +101,9 @@ pub struct BrowseDirectoryReq {
     /// The section's key on its server.
     section: i64,
     library_type: LibraryType,
-    /// The wire terms the read is scoped by: the listing's `type=` for the genre list, and for the
-    /// letters and the bands the very terms the grid's page read sends (`SecState::query_filters`).
+    /// The wire terms the read is scoped by: the listing's `type=` for the genre list, the
+    /// title-ordered view's terms (`SecState::letters_filters`) for the letters, and the grid's
+    /// page terms (`SecState::query_filters`) for value-sort bands.
     filters: Vec<(String, String)>,
     /// What a letters or bands read counts, to come back with its answer ([`LettersKey`], which
     /// names the band family); `None` for genres.

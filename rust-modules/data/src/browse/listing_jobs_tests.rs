@@ -357,6 +357,37 @@ fn the_letters_request_carries_the_terms_the_grid_sends() {
     }
 }
 
+/// Unfiltered primary `/firstCharacter` asks with `includeCollections=1` — including when asked
+/// while the grid is on a non-title sort — so the cached A-Z rail matches the inline-collections
+/// grid when the viewer returns to Title order.
+#[test]
+fn primary_unfiltered_letters_carry_include_collections_even_on_value_sorts() {
+    for (kind, want) in [
+        (SecKind::Movie, "includeCollections=1"),
+        (SecKind::Video, "includeCollections=1"),
+        (SecKind::Show, "type=2&includeCollections=1"),
+    ] {
+        let _g = plx_base::testlock::serial();
+        let (port, requests) = letters_server();
+        let (_cleanup, mut browse, sid, _client) = loopback_source_at(port, kind);
+        browse.state.state_mut(0).unwrap().sorts = Arc::new(vec![
+            SortEntry { key: "titleSort".into(), desc_key: "titleSort:desc".into(), title: "Title".into(), default_desc: false },
+            SortEntry { key: "addedAt".into(), desc_key: "addedAt:desc".into(), title: "Date added".into(), default_desc: true },
+        ]);
+        assert!(browse.state.set_sort_by_key("addedAt", true));
+        assert!(!browse.state.listing_snapshot().view().includes_collections(), "premise: value sort omits collections on /all");
+
+        tick_directory(&mut browse, sid, LibraryWork::Letters { today: None });
+        assert_eq!(browse.jobs.len(), 1, "{kind:?}: letters read is owed");
+        assert_eq!(browse.run_listing_jobs(), 1);
+        let lines = letters_requests(&requests, 1);
+        let (path, asked) = path_and_terms(&lines[0]);
+        assert_eq!(path, "/library/sections/1/firstCharacter");
+        assert_eq!(asked, want, "{kind:?}: /firstCharacter still carries includeCollections=1");
+        assert!(browse.state.state_mut(0).unwrap().letters_key().include_collections);
+    }
+}
+
 /// An answer asked under other terms than the grid now has is never shown: the viewer turned
 /// Unwatched on while the first list was out. The counts of the unfiltered listing would put every
 /// jump on the wrong title.
