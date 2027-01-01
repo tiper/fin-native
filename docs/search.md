@@ -552,8 +552,8 @@ feature with its own client, its own store and its own failure modes — not a w
 `/hubs/search`.
 
 The Watchlist did ship, but as a destination of its own: the bookmark tab before the Search pill,
-backed by `plex::watchlist`, `WatchlistStore` and the Watchlist page, with the Discover-only
-`CatalogScreen` for titles no server holds (`docs/watchlist.md`). It reads the account's list, not a
+backed by `plex::watchlist`, `WatchlistStore` and the Watchlist page, with the regular Detail page
+for titles no server holds (`DetailScreen::catalog_page`, `docs/watchlist.md`). It reads the account's list, not a
 search. A settled query also asks Plex's catalog (§2, "The catalog lane"), and its titles are the
 page's last row (§1, "The Plex Catalog row"), never mixed into a server's shelf. The free "Movies &
 Shows on Plex" streaming catalog is still out of scope: nothing here plays a catalog title.

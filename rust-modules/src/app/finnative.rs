@@ -190,7 +190,7 @@ pub(crate) fn live_account(account: &mut plx_plex::plex::session::Account, thumb
 /// `execute_watch_party_request`): `true` when the group took the request, so the relay's path does
 /// not run. A new group is named after the seated profile.
 pub(crate) fn syncplay_request(bridge: &mut super::bridge::Bridge<'_>, request: &plx_appkit::watch_party::WatchPartyReq, now: u32) -> bool {
-    let name = bridge.seated_profile_title().and_then(super::watch_party_ui::party_name);
+    let name = bridge.seated_name();
     let Some(group) = bridge.watch_party.group.as_mut() else { return false };
     group.request(now, request.clone(), name);
     true

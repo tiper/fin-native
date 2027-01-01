@@ -148,7 +148,7 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 
 Besides the page, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
 relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>`,
-`leave`, `accept` or `decline`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
+`leave`, `accept` or `decline`. The command runs once the stored session is read and signed in, then its file is removed; without `owprelay` it is refused,
 so a developer build never reaches the public relays. `create` and `join` start a new party with the current
 relay base and profile, so they get `already_in_room` until the last room has closed; `leave`, `accept` and
 `decline` go to the current party and start none. The page's Watch with the room
@@ -287,8 +287,10 @@ is stored with the tick it was read at, and a later reading on the same course (
 the code it had, for the message that names it.
 
 A screen asks with `AppFx::WatchParty(WatchPartyReq)`, an external effect the bridge runs at its FIFO head
-(`app/watch_party_ui.rs`). Create and Join start a party first, with the seated profile's name folded and cut to
-32 characters, on the relay `relay_for` picks: the `owprelay` trigger's base when it is set, else the public
+(`app/watch_party_ui.rs`). Create and Join start a party first, under the name `seat_name` gives the page,
+the request and the `owp` trigger alike: `Session::account`'s, which is the seated profile's or, for an account
+without Plex Home, the account's own, folded and cut to 32 characters, and "Plyn" when a signed-in account has
+none. The party starts on the relay `relay_for` picks: the `owprelay` trigger's base when it is set, else the public
 relays only in a build without `devtriggers` and once the privacy notice is accepted, else none. The other
 requests go to the party there is. Each call is remembered by what it asked (`Asked`), and the next failure of
 one, or a refusal before the call (no name, no relay, no party, a party still closing), is the view's
@@ -308,7 +310,7 @@ The page is a root of the Settings family, `SettingsPage::WatchParty` (`screens/
 `LoopReq::OpenSettings(SettingsPage::WatchParty)` presents it with the family's ground, stack and crumbs, and
 `settings=watch-party` boots it. Outside a room it offers Create room and Join room, both inert while a party
 connects, its sentence follows the view (connecting, a create refusal), and the picture slot lists Display name
-(the profile's, the name the others see) and Relay, "Open Watch Party (public)", as label and value lines with a
+(`seat_name`'s, the name the others see) and Relay, "Open Watch Party (public)", as label and value lines with a
 hairline under each and none above the first (`watch_party/facts.rs`, `Facts::rules_at`, GLinnik21's mockups on #1711). The slot hangs `MD` under the longest sentence the
 page can show in its state and language (`sentences`, `Header::with_picture_under_copy`) rather than at y 440, so it
 sits under the copy and focus never moves it. Create or Join with `notice_due` first opens the notice (`DecisionPrompt`, Not now seated):

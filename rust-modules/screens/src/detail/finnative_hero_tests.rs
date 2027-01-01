@@ -31,6 +31,7 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
                     favorite, delete: false, play_trailer: bits & 128 != 0,
                     watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                     trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
+                    catalog: false,
                 };
                 let (all, drawn) = hero::hero_ctls(set);
                 for stops in [hero::Stops::default(), hero::Stops { no_playback: true, ..Default::default() }] {
@@ -87,6 +88,7 @@ fn every_set() -> impl Iterator<Item = hero::HeroSet> {
                 favorite, delete: false, play_trailer: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
+                catalog: false,
             })
         })
     })
@@ -241,7 +243,7 @@ fn add_to_playlist_asks_for_the_picker_from_where_it_was_pressed() {
         let mut present = plx_machine::present::Present::new();
         {
             let mut fx = Effects::new(&mut effects, MachineId::Instance(InstanceId(1)), &mut present);
-            screen.press_fin(finnative_hero::FinCtl::AddToPlaylist, menu_anchor, &cx, &mut fx, store().view());
+            screen.press_fin(finnative_hero::FinCtl::AddToPlaylist, menu_anchor, &cx, &mut fx, store().view().into());
         }
         effects
             .into_iter()

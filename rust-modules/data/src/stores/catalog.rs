@@ -346,6 +346,18 @@ impl CatalogStore {
         watchlist.view().tile_state_of(&hex).map(crate::catalog::CatalogStatus::of_tile)
     }
 
+    /// The Detail page's read of this store and the Watchlist's, for one frame
+    /// ([`crate::catalog::CatalogView`]).
+    pub fn view<'a>(&'a self, watchlist: &WatchlistStore) -> crate::catalog::CatalogView<'a> {
+        crate::catalog::CatalogView {
+            hex: self.hex,
+            load: &self.load,
+            tile: self.tile_status(watchlist),
+            membership: self.membership(watchlist),
+            art_server: watchlist.view().art_server(),
+        }
+    }
+
     /// Is the open title on the signed-in profile's Watchlist? Read from the watchlist store,
     /// intents in flight counted (a press flips at once, a failed write reverts). `Unknown` while
     /// the list has not been read (or plex.tv could not be reached): the page then wears the Add

@@ -4428,6 +4428,35 @@ fn sync_roster(&mut self) -> bool {
         FreshRegistry(g)
     }
 
+    /// **A person opened from the page of a title no server holds asks no server as `UNSET`**
+    /// (discussion #1659): the catalog page's credit carries no server and no server `personId`, only
+    /// plex.tv's person id (`guid`) and the name. Every registered server becomes a source that finds
+    /// its OWN id by the name first (a resolve), and nothing is ever addressed to the unset origin.
+    #[test]
+    fn a_person_opened_from_a_catalog_title_asks_no_server_as_unset() {
+        let mut owner = Owner::default();
+        let _g = fresh_registry();
+        let own = plx_plex::plex::register_for_test("mach-own", "10.0.0.1", 32400, "tok", "cid-person-test");
+        // the catalog page's credit: no server, no local key, plex.tv's person id and the name
+        owner.open(ServerId::UNSET, "", "5d77682a", "Idina Menzel", "");
+        let p = owner.current().unwrap();
+        assert!(p.srcs.iter().all(|s| s.sid.is_set()), "no source is the unset origin: {:?}",
+            p.srcs.iter().map(|s| s.sid).collect::<Vec<_>>());
+        assert_eq!(p.srcs.iter().map(|s| s.sid).collect::<Vec<_>>(), vec![own], "the registered server is the one source");
+        assert!(!owner.state.asks_server_for_test(ServerId::UNSET), "nothing is addressed to UNSET");
+        assert_eq!(address(at(own, K_RESOLVE), p), Some(vec!["Idina Menzel".to_string()]),
+            "the server finds its own id by the name");
+        owner.step();
+        for job in owner.jobs() {
+            if let crate::stores::StoreJob::Person(job, _) = job {
+                if let Some((sid, _)) = job.req.server() {
+                    assert!(sid.is_set(), "a person job addressed to UNSET");
+                    assert_eq!(sid, own);
+                }
+            }
+        }
+    }
+
     /// **The bug, in one test.** The page is opened from ONE server's credit row and must ask every
     /// registered one: the origin with the id it was handed, each share through a resolve first.
     #[test]

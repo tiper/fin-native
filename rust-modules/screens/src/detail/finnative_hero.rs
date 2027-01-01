@@ -114,7 +114,7 @@ impl DetailScreen {
         menu_anchor: Option<[u32; 4]>,
         cx: &Cx<'_, H>,
         fx: &mut Effects<'_, H>,
-        meta: plx_data::metadata::MetadataView<'_>,
+        meta: super::Page<'_>,
     ) {
         let Some(d) = self.detail(meta) else { return };
         if ctl != FinCtl::AddToPlaylist {

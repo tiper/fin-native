@@ -40,10 +40,21 @@ pub(super) fn stamped_logo_rk(path: &str) -> Option<&str> {
     (is_rating_key(rk) && is_rating_key(stamp)).then_some(rk)
 }
 
+/// An absolute catalog image a server's photo transcoder renders by URL: the clearLogo of a title
+/// no server holds (`plex::watchlist::CatalogPage::logo`, discussion #1659). https only, with no
+/// query, fragment, credential parameter, space or control character, so the key it becomes carries
+/// nothing but the URL.
+fn is_catalog_image_url(s: &str) -> bool {
+    s.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && !s.bytes().any(|b| b <= b' ' || b == 0x7f || matches!(b, b'?' | b'#' | b'\\'))
+        && !s.to_ascii_lowercase().contains("x-plex-")
+}
+
 /// The source path for a hero or card logo. A bare rating key is the fallback for old PMS rows
-/// and recordings without an image list. An empty source means there is no logo.
+/// and recordings without an image list; an absolute catalog URL is a title no server holds,
+/// rendered through the art server like its poster. An empty source means there is no logo.
 pub fn logo_path(source: &str) -> Option<Cow<'_, str>> {
-    if stamped_logo_rk(source).is_some() {
+    if stamped_logo_rk(source).is_some() || is_catalog_image_url(source) {
         Some(Cow::Borrowed(source))
     } else if is_rating_key(source) {
         Some(Cow::Owned(format!("/library/metadata/{source}/clearLogo")))
@@ -176,6 +187,17 @@ mod tests {
         ] {
             assert_eq!(card_parts(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_catalog_logo_url_is_a_logo_source_and_a_near_miss_is_not() {
+        let url = "https://metadata-static.plex.tv/c/683a142553/ccee9238a000a96";
+        assert_eq!(logo_path(url).as_deref(), Some(url), "the URL is the source the photo transcoder fetches");
+        for bad in ["http://metadata-static.plex.tv/c/logo", "https://", "https:///path", "https://h/l.png?X-Plex-Token=t",
+                    "https://h/l.png#f", "https://h/a b.png", "https://h/X-Plex-Token/l.png", "//h/l.png"] {
+            assert_eq!(logo_path(bad), None, "{bad}");
+        }
+        assert_eq!(card_path(url, "/library/metadata/1/art/2"), None, "a composite still takes a server logo only");
     }
 
     #[test]

@@ -282,16 +282,23 @@ card, the Sort & Filter pill) is not in the lens.
 
 ## The catalog page
 
-`CatalogScreen` (`ContentArg::Catalog { hex }`) is the page for a Discover-only title: OK on a
-Watchlist tile no server holds, the hold menu's *Go to* row, and OK on a title of Search's Plex Catalog
-row (`docs/search.md` §1) open it. It is not a
-Detail mode: it never reads `metadata::current()`, so it has no Play, Restart, Also available, Mark
-watched, extras, seasons, cast or Related. `CatalogStore` owns the one `GET discover
-/library/metadata/<hex>`, takes the same `WatchlistAuth` from the Bridge's input, and reads membership from the
-WatchlistStore, keeping no copy. It draws the art ground (proxied through a reachable server's photo
-transcoder, since `metadata-static.plex.tv` art needs a PMS; else the neutral ground), title, meta,
-a line-clamped summary, genres, a status line (clock for coming soon, circle-slash for not on your servers,
-server-slash for server offline, nothing otherwise), the `Coming 12 March` line and the primary pill.
+A Discover-only title opens the regular **Detail page** (`DetailScreen::catalog_page`, mounted by
+`ContentArg::Catalog { hex }`, discussion #1659): OK on a Watchlist tile no server holds, the hold menu's
+*Go to* row, and OK on a title of Search's Plex Catalog row (`docs/search.md` §1) open it. The page is
+addressed by the title's catalog id (`ServerId::UNSET` and the 24 hex digits), which `detail::Page`
+answers from the catalog store (`CatalogView`, published beside the metadata view as
+`AppViews::catalog`), never from `metadata::current()`. `CatalogStore` owns the one `GET discover
+/library/metadata/<hex>`, takes the same `WatchlistAuth` from the Bridge's input, and reads membership
+from the WatchlistStore, keeping no copy; the record is mapped to a `Detail` (`catalog::catalog_detail`)
+so the hero and Cast & Crew draw it as they draw a server item.
+
+**What it has.** The hero (title, the facts, the summary, the ratings) and Cast & Crew from the record;
+its one control is the Watchlist write as the primary pill, *Add to Watchlist* / *On Watchlist*
+(`HeroSet::CATALOG`), shown once the record has landed. **What it never does is ask a server**: no
+`RequestDetail`, `Withdraw` or `ClearItem` on the metadata store, no Play, Restart, Mark watched,
+versions, tracks, Also available, More, Go to Show, seasons or episodes, and a by-id press on any other
+hero control does nothing (`a_catalog_page_never_asks_a_server`). *Try again* on a read that settled with
+nothing reads the record again (`CatalogOut::Reread`).
 
 Status: when the title is a row of the list read, its tile state dictates the line (coming soon, not on your
 servers, server offline; an Unknown tile and an Available one say nothing, so a silent server never
@@ -299,7 +306,8 @@ reads "Not on your servers"), re-derived while the page is open when a match lan
 Only a title not on the list read falls back to the date rule: a dated title whose date is after today
 is coming soon; one already out is not on your servers; an undated title has none; with the clock unknown a
 dated title is never called coming. The plan's "progress caption" on a server-offline title is not
-drawn. An unreachable page has no Try again control: it reads again on resume, or after being covered for about two seconds.
+drawn. An unreachable page shows Detail's failure read-out with *Try again*, and also reads again on resume,
+or after being covered for about two seconds.
 
 **Defaults awaiting the owner.**
 
@@ -317,9 +325,8 @@ drawn. An unreachable page has no Try again control: it reads again on resume, o
 
 ### A record the service does not know
 
-A discover 404 (`Load::NotFound`) draws the "Not on your servers" verdict (`catalog::verdict_text`). The shipped
-locales have no separate not-found string; the words are accurate, since a title the service has never
-heard of is on none of the household's servers. The page has no focus stop, so BACK is the way out.
+A discover 404 (`Load::NotFound`) settles the page's read with nothing, like an unreachable one: the page
+shows Detail's failure read-out, whose *Try again* reads the record again, and BACK is the other way out.
 
 ## Live-update gaps
 

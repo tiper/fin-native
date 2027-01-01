@@ -83,6 +83,7 @@ fn text_from_the_network_reaches_the_log_only_as_a_word_it_knows() {
         lines(&[(5, Outcome::Failed(error))], &events, None),
         ["watchparty: call 5 failed: other", "watchparty: action other", "watchparty: error other", "watchparty: ended: kicked (other)"]
     );
+    assert_eq!(refusal_line(Asked::Create, &format!("Sintel {CODE}")), "watchparty: Create refused by the app: other");
     for kind in ["play", "pause", "seek", "rate", "media", "stall", "ended", "host"] {
         let event = PartyEvent::Action { kind: kind.to_owned(), by_peer_id: None, by: None, by_me: false, room: room.clone() };
         assert_eq!(event_line(&event), format!("watchparty: action {kind}"));

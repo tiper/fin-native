@@ -155,6 +155,10 @@ pub(crate) fn outcome_line(call: u64, outcome: &Outcome) -> String {
     format!("watchparty: call {call} {said}")
 }
 
+pub(crate) fn refusal_line(asked: Asked, code: &str) -> String {
+    format!("watchparty: {asked:?} refused by the app: {}", logged(code, &LOGGED_CODES))
+}
+
 pub(crate) fn event_line(event: &PartyEvent) -> String {
     let said = match event {
         PartyEvent::Action { kind, by_me, .. } => format!("action {}{}", logged(kind, &LOGGED_KINDS), if *by_me { " (mine)" } else { "" }),
