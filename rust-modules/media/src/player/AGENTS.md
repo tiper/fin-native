@@ -267,8 +267,8 @@ something.
   `num=601 Resource Allocation Error`, while the identical envelope carrying `"H265"` played in the
   same session, and a 1920x1080 H.264 declaration loaded in 117 ms. The rule now is exactly that
   measurement and no more: HEVC keeps 4K60; H.264 declares 1920x1080@60 when the session's widest
-  raster (`route::sink_max_raster` — source for direct play, min(source, ceiling) for any fixed-quality delivery (HLS or progressive), the
-  catalog's widest feasible actuator for Auto, since a rung commit never re-Loads) fits FHD, and
+  raster (`route::sink_max_raster` — source for direct play, min(source, ceiling) for any fixed-quality delivery (HLS or progressive) and any Live TV `FixedHls` conversion (which has no ABR rung climbing), the
+  catalog's widest feasible actuator for VOD Auto, since a rung commit never re-Loads) fits FHD, and
   stays 4K60 otherwise; the device table's per-codec row (`devcaps::Caps::{h264_row,hevc_row}`,
   frame rate included) clamps it only when the table was actually read. The `load:` line carries
   `max=WxH@F`, the pipeline echoes what it was handed as `smp_cb type=5`, and the pipeline tier
@@ -539,9 +539,12 @@ something.
 - **Opus and DTS go to LG's own decoder natively only as far as the set is known to take them** (`ff_native_audio.rs`,
   `devcaps.rs`). What a set announces is layered, in this order and logged at boot as `devcaps: ...
   audio layers:`: the codec table, minus the codecs disabled by `/etc/gst/gstcool.conf`
-  (`apply_gst_decoders` keeps `aac`, `ac3` and `eac3` even if the file lists their decoders at rank 0.
-  For other codecs it needs an explicitly disabled hardware element and no enabled decoder.
-  DTS keeps the existing exception: it is dropped if the only listed decoder is `avdec_dca=0`),
+  (`apply_gst_decoders` keeps `aac`, `ac3` and `eac3` even if the file lists their decoders at rank 0;
+  for other codecs, including DTS, it needs an explicitly disabled hardware element `<codec>_audiodec<=0`
+  and no enabled decoder, because Realtek/MStar/2017 LX never list `*_audiodec` lines while keeping
+  `avdec_dca=0`, #1847) and `/etc/xdg/gstomx.conf` (`apply_gst_omx_decoders` drops DTS on unpatched
+  Realtek/MStar sets whose OMX decoder table lists other audio decoders such as `GstOMXAC3Dec`/`GstOMXAACDec`
+  without `GstOMXDTSDec`/`[omxdtsdec*]`, leaving 2016–2019/2024+ DTS sets and LX sets without `gstomx.conf` untouched),
   minus `devcaps::EXCLUSIONS` (rows per firmware codename, each carrying its
   evidence: the C1's `kisscurl-koli` limits Opus to stereo, and records that Vorbis is refused; a row
   may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19), which
@@ -732,7 +735,8 @@ something.
   proof stays), while a second one is a foreign Load and drops the machine to `Opening`, the proof
   lost. A refusal the machine does not handle fails the Engine
   (`recover_failed_open`), never silence; in `Failed` that re-asserts the read-out once a frame
-  until the Engine is released, which a pre-picture Engine (`frames == 0`) never is
+  until the Engine is released, which an Engine that has shown no picture this session
+  (`frames == 0` and no `seen_frame`: a seek zeroes `frames` but not `seen_frame`) never is
   (`release_failed_engine`). **Who owns a refusal is who
   observes it:** the machine owns a
   refusal the pump sees AFTER a Load call returned (`type=18` once `route_start_status` read `Started`,

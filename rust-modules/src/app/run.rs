@@ -744,11 +744,13 @@ fn prepare_resources(app: &mut App) {
     // A Tracks/More page's text, recorded in `update` or, on the mount frame, in the overlay's
     // `prepare` (`PanelMotion::prewarm_text`), uploaded only through the admitted port.
     plx_ui::panel_motion::PanelMotion::drain_queued_text(plx_base::diag::heartbeat::now_us);
-    if app.home_one_poster
-        && matches!(app.pages.top_arg(), Some(AppArg::Home))
-        && plx_machine::motion::report::page_layout_moving()
-    {
-        app.pages.budget.limit_poster_jobs_for_motion();
+    if plx_machine::motion::report::page_layout_moving() {
+        super::adapters::poster::note_motion(plx_base::diag::heartbeat::now_us() / 1000);
+        if app.motion_one_poster
+            || (app.home_one_poster && matches!(app.pages.top_arg(), Some(AppArg::Home)))
+        {
+            app.pages.budget.limit_poster_jobs_for_motion();
+        }
     }
     let mut ph = plx_machine::machine::PresentHandle::of(&mut app.pages.present);
     super::adapters::poster::prepare(
@@ -4269,6 +4271,7 @@ pub(crate) fn drain_show_season_hero(
             hud_ms,
             now_ms,
         )
+        .from_view(pages)
     };
     // The resumed wait carries the version the parked one did, checked the same way.
     let await_wait = if version_from_link {
@@ -4534,9 +4537,8 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         }
         // D7: the continuation half of `activate_card`'s show/season Play — see
         // `App::menu_play_await`/`input::menu_play_tick`'s own doc. Right beside the pump above
-        // for the same route-unconditional reason: the press that armed the wait may have come
-        // from Home while a different page is up by the time the landing (or its settled
-        // failure, or the ceiling) says the wait is over. A title the launch asked for
+        // for the same route-unconditional reason: a launch's wait lands whatever page is up,
+        // and a card press's ends there once the user has moved to another page. A title the launch asked for
         // (`deeplink`) arms the same wait once Home is up.
         let policy = companion_policy(app);
         if app
@@ -5669,6 +5671,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         let (runtime, bridge) = super::super::bridge::BridgeRetained::for_test_on(|| 0, platform.shell);
         let mut app = App {
             home_one_poster: false,
+            motion_one_poster: false,
             platform,
             last_input: Default::default(),
             loop_t: Default::default(),

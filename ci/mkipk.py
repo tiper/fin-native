@@ -84,6 +84,8 @@ EPOCH = 1262304000
 STORAGE_PERMISSIONS = ["database.operation", "securitykey.operation"]
 STORE_ID = "tv.plyn.webos"
 STORE_TITLE = "Plyn"
+STORE_VENDOR = "ARUA Inc."
+STORE_MAINTAINER = f"{STORE_VENDOR} <support@plyn.tv>"
 STORE_DESCRIPTION = "Native client for Plex"
 STORE_HOMEPAGE = "https://plyn.tv"
 STORE_CONTROL_DESCRIPTION = f"{STORE_TITLE} — {STORE_DESCRIPTION[0].lower()}{STORE_DESCRIPTION[1:]} on LG webOS"
@@ -103,6 +105,9 @@ def store_control(text: str) -> str:
     out, n = re.subn(r"(?m)^Package: .*$", f"Package: {STORE_ID}", text, count=1)
     if n != 1:
         raise SystemExit("control file has no Package: line to re-point")
+    out, n = re.subn(r"(?m)^Maintainer: .*$", f"Maintainer: {STORE_MAINTAINER}", out, count=1)
+    if n != 1:
+        raise SystemExit("control file has no Maintainer: line to re-point")
     out, n = re.subn(r"(?m)^Homepage: .*$", f"Homepage: {STORE_HOMEPAGE}", out, count=1)
     if n != 1:
         raise SystemExit("control file has no Homepage: line to re-point")
@@ -118,6 +123,7 @@ def store_appinfo(repo: Path | None = None) -> dict:
     a = dict(json.loads((base / "pkg/appinfo.json").read_text()))
     a["id"] = STORE_ID
     a["title"] = STORE_TITLE
+    a["vendor"] = STORE_VENDOR
     a["appDescription"] = STORE_DESCRIPTION
     a.pop("requiredPermissions", None)
     a["requiredACG"] = list(STORE_ACG)

@@ -11,6 +11,9 @@ use std::time::Duration;
 
 const QUEUE_CAP: usize = 32;
 const RECENT_CAP: usize = 8192;
+/// Wait this long after the last moving-layout frame before revalidating stale disk-cache entries
+/// so background HTTPS fetches and full RGBA verification decodes never compete with scrolling.
+const MOTION_GRACE_MS: u64 = 2000;
 
 struct Job {
     client: &'static plx_plex::plex::Client,
@@ -27,6 +30,7 @@ struct Queue {
     order: VecDeque<DiskKey>,
     epoch: u64,
     running: bool,
+    quiet_until_ms: u64,
 }
 impl Queue {
     fn push(&mut self, job: Job) -> bool {
@@ -46,11 +50,31 @@ impl Queue {
         self.jobs.push_back(job);
         true
     }
+
+    fn note_motion(&mut self, now_ms: u64) {
+        self.quiet_until_ms = self.quiet_until_ms.max(now_ms.saturating_add(MOTION_GRACE_MS));
+    }
+
+    fn ready_at(&self, now_ms: u64) -> bool {
+        !self.jobs.is_empty() && now_ms >= self.quiet_until_ms
+    }
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 static READY: Condvar = Condvar::new();
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    plx_base::diag::heartbeat::now_us() / 1000
+}
+
+pub(super) fn note_motion(now_ms: u64) {
+    if let Ok(mut q) = QUEUE.try_lock() {
+        if let Some(q) = q.as_mut() {
+            q.note_motion(now_ms);
+        }
+    }
+}
 
 pub(super) fn enqueue(client: &'static plx_plex::plex::Client, path: String, key: DiskKey, epoch: u64, token_gen: u32) {
     if epoch != plx_os::imgcache::generation() { return; }
@@ -80,19 +104,46 @@ pub(super) fn shutdown() {
     }
 }
 
-fn run() {
+enum IdleWork {
+    Exit,
+    Refresh(Job),
+    FlushIdleWrites,
+}
+
+fn next_work_with(
+    mut ready_for_refresh: impl FnMut(&Queue) -> bool,
+    mut idle_writes_due: impl FnMut() -> bool,
+    wait_timeout: Duration,
+) -> IdleWork {
+    let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        let job = {
-            let mut guard = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                let Some(q) = guard.as_mut() else { return; };
-                if !q.running { return; }
-                if !q.jobs.is_empty() && super::store_idle() && plx_ui::tex::pending_bytes() == 0 {
-                    break q.jobs.pop_front().unwrap();
-                }
-                guard = READY.wait_timeout(guard, Duration::from_millis(250))
-                    .map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        let Some(q) = guard.as_mut() else { return IdleWork::Exit; };
+        if !q.running { return IdleWork::Exit; }
+        if ready_for_refresh(q) {
+            return IdleWork::Refresh(q.jobs.pop_front().unwrap());
+        }
+        if idle_writes_due() {
+            return IdleWork::FlushIdleWrites;
+        }
+        guard = READY.wait_timeout(guard, wait_timeout)
+            .map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+    }
+}
+
+fn run() {
+    plx_base::task::lower_priority(15);
+    loop {
+        let job = match next_work_with(
+            |q| q.ready_at(now_ms()) && super::store_idle() && plx_ui::tex::pending_bytes() == 0,
+            plx_os::imgcache::idle_writes_due,
+            Duration::from_millis(250),
+        ) {
+            IdleWork::Exit => return,
+            IdleWork::FlushIdleWrites => {
+                plx_os::imgcache::flush_idle_writes();
+                continue;
             }
+            IdleWork::Refresh(job) => job,
         };
         if job.epoch != plx_os::imgcache::generation() || !grant_is_current(&job) { continue; }
         // A deck card's cover or composite is not a transcode: it is re-BAKED, which fetches its
@@ -166,5 +217,48 @@ mod tests {
         plx_plex::plex::register_for_test("refresh-fixture", "127.0.0.1", 1, "changed-grant", "fixture");
         assert!(!grant_is_current(&old_grant), "queued old-profile credentials must never refresh");
         plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn refresh_waits_for_motion_grace_window_before_running() {
+        let _guard = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("refresh-motion", "127.0.0.1", 1, "fixture", "fixture");
+        let client = plx_plex::plex::client_for(sid).unwrap();
+        let mut q = Queue { running: true, ..Default::default() };
+        assert!(!q.ready_at(10_000), "empty queue is not ready");
+        assert!(q.push(job(client, 0, 1)));
+        assert!(q.ready_at(10_000), "idle queue is ready immediately");
+        q.note_motion(10_000);
+        assert!(!q.ready_at(10_000), "suppressed on the moving frame");
+        assert!(!q.ready_at(10_000 + MOTION_GRACE_MS - 1), "suppressed throughout grace window");
+        assert!(q.ready_at(10_000 + MOTION_GRACE_MS), "resumes once grace expires");
+        q.note_motion(11_000);
+        assert!(!q.ready_at(12_500), "subsequent motion extends the grace window");
+        assert!(q.ready_at(11_000 + MOTION_GRACE_MS));
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn idle_worker_flushes_due_imgcache_writes_and_still_exits_promptly() {
+        let _guard = plx_base::testlock::serial();
+        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Queue { running: true, ..Default::default() });
+        let mut polls = 0usize;
+        let work = next_work_with(
+            |_| false,
+            || {
+                polls += 1;
+                polls >= 2
+            },
+            Duration::from_millis(1),
+        );
+        assert!(matches!(work, IdleWork::FlushIdleWrites));
+        assert_eq!(polls, 2);
+
+        // Shutdown takes precedence over idle write flushing so exit never stalls.
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().unwrap().running = false;
+        let work = next_work_with(|_| false, || true, Duration::from_millis(1));
+        assert!(matches!(work, IdleWork::Exit));
+        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

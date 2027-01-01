@@ -459,6 +459,7 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
         ps.sub_mode == SubMode::ForcedOnly);
     ps.sub_mode = SubMode::of_stream(stream_id);
     ps.cur_sub_sid = stream_id;
+    ps.cur_sub_explicit_off = stream_id == 0;
     if let Some(source) = ps.source_selection.as_mut() {
         source.subtitle_sid = stream_id;
     }
@@ -737,19 +738,20 @@ impl<'a> PreplayItem<'a> {
 ///   the server's selection, so the memory must carry the pick or the first start would plan the
 ///   old track). A movie has no show and writes no memory.
 ///
-/// `audio_sid` / `subtitle_sid` are the stream ids the start should land on (`0` = subtitles Off);
-/// a memo is `Some` only for the half the viewer changed. Returns whether the PUT was queued.
+/// `audio_sid` / `subtitle_sid` are the stream ids the start should land on (`Some(0)` = explicit
+/// subtitles Off, `None` = omit `subtitleStreamID` so an audio-only pick never synthesizes Off,
+/// #1908); a memo is `Some` only for the half the viewer changed. Returns whether the PUT was queued.
 pub fn commit_preplay_pick(
     item: &PreplayItem<'_>,
     audio_sid: i64,
-    subtitle_sid: i64,
+    subtitle_sid: Option<i64>,
     audio: Option<AudioMemo>,
     subtitle: Option<SubtitleMemo>,
 ) -> bool {
     if item.part_id <= 0 {
         return false;
     }
-    queue_put_selection(item.sid, item.part_id, audio_sid, subtitle_sid);
+    queue_selection(item.sid, item.part_id, audio_sid, subtitle_sid, false);
     if let Some(memo) = audio {
         remember_show_pick(item.sid, item.kind, item.show_rk, TrackPick::Audio(memo));
     }
@@ -779,16 +781,16 @@ pub fn hold_pick_for_retry(ps: &mut PlaybackSession, pick: &plx_data::metadata::
     if pick.part_id <= 0 {
         return;
     }
-    let sub_sid = match pick.sub {
-        SubPick::Off => 0,
-        SubPick::Track(id) => id,
+    let (sub_sid, sub_explicit_off) = match pick.sub {
+        SubPick::Off => (0, true),
+        SubPick::Track(id) => (id, false),
         // The attempt's subtitle belongs to the attempt's FILE: a pick on another file of the item
-        // inherits none of it (no subtitle override).
+        // inherits none of it (no subtitle override, untouched subtitle).
         SubPick::Server => super::standing_selection(ps)
             .filter(|held| held.part_id == pick.part_id)
-            .map_or(0, |held| held.sub_sid),
+            .map_or((0, false), |held| (held.sub_sid, held.sub_explicit_off)),
     };
-    let selection = super::HeldSelection { part_id: pick.part_id, audio_sid: pick.audio_sid, sub_sid };
+    let selection = super::HeldSelection { part_id: pick.part_id, audio_sid: pick.audio_sid, sub_sid, sub_explicit_off };
     ps.held_pick = Some(super::HeldPick { item, selection });
 }
 
@@ -852,10 +854,17 @@ pub fn attempt_media(ps: &PlaybackSession, versions: &[plx_data::pms::MediaVersi
 
 /// **What the failure screen's picker starts from**: the held pick, else the attempt's standing
 /// selection ([`standing_selection`]), as the same [`plx_data::metadata::PreplayPick`] a pre-play pick
-/// is, so the panel reads one shape from either source. A `0` subtitle reads as Off.
+/// is, so the panel reads one shape from either source. Only an explicit Off maps to [`SubPick::Off`];
+/// an untouched zero stays [`SubPick::Server`] so an audio-only recovery omits `subtitleStreamID` (#1908).
 pub fn failed_pick(ps: &PlaybackSession) -> Option<plx_data::metadata::PreplayPick> {
     use plx_data::metadata::{PreplayPick, SubPick};
     let held = super::held_pick(ps).or_else(|| super::standing_selection(ps))?;
-    let sub = if held.sub_sid == 0 { SubPick::Off } else { SubPick::Track(held.sub_sid) };
+    let sub = if held.sub_sid > 0 {
+        SubPick::Track(held.sub_sid)
+    } else if held.sub_explicit_off {
+        SubPick::Off
+    } else {
+        SubPick::Server
+    };
     Some(PreplayPick { part_id: held.part_id, audio_sid: held.audio_sid, sub })
 }

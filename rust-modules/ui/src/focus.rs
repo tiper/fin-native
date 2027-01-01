@@ -16,7 +16,7 @@
 //! lands through `seat` too, on the card above or below the cursor ("down, right, up" closes a
 //! square) — `RememberedFirst` is the explicit linked-heading door (remembered cursor reconciled
 //! within its group, then the group's head), `RememberedNear{rows}` only within `rows`
-//! element-widths, `First` at the extent's head;
+//! element-widths (reconciled too, unless the press is UP/DOWN), `First` at the extent's head;
 //! (5) the engine records the move and emits it; (6) after a landing, the owner's pure
 //! `reconcile(want)` — if the answer differs, `FocusMoved{by: Reconcile}` (the Slot→Item
 //! promotion is exactly this); (7) scope: the input owner's groups only.
@@ -245,6 +245,21 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
         }
     }
 
+    /// The group's remembered cursor as the owner knows it now: a slot whose item landed answers
+    /// with the item, a removed item with what took its place. `None` when nothing in the group
+    /// answers for it.
+    fn reconciled_in<H: Host<Elem = K>>(
+        &self,
+        f: &dyn Focusable<H>,
+        entry: EntryId,
+        group: GroupId,
+        cx: &Cx<'_, H>,
+    ) -> Option<FocusKey<K>> {
+        self.remembered_in(entry, group)
+            .map(|elem| f.reconcile(FocusKey { entry, elem }, cx))
+            .filter(|key| key.entry == entry && f.group_of(&key.elem, cx) == Some(group))
+    }
+
     /// Land in `spec` by its `Seat` policy from a source placement. `dir` is the press that
     /// crossed into it, `None` for an entry, a restore or the no-focus fallback.
     fn seat_in<H: Host<Elem = K>>(
@@ -266,9 +281,7 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
             Seat::ProjectedFrom(source_group) => {
                 let entry = projected.entry;
                 let source = groups.iter().find(|g| g.id == source_group && g.len > 0)
-                    .and_then(|_| self.remembered_in(entry, source_group))
-                    .map(|elem| f.reconcile(FocusKey { entry, elem }, cx))
-                    .filter(|key| key.entry == entry && f.group_of(&key.elem, cx) == Some(source_group))
+                    .and_then(|_| self.reconciled_in(f, entry, source_group, cx))
                     .and_then(|key| f.place(&key.elem, cx, At::SpringTarget));
                 // `from` is a pure projection input, not a new current/remembered cursor. A
                 // surviving identity is placed at its NEW index after reorder. Reconciliation
@@ -285,35 +298,30 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
             },
             Seat::RememberedFirst => {
                 let entry = entry_of(projected);
-                self.remembered_in(entry, spec.id)
-                    .map(|elem| f.reconcile(FocusKey { entry, elem }, cx))
-                    .filter(|key| key.entry == entry && f.group_of(&key.elem, cx) == Some(spec.id))
+                self.reconciled_in(f, entry, spec.id, cx)
                     .unwrap_or_else(|| f.seat(spec.id, head_of(spec.extent), cx))
             }
             Seat::RememberedNear { rows } => {
                 let entry = entry_of(projected);
-                match self.remembered_in(entry, spec.id) {
-                    Some(k) => {
-                        let rem = FocusKey { entry, elem: k };
-                        let near = f
-                            .place(&rem.elem, cx, At::SpringTarget)
-                            .map(|p| {
-                                let dx = (p.rest_rect.cx() - from.rect.cx()).abs();
-                                let dy = (p.rest_rect.cy() - from.rect.cy()).abs();
-                                // `rows` elements away, measured in the element's own size
-                                // with half an element of slack for the pitch's gap
-                                let slack = rows as f32 + 0.5;
-                                dx <= slack * p.rest_rect.w.max(1.0) || dy <= slack * p.rest_rect.h.max(1.0)
-                            })
-                            .unwrap_or(false);
-                        if near {
-                            rem
-                        } else {
-                            projected
-                        }
-                    }
-                    None => projected,
-                }
+                // UP/DOWN trusts the stored key alone, and takes the projection once nothing places
+                // it: `reconcile` may name a substitute far from the press, as Live TV's does
+                // after a filter change. Any other way in asks what became of the card.
+                let remembered = if dir.is_some_and(Dir::is_vertical) {
+                    self.remembered_in(entry, spec.id).map(|elem| FocusKey { entry, elem })
+                } else {
+                    self.reconciled_in(f, entry, spec.id, cx)
+                };
+                let near = |key: &FocusKey<K>| {
+                    f.place(&key.elem, cx, At::SpringTarget).is_some_and(|p| {
+                        let dx = (p.rest_rect.cx() - from.rect.cx()).abs();
+                        let dy = (p.rest_rect.cy() - from.rect.cy()).abs();
+                        // `rows` elements away, measured in the element's own size
+                        // with half an element of slack for the pitch's gap
+                        let slack = rows as f32 + 0.5;
+                        dx <= slack * p.rest_rect.w.max(1.0) || dy <= slack * p.rest_rect.h.max(1.0)
+                    })
+                };
+                remembered.filter(near).unwrap_or(projected)
             }
         }
     }
@@ -448,7 +456,7 @@ impl<K: Copy + Eq + Hash> FocusEngine<K> {
 /// element IS the selection), a `Column` (menus, tables), and `RememberedNear`, which already
 /// decides by distance.
 fn projects_across(spec: &GroupSpec, dir: Option<Dir>) -> bool {
-    matches!(dir, Some(Dir::Up | Dir::Down))
+    dir.is_some_and(Dir::is_vertical)
         && matches!(spec.seat, Seat::Remembered)
         && spec.elem == ElemKind::Card
         && matches!(spec.kind, GroupKind::Row { .. } | GroupKind::Grid { .. })
@@ -501,7 +509,7 @@ pub fn next_enabled_index(index: usize, len: usize, forward: bool, enabled: impl
 /// excluding groups whose `reachable` mask omits the axis. A group must lie IN the direction
 /// (its extent's far side past the source's centre).
 pub fn geometric<'a>(groups: &'a [GroupSpec], cur: GroupId, from: Rect, dir: Dir) -> Option<&'a GroupSpec> {
-    let vertical = matches!(dir, Dir::Up | Dir::Down);
+    let vertical = dir.is_vertical();
     let axis_bit = if vertical { 0b10 } else { 0b01 };
     let (cx, cy) = (from.cx(), from.cy());
     let mut best: Option<(f32, &GroupSpec)> = None;
@@ -700,7 +708,7 @@ pub mod tree {
                         if !ahead {
                             continue;
                         }
-                        let (axis, ortho) = if matches!(dir, Dir::Up | Dir::Down) {
+                        let (axis, ortho) = if dir.is_vertical() {
                             (dy.abs(), dx.abs())
                         } else {
                             (dx.abs(), dy.abs())
@@ -968,6 +976,32 @@ mod tests {
             panic!("a move");
         };
         assert_eq!(split(to.elem), (2, 5), "within one tile: the remembered one");
+    }
+
+    /// A slot promoted to its item while focus was elsewhere: an entry seats on that item, and a
+    /// DOWN, which has a card under the key it leaves, seats on the projection.
+    #[test]
+    fn remembered_near_follows_a_promoted_slot_except_across_a_vertical_press() {
+        rig!(m, v, cx);
+        let mut t = Tree::new(E);
+        t.row(1, 6, 60.0, 100.0, 220.0, 100.0, 240.0);
+        let g = t.row(2, 6, 60.0, 400.0, 220.0, 100.0, 240.0);
+        g.spec.seat = Seat::RememberedNear { rows: u8::MAX };
+        g.promote = vec![(key(E, 2, 99).elem, key(E, 2, 5).elem)];
+        let mut e = FocusEngine::new();
+        e.remember_projected(E, GroupId(2), key(E, 2, 99).elem);
+        e.set(OWNER, key(E, 1, 0), Some(GroupId(1)), By::Restore);
+        let Outcome::Moved { to, .. } = e.enter(OWNER, &t, FocusTarget::ContainerGroup(GroupId(2)), None, &cx) else {
+            panic!("a move");
+        };
+        assert_eq!(split(to.elem), (2, 5));
+
+        e.set(OWNER, key(E, 1, 0), Some(GroupId(1)), By::Restore);
+        e.remember_projected(E, GroupId(2), key(E, 2, 99).elem);
+        let Outcome::Moved { to, .. } = e.move_dir(OWNER, &t, &[], Dir::Down, &cx) else {
+            panic!("a move");
+        };
+        assert_eq!(split(to.elem), (2, 0));
     }
 
     /// **Field report, 0.7.0 (Movies / TV Shows):** "you cannot select tiles like in a square —

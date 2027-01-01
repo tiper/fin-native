@@ -206,6 +206,8 @@ fn art_after(prev: ArtPhase, hit: bool, now: u32) -> (ArtPhase, f32) {
 pub struct AdmissionPolicy(Option<f32>);
 impl AdmissionPolicy {
     pub fn from_trigger(text: Option<&str>) -> Self { Self(text.and_then(parse_limit)) }
+    /// Enforce the default moving-card threshold ([`MOVING_SPEED`], 120 px/s) without a trigger.
+    pub const fn enforce_default() -> Self { Self(Some(MOVING_SPEED)) }
     /// Scope all render walks to one owner's captured choice, restoring the enclosing owner.
     pub fn enter(self) -> PolicyScope { PolicyScope(POLICY.with(|policy| policy.replace(self))) }
 }

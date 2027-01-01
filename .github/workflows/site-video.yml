@@ -17,8 +17,8 @@ name: Site video
 # so the render's `actions/cache` and rust-cache steps, which execute the tree they restored into, cannot poison
 # anything main runs. (CodeQL's "cache poisoning via execution of untrusted code" is why an earlier version that
 # checked out `inputs.ref` on a main-dispatched run was refused.)
-#   decide   (contents: read)   reads `github.ref`: on a tag it must be a stable `vX.Y.Z` (`release-ref`) whose
-#                                commit is on main for a run to publish (any other tag
+#   decide   (contents: read)   reads `github.ref`: on a tag it must be the newest stable `vX.Y.Z` (`release-ref`,
+#                                `sort -V`) for a run to publish (any other tag or older maintenance-line patch
 #                                fails here at once unless publish=false); on main (a maintainer's manual
 #                                dispatch) a run may publish; a branch renders and never publishes. It asks
 #                                `needs-render`: if the film's inputs (`TREE_PATHS` in tools/site_video.py) are
@@ -158,12 +158,16 @@ jobs:
           publish=false
           if [ "$PUBLISH" = true ]; then
             if [ "$REF_TYPE" = tag ]; then
-              # A tag may publish only if it is a stable release whose commit is on main. Every refusal is an
-              # error, before an hour of rendering is spent.
+              # Every release comes from a release line (`release/vX.Y`), never directly on main, so
+              # "newest stable vX.Y.Z tag" is what tells the current release from a patch of an older
+              # line (matching release.yml's site-video dispatch). Every refusal is an error before
+              # an hour of rendering is spent.
               [ -n "$tag" ] \
                 || { echo "::error::$REF_NAME is not a stable release tag (vX.Y.Z): a release candidate, a nightly or any other tag never refreshes the film. Pass -f publish=false to render without publishing"; exit 1; }
-              git merge-base --is-ancestor "$sha" origin/main \
-                || { echo "::error::$REF_NAME ($sha) is not on main: a maintenance-line release never replaces main's film"; exit 1; }
+              newest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+              [ "$newest" = "$tag" ] \
+                || { echo "::error::$REF_NAME is not the newest stable release ($newest): a maintenance-line release never replaces the current release's film"; exit 1; }
               publish=true
             elif [ "$REF" = refs/heads/main ]; then
               publish=true
@@ -184,6 +188,9 @@ jobs:
           set -euo pipefail
           flags=()
           [ "$FORCE" = true ] && flags+=(--force)
+          if git show origin/main:site/media/feel.manifest.json > "$RUNNER_TEMP/main-feel.manifest.json" 2>/dev/null; then
+            flags+=(--manifest "$RUNNER_TEMP/main-feel.manifest.json")
+          fi
           python3 tools/site_video.py needs-render --rev "$SHA" "${flags[@]}" | tee -a "$GITHUB_OUTPUT"
           {
             echo "### Site video: decide"
@@ -202,6 +209,9 @@ jobs:
           set -euo pipefail
           flags=()
           [ "$FORCE" = true ] && flags+=(--force)
+          if git show origin/main:site/media/stills.manifest.json > "$RUNNER_TEMP/main-stills.manifest.json" 2>/dev/null; then
+            flags+=(--manifest "$RUNNER_TEMP/main-stills.manifest.json")
+          fi
           python3 tools/site_stills.py needs-render --rev "$SHA" "${flags[@]}" | tee -a "$GITHUB_OUTPUT"
           {
             echo "### Site stills: decide"
@@ -606,12 +616,25 @@ jobs:
         with:
           name: site-stills-${{ needs.decide.outputs.sha }}
           path: ${{ runner.temp }}/stills
-      - name: The rendered commit must be on main
+      - name: The rendered commit must be on main or the newest stable release tag
         if: env.PUBLISH == 'true'
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "$SHA" origin/main \
-            || { echo "::error::${TAG:-$SHA} ($SHA) is not an ancestor of main"; exit 1; }
+          if [ -n "$TAG" ]; then
+            python3 tools/site_video.py release-ref "$TAG" > /dev/null \
+              || { echo "::error::$TAG is not a stable release tag (vX.Y.Z)"; exit 1; }
+            newest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+            [ "$newest" = "$TAG" ] \
+              || { echo "::error::$TAG is not the newest stable release ($newest)"; exit 1; }
+            git fetch --quiet origin "refs/tags/$TAG:refs/tags/$TAG"
+            tag_sha=$(git rev-parse "refs/tags/$TAG^{commit}")
+            [ "$tag_sha" = "$SHA" ] \
+              || { echo "::error::$TAG resolves to $tag_sha, not rendered commit $SHA"; exit 1; }
+          else
+            git merge-base --is-ancestor "$SHA" origin/main \
+              || { echo "::error::$SHA is not an ancestor of main"; exit 1; }
+          fi
       - name: Adopt the film
         if: needs.render.result == 'success'
         # `adopt` refuses anything that is not `platform: linux-ci`, a failed gates record, a dirty tree, a file whose

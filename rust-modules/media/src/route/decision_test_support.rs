@@ -193,6 +193,8 @@ pub(super) fn write_status(socket: &mut std::net::TcpStream, code: u16) {
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
+        404 => "Not Found",
+        409 => "Conflict",
         503 => "Service Unavailable",
         _ => "",
     };

@@ -413,9 +413,24 @@ pub struct LivePlay {
 /// The live decision's profile augmentation: the official LG client's (read from the server log,
 /// 2026-10-21, which PMS answered "Direct play OK") — an HLS/MPEG-TS transcode target and NO
 /// direct-play profile, so `Generic`'s own HLS direct play stands — with its codec lists narrowed to
-/// the ones this pipeline decodes, should the server ever have to convert.
-pub const LIVE_PROFILE_EXTRA: &str = "add-transcode-target(type=videoProfile&context=all&protocol=hls\
-    &container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3)";
+/// the ones this pipeline decodes, plus the shared [`plx_os::devcaps::AUDIO_RATE_CEILING`] bound
+/// and its unstated-rate companion (#951, #1822) on every audio target so PMS neither copies a
+/// stated >48 kHz stream nor encodes an unstated-rate source to 96 kHz AAC.
+fn live_profile_extra() -> String {
+    let mut extra = String::from(
+        "add-transcode-target(type=videoProfile&context=all&protocol=hls\
+         &container=mpegts&videoCodec=h264,hevc&audioCodec=aac,ac3,eac3)",
+    );
+    for codec in ["aac", "ac3", "eac3"] {
+        extra.push_str(&super::transcoder::audio_limit(
+            codec,
+            "audio.samplingRate",
+            plx_os::devcaps::AUDIO_RATE_CEILING,
+        ));
+        extra.push_str(&super::transcoder::unstated_rate_bound(codec));
+    }
+    extra
+}
 
 /// The query the official client reads a live playlist with: completed segments only.
 const LIVE_EDGE: &str = "?offset=-1.000000";
@@ -477,13 +492,21 @@ pub fn live_part_of(session: &LiveSession, decision: &super::MediaContainer) -> 
                 } else {
                     (String::new(), LiveAudio::Unknown)
                 };
+                let (width, height) = if media.width > 0 && media.height > 0 {
+                    (media.width, media.height)
+                } else {
+                    part.stream
+                        .iter()
+                        .find(|s| s.stream_type == 1 && s.width > 0 && s.height > 0)
+                        .map_or((media.width, media.height), |s| (s.width, s.height))
+                };
                 LivePlay {
                     part: format!("{}{LIVE_EDGE}", key.split_once('?').map_or(key, |(path, _)| path)),
                     vcodec: media.video_codec.clone(),
                     acodec,
                     audio,
-                    width: media.width,
-                    height: media.height,
+                    width,
+                    height,
                     channels: media.audio_channels,
                 }
             })
@@ -617,7 +640,7 @@ impl Client {
     /// `{key}/{playback}/index.m3u8`: PMS names the recording's consumer after the session id the
     /// tune carried (`Grabber/{channel}-{playback}` in its log, 2026-10-21).
     ///
-    /// The decision asks with the `Generic` profile and [`LIVE_PROFILE_EXTRA`]: with no profile PMS
+    /// The decision asks with the `Generic` profile and [`live_profile_extra`]: with no profile PMS
     /// answers 400 "unable to find a matching profile", and with the library's (whose direct-play
     /// profile names mkv/mp4 only) it decides a conversion — "No direct play video profile exists
     /// for protocol hls, with container mpegts" — and then refuses the session's own playlist
@@ -627,7 +650,7 @@ impl Client {
         let header = format!("X-Plex-Session-Identifier: {playback}");
         let q = QueryBuilder::new(live_decision_path(session, playback))
             .str("X-Plex-Client-Profile-Name", "Generic")
-            .str("X-Plex-Client-Profile-Extra", LIVE_PROFILE_EXTRA);
+            .str("X-Plex-Client-Profile-Extra", &live_profile_extra());
         let decision = self.get_json_with_headers(&self.playback_identity(q).build(), &[&header]);
         if let Some(play) = decision.as_ref().and_then(|d| live_part_of(session, d)) {
             return Some(play);
@@ -908,9 +931,30 @@ mod tests {
 
     #[test]
     fn the_live_profile_is_an_hls_target_that_leaves_generic_s_direct_play_alone() {
-        assert!(LIVE_PROFILE_EXTRA.starts_with("add-transcode-target(type=videoProfile&context=all&protocol=hls&container=mpegts&"));
-        assert!(!LIVE_PROFILE_EXTRA.contains("add-direct-play-profile"), "one replaces Generic's HLS direct play");
-        assert!(!LIVE_PROFILE_EXTRA.contains(char::is_whitespace));
+        let profile = live_profile_extra();
+        assert!(profile.starts_with("add-transcode-target(type=videoProfile&context=all&protocol=hls&container=mpegts&"));
+        assert!(!profile.contains("add-direct-play-profile"), "one replaces Generic's HLS direct play");
+        assert!(!profile.contains(char::is_whitespace));
+    }
+
+    #[test]
+    fn the_live_profile_bounds_every_audio_target_at_the_shared_ceiling() {
+        let profile = live_profile_extra();
+        let ceiling = plx_os::devcaps::AUDIO_RATE_CEILING;
+        for codec in ["aac", "ac3", "eac3"] {
+            assert!(
+                profile.contains(&format!(
+                    "+add-limitation(scope=videoAudioCodec&scopeName={codec}&type=upperBound&name=audio.samplingRate&value={ceiling}&replace=true)"
+                )),
+                "{codec} missing base rate bound: {profile}"
+            );
+            assert!(
+                profile.contains(&format!(
+                    "+add-limitation(scope=videoAudioCodec&scopeName={codec}&type=upperBound&name=audio.samplingRate&value={ceiling}&isRequired=true&onlyTranscodes=true)"
+                )),
+                "{codec} missing unstated-rate companion: {profile}"
+            );
+        }
     }
 
     #[test]
@@ -990,6 +1034,24 @@ mod tests {
             let play = live_part_of(&session(), &decided(facts)).unwrap();
             assert_eq!((play.width, play.height, play.channels), expected);
         }
+    }
+
+    /// PMS omits `Media.width`/`Media.height` on Live TV direct-play decisions whose stream lacks a
+    /// SAR while still carrying `width`/`height` on the video `Part.Stream` (observed on 5 of 7
+    /// channels on k6lp, webOS 5.6.2). `live_part_of` must fall back to the video stream so 720p
+    /// and 1080p channels do not declare 4K60 and fail Load with `num=601`.
+    #[test]
+    fn the_live_part_falls_back_to_video_stream_dimensions_when_media_omits_them() {
+        let key = format!("{}/client/index.m3u8", session().key);
+        let decided = page(format!(r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{
+            "videoCodec":"h264","audioCodec":"aac",
+            "Part":[{{"key":"{key}","Stream":[
+                {{"streamType":1,"codec":"h264","width":"1280","height":720}},
+                {{"streamType":2,"codec":"aac","channels":2}}
+            ]}}]
+        }}]}}]}}}}"#).as_bytes());
+        let play = live_part_of(&session(), &decided).unwrap();
+        assert_eq!((play.width, play.height), (1280, 720));
     }
 
     /// A decision may list a version it did not pick ahead of the one it did (PR #993 review): the

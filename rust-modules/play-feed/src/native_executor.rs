@@ -38,6 +38,18 @@ pub fn store_fed_totals(video: i64, audio: i64) {
     ATOT.store(audio, Ordering::Relaxed);
 }
 
+/// Set the demuxer's receiver passthrough mode for host FFmpeg integration tests.
+#[cfg(feature = "test-support")]
+pub fn set_receiver_plan_for_test(plan: &plx_playback_contract::feed::ReceiverAudioPlan) {
+    crate::ff::set_receiver_plan(plan);
+}
+
+/// HBR carrier chunk size in bytes for host FFmpeg integration tests.
+#[cfg(feature = "test-support")]
+pub fn hbr_carrier_bytes_for_test() -> usize {
+    crate::ff::receiver::CARRIER_BYTES
+}
+
 pub fn reset_fed_counters() {
     VTOT.store(0, Ordering::Relaxed);
     ATOT.store(0, Ordering::Relaxed);
@@ -1871,18 +1883,24 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
+        let clock_raw = shared.pres_fed.load(Ordering::Relaxed);
         let pres = eng.feed_pace.reference_at(
-            shared.pres_fed.load(Ordering::Relaxed),
+            clock_raw,
             crate::shared::vclock_ms(),
             shared.applied_rate_permille.load(Ordering::Relaxed),
         );
+        // A late first picture needs a full decode window before the clock can advance.
+        if es == 1 && key != 0 && VTOT.load(Ordering::Relaxed) == 0 {
+            eng.feed_pace.opening_video_pts = fp;
+        }
         if !eng.prime_play {
             let budget = if es == 1 {
                 MAX_FEED_AHEAD_NS
             } else {
                 MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
             };
-            if pres != PRES_NONE && fp - pres > budget {
+            let base = if es == 1 && clock_raw == 0 { pres.max(eng.feed_pace.opening_video_pts) } else { pres };
+            if base != PRES_NONE && fp - base > budget {
                 shared.dg_feed_state.store(4, Ordering::Relaxed); // waiting for a frame
                 break;
             }
@@ -3672,6 +3690,287 @@ mod receiver_open_tests {
         drop(eng);
         drop(prepared);
         crate::set_feed_audio(true);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn hbr_truehd_post_seek_first_audio_pts_matches_major_sync_chunk_and_anchors_prime() {
+        let _serial = plx_base::testlock::serial();
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        let mt = unsafe { MainThread::assume() };
+        TEST_SHARED.reset_session();
+        TEST_SHARED.pts_shift.store(0, Ordering::Relaxed);
+        TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+        TEST_SHARED
+            .applied_rate_permille
+            .store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
+
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            receiver_lease_refused_latch: 19,
+            receiver_seam_unavailable_latch: 20,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+        let mut hbr_open = dts_core_open();
+        hbr_open.audio_codec = "truehd".into();
+        hbr_open.audio_channels = 8;
+        hbr_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
+            output: "external_arc".into(),
+        };
+        hbr_open.feed_payload.pcm = None;
+        hbr_open.feed_payload.receiver = hbr_open.receiver.clone();
+
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(hbr_open),
+            None,
+            true,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("HbrTrueHd receiver open prepares cleanly");
+        let native_epoch = prepared.native_start.epoch();
+        crate::ff::receiver_carrier::active_carrier().arm_with_lease(native_epoch, None);
+        let mut aqv = aq::aq_new(64 * 1024);
+        let mut aqa = aq::aq_new(2 * 1024 * 1024);
+        let aqv_p: *mut aq::AuQueue = &mut *aqv;
+        let aqa_p: *mut aq::AuQueue = &mut *aqa;
+
+        struct MirrorMedia(&'static PhysicalShared);
+        impl plx_playback_contract::demux::DemuxMedia for MirrorMedia {
+            fn publish(&mut self, effect: plx_playback_contract::demux::DemuxEffect) {
+                if let plx_playback_contract::demux::DemuxEffect::FirstAudioPts(pts) = effect {
+                    self.0.first_audio_pts.store(pts, Ordering::Release);
+                }
+            }
+            fn record(&self, _line: &str) {}
+        }
+
+        // Simulate a seek epoch at 30 s where pre-major-sync TrueHD AUs arrive at T_0 = 30 s
+        // and the first major sync arrives at T_1 > seek_base_pts + PRIME_AUDIO_NS (also past
+        // the stale-ahead threshold relative to max_fed_video_pts).
+        let seek_base_pts = 30_000_000_000_i64;
+        let t0 = seek_base_pts;
+        let t1 = seek_base_pts + PRIME_AUDIO_NS + 10_000_000_000;
+
+        let mut packer = crate::ff::receiver::Mat::default();
+        let mut headroom = crate::ff::PreAudioHeadroom::default();
+        let mut media = MirrorMedia(&TEST_SHARED);
+        let gate = crate::ff::audio_push_gate(aqv_p, 0);
+
+        let non_sync = [0x00, 0x05, 0x00, 0x28, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+        for i in 0..10_i64 {
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut packer, &non_sync, t0 + i * 833_333, false)
+                    .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p,
+                    aqa_p,
+                    chunks,
+                    gate,
+                    &mut headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), i64::MIN);
+
+        let mut input =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts = t1;
+        while !input.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input[0], input[1]]) & 0xfff) * 2;
+            let (packet, rest) = input.split_at(size);
+            input = rest;
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut packer, packet, pts, false).unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p,
+                    aqa_p,
+                    chunks,
+                    gate,
+                    &mut headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+            pts += 833_333;
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), t1);
+
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(1, 1),
+            native_epoch,
+            stage: Stage::Streaming,
+            video_info_sent: true,
+            bound_at_frames: None,
+            placed_src: (0, 0),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: seek_base_pts,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts,
+            prime_play: true,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: true,
+            startup_first_play_done: false,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: Some(aqv),
+            aq_audio: Some(aqa),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: prepared.payload_c.clone(),
+            source: Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+            hbr_carrier: true,
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+        assert_eq!(
+            eng.audio_stale_dropped, 0,
+            "first emitted TrueHD chunk must be admitted via lead_in, not dropped as stale ahead"
+        );
+        assert_eq!(
+            eng.audio_start_fp,
+            Some(t1),
+            "feed_audio_lane must anchor audio_start_fp on the major-sync chunk's PTS"
+        );
+        assert_eq!(FED_AUDIO.with(|slot| slot.borrow().len()), 3);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 3);
+        let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        assert_eq!(audio_base, t1);
+        assert!(
+            eng.max_fed_audio_pts - audio_base < PRIME_AUDIO_NS,
+            "3 chunks (64 ms span) past T_1 must not falsely satisfy PRIME_AUDIO_NS"
+        );
+
+        // Repeat with a non-zero post-seek rebase shift (`pts_shift = -seek_base_pts`,
+        // `seek_base_pts = 0`): `opens` matches raw unshifted `pts == first_audio_pts` while
+        // `audio_start_fp` records the rebased `fp = t1 + shift`.
+        drain_aq(&mut eng);
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        crate::ff::receiver_carrier::active_carrier().disarm();
+        crate::ff::receiver_carrier::active_carrier().arm_with_lease(native_epoch, None);
+        TEST_SHARED.pts_shift.store(-seek_base_pts, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(i64::MIN, Ordering::Release);
+        eng.seek_base_pts = 0;
+        eng.max_fed_video_pts = 0;
+        eng.max_fed_audio_pts = 0;
+        eng.audio_start_fp = None;
+        eng.audio_stale_dropped = 0;
+        let mut rebased_packer = crate::ff::receiver::Mat::default();
+        let mut rebased_headroom = crate::ff::PreAudioHeadroom::default();
+        let aqv_p2: *mut aq::AuQueue = &mut **eng.aq_video.as_mut().unwrap();
+        let aqa_p2: *mut aq::AuQueue = &mut **eng.aq_audio.as_mut().unwrap();
+        let gate2 = crate::ff::audio_push_gate(aqv_p2, 0);
+        for i in 0..10_i64 {
+            let chunks = crate::ff::pack_receiver_hbr_truehd_packet(
+                &mut rebased_packer,
+                &non_sync,
+                t0 + i * 833_333,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p2,
+                    aqa_p2,
+                    chunks,
+                    gate2,
+                    &mut rebased_headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+        }
+        let mut input2 =
+            include_bytes!("../../../tests/fixtures/receiver-truehd-silence.thd").as_slice();
+        let mut pts2 = t1;
+        while !input2.is_empty() {
+            let size = usize::from(u16::from_be_bytes([input2[0], input2[1]]) & 0xfff) * 2;
+            let (packet, rest) = input2.split_at(size);
+            input2 = rest;
+            let chunks =
+                crate::ff::pack_receiver_hbr_truehd_packet(&mut rebased_packer, packet, pts2, false)
+                    .unwrap();
+            assert_eq!(
+                crate::ff::push_progressive_audio_chunks(
+                    aqv_p2,
+                    aqa_p2,
+                    chunks,
+                    gate2,
+                    &mut rebased_headroom,
+                    &mut media,
+                    || false,
+                ),
+                0
+            );
+            pts2 += 833_333;
+        }
+        assert_eq!(TEST_SHARED.first_audio_pts.load(Ordering::Acquire), t1);
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+        assert_eq!(eng.audio_stale_dropped, 0);
+        assert_eq!(eng.audio_start_fp, Some(t1 - seek_base_pts));
+        assert_eq!(FED_AUDIO.with(|slot| slot.borrow().len()), 3);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 3);
+        let rebased_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        assert_eq!(rebased_base, t1 - seek_base_pts);
+        assert!(eng.max_fed_audio_pts - rebased_base < PRIME_AUDIO_NS);
+
+        drain_aq(&mut eng);
+        crate::aq::aq_destroy(&mut **eng.aq_video.as_mut().unwrap());
+        crate::aq::aq_destroy(&mut **eng.aq_audio.as_mut().unwrap());
+        drop(eng);
+        crate::ff::receiver_carrier::active_carrier().disarm();
+        drop(prepared);
+        crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
         TEST_SHARED.reset_session();
     }
 }

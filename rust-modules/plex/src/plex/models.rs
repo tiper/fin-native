@@ -895,6 +895,12 @@ pub struct Stream {
     pub key: String,
     #[serde(default)]
     pub codec: String,
+    /// Video stream only: pixel dimensions as PMS reports them on the stream (present on Live TV
+    /// direct-play decisions even when `Media.width`/`Media.height` are omitted).
+    #[serde(default, deserialize_with = "de_i64")]
+    pub width: i64,
+    #[serde(default, deserialize_with = "de_i64")]
+    pub height: i64,
     /// `/decision` only: this lane's verdict — `"directplay"` | `"transcode"` | `"copy"`.
     /// [`MediaPart::video_forbids_copy`] is the playback reader; a library metadata body omits it.
     #[serde(default)]

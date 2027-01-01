@@ -225,7 +225,6 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
             media_index: 0,
             audio_stream_id: audio,
             subtitle_stream_id: 0,
-            client_subtitles: false,
             embedded_subtitle_stream_id: 0,
             offset: TranscodeOffset::Fresh,
         };

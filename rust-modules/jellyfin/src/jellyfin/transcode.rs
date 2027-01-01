@@ -171,7 +171,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     };
     let audio_index = audio.as_ref().map(|a| a.index);
 
-    let burn = super::translate::stream_index(spec.subtitle_stream_id).filter(|_| !spec.client_subtitles);
+    let burn = super::translate::stream_index(spec.subtitle_stream_id);
     let subtitle = burn.map(SubtitleDelivery::Burn).or(embed.map(SubtitleDelivery::Embed));
     let start_ticks = match spec.offset {
         TranscodeOffset::Fresh => 0,
@@ -335,7 +335,6 @@ mod tests {
             media_index: 0,
             audio_stream_id: 0,
             subtitle_stream_id: 0,
-            client_subtitles: false,
             embedded_subtitle_stream_id: 0,
             offset: TranscodeOffset::Fresh,
         }
@@ -457,7 +456,6 @@ mod tests {
         assert!(!p.copy_audio);
         assert_eq!(p.subtitle, Some(SubtitleDelivery::Burn(9)));
         assert_eq!(p.start_ticks, 90 * 10_000_000);
-        s.client_subtitles = true;
         s.subtitle_stream_id = 0;
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().subtitle, None);
     }
@@ -467,7 +465,6 @@ mod tests {
     #[test]
     fn a_remux_carries_the_track_the_app_draws_and_nothing_a_file_stands_in_for() {
         let mut s = spec(true, None);
-        s.client_subtitles = true;
         s.embedded_subtitle_stream_id = stream_id(9);
         let embed = |m: Metadata, s: &TranscodeSpec<'_>| plan(m, s, &device()).unwrap();
         let p = embed(item("h264", &[("aac", 2)]), &s);
