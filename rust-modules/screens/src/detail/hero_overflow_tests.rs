@@ -112,7 +112,7 @@ fn more_is_never_a_single_item_and_always_ends_the_round_buttons() {
                 delete: false,
                 play_trailer: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
-                trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
+                trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark, catalog: false,
             };
             let moved = under_more(s);
             let r = row(s);
@@ -195,7 +195,7 @@ fn delete_brings_the_more_button_and_keeps_at_most_two_round_actions() {
             delete: true,
             play_trailer: false,
             watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
-            trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark: PosterMark::None,
+            trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark: PosterMark::None, catalog: false,
         };
         let r = row(s);
         assert!(r.contains(&More), "{s:?}: Delete offered, so the … is there");

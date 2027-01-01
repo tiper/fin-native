@@ -3158,6 +3158,7 @@ mod tests {
                 genres: Vec::new(),
                 content_rating: None,
                 duration_ms: None,
+                page: Default::default(),
                 cover_art: None,
             })
         }

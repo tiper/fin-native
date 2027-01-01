@@ -2734,6 +2734,24 @@ class DiscoverFixture:
         # host of the absolute `coverArt` URLs a title's `Image[]` carries.
         self.art_base = "http://127.0.0.1"
 
+    def _catalog_cast(self, c):
+        """A catalog title's `Role[]`: four synthetic actors (closed-alphabet names, 24-hex
+        discover-style person ids and absolute headshot URLs on the mock), so the unified Detail's
+        Cast & Crew has a shelf to draw. Deterministic per title."""
+        out = []
+        for i in range(4):
+            h = hashlib.md5(f"catalog-cast-{c['hex']}-{i}".encode()).hexdigest()
+            out.append({"id": h[:24], "tag": "s" + h[:8], "role": "s" + h[8:16], "order": i, "type": "person",
+                        "key": f"/library/people/{h[:24]}",
+                        "thumb": f"{self.art_base}/_mock/art/{c['hex']}/cast-{i}.png"})
+        return out
+
+    def _catalog_crew(self, c, job):
+        """One synthetic `Director[]` entry for a catalog title (see `_catalog_cast`)."""
+        h = hashlib.md5(f"catalog-{job}-{c['hex']}".encode()).hexdigest()
+        return [{"id": h[:24], "tag": "s" + h[:8], "role": job.title(), "type": "person",
+                 "key": f"/library/people/{h[:24]}", "thumb": f"{self.art_base}/_mock/art/{c['hex']}/{job}.png"}]
+
     def by_hex(self, hx):
         return next((c for c in self.catalog if c["hex"] == hx), None)
 
@@ -2839,7 +2857,8 @@ class DiscoverFixture:
             if len(segs) == 3:
                 e = self._entry(c)
                 e.update({"contentRating": "PG-13", "duration": 6_000_000,
-                          "Genre": [{"tag": g} for g in c["genres"]]})
+                          "Genre": [{"tag": g} for g in c["genres"]],
+                          "Role": self._catalog_cast(c), "Director": self._catalog_crew(c, "director")})
                 images = self._cw_images(c)
                 if images is not None:
                     e["Image"] = images
@@ -2909,6 +2928,9 @@ class DiscoverFixture:
         """PNG bytes of a title's cover at `/_mock/art/<hex>/coverArt.png`, or None when the title has
         no cover (or is not a fixture title): what the absolute URL in its `Image[]` names."""
         c = self.by_hex(hx)
+        if c and (name.startswith("cast-") or name == "director.png") and name.endswith(".png"):
+            # a catalog title's synthetic headshots (`_catalog_cast`): a flat face per person
+            return flat_png(width or 240, height or 240, colour_for(hx + name))
         art = c.get("cw_art") if c else None
         if not art or art["discover"] != "cover" or name != "coverArt.png":
             return None

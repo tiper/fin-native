@@ -320,7 +320,7 @@ fn cell_rect(x: f32) -> Rect {
 /// out of the dim (`DrawFrame::leaves_out`): the page draws NOTHING of it, still or label plate,
 /// because the opener lift ([`draw_focused`]) is its only copy.
 #[allow(clippy::too_many_arguments)]
-pub fn draw(
+pub fn draw<'p>(
     p: Painter,
     d: &Detail,
     top: f32,
@@ -331,8 +331,9 @@ pub fn draw(
     left_out: impl Fn(usize) -> bool,
     lift: impl Fn(usize) -> TextLift,
     measure: &dyn plx_machine::machine::Measure,
-    meta: plx_data::metadata::MetadataView<'_>,
+    meta: impl Into<super::Page<'p>>,
 ) {
+    let meta: super::Page<'p> = meta.into();
     // read ONCE per strip: `season_loading` is two SeqCst loads, and the per-cell hook below must
     // stay a branch on this local
     let reloading = meta.season_loading();
@@ -376,7 +377,7 @@ pub fn draw_focused(
     dip: f32,
     lift: &TextLift,
     measure: &dyn plx_machine::machine::Measure,
-    meta: plx_data::metadata::MetadataView<'_>,
+    meta: super::Page<'_>,
 ) {
     let Some(episode) = d.episodes.get(index) else {
         return;

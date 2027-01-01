@@ -90,9 +90,39 @@ impl crate::registry::MetadataLike for TestHost {
     fn metadata<'a>(_cx: &Cx<'a, Self>) -> plx_data::metadata::MetadataView<'a> {
         test_store().view()
     }
+    fn catalog<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::catalog::CatalogView<'a>> {
+        // SAFETY: as `test_store`: the slot lives on the test's thread under `testlock::serial()`.
+        TEST_CATALOG.with(|cell| unsafe { (*cell.get()).as_ref() }).map(|c| c.view())
+    }
 }
 
-fn cx<'a>(measure: &'a dyn plx_machine::machine::Measure, elem: Option<u32>) -> Cx<'a, TestHost> {
+/// TEST ONLY: the catalog a catalog-page test publishes (`catalog_tests.rs`). `None` everywhere
+/// else, so a server page's test sees the host it always did.
+pub(super) struct TestCatalog {
+    pub hex: [u8; 12],
+    pub load: plx_data::catalog::Load,
+    pub tile: Option<plx_data::catalog::CatalogStatus>,
+    pub membership: plx_data::catalog::Membership,
+    pub art_server: Option<ServerId>,
+}
+
+impl TestCatalog {
+    fn view(&self) -> plx_data::catalog::CatalogView<'_> {
+        plx_data::catalog::CatalogView { hex: Some(self.hex), load: &self.load, tile: self.tile,
+            membership: self.membership, art_server: self.art_server }
+    }
+}
+
+thread_local! {
+    static TEST_CATALOG: std::cell::UnsafeCell<Option<TestCatalog>> = const { std::cell::UnsafeCell::new(None) };
+}
+
+/// Publish (or with `None`, retract) the catalog the test host answers `catalog` with.
+pub(super) fn set_test_catalog(catalog: Option<TestCatalog>) {
+    TEST_CATALOG.with(|cell| unsafe { *cell.get() = catalog });
+}
+
+pub(super) fn cx<'a>(measure: &'a dyn plx_machine::machine::Measure, elem: Option<u32>) -> Cx<'a, TestHost> {
     Cx {
         views: crate::registry::caption_fixture(),
         tick: Default::default(),
@@ -293,7 +323,7 @@ fn the_detail_damages_the_page_when_the_under_posters_setting_moved_under_a_cove
     clear();
 }
 
-fn clear() {
+pub(super) fn clear() {
     plx_data::metadata::set_current_for_test(test_store().state_mut(), None);
     // The *Also available* store outlives a page, so a test that seeded it hands the next one an
     // empty one — the addressed store cannot MIS-answer, but it can answer for an item a later
@@ -305,7 +335,7 @@ fn clear() {
     }, &plx_data::pms::registry_keys_for_test());
 }
 
-fn step(
+pub(super) fn step(
     screen: &mut DetailScreen,
     event: &ScreenEvent<TestHost>,
     focus: Option<u32>,
@@ -1433,6 +1463,7 @@ fn hero_focus_stays_in_place_when_also_available_lands() {
         trailer: false,
         alt: false,
         mark: PosterMark::None,
+        catalog: false,
     };
     let after = hero::HeroSet {
         watchlist: true,
@@ -1605,6 +1636,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
         trailer: false,
         alt: false,
         mark: PosterMark::InProgress,
+        catalog: false,
     };
     let index = hero::watch_index(set).unwrap();
     assert_eq!(hero::ctl_at(set, index - 1), Some(hero::HeroCtl::Watchlist));
@@ -6558,7 +6590,7 @@ fn a_late_clearlogo_still_replaces_the_text_fallback_after_card_reveal_expires()
         "once the clearLogo arrives it must replace the text fallback: {after:?}");
 
     let compact_after = plx_ui::draw_census::capture_runs(|| {
-        screen.draw_compact_title(plx_ui::Painter::recording(), &item, 0.0, &measure);
+        screen.draw_compact_title(plx_ui::Painter::recording(), &item, 0.0, &measure, test_store().view().into());
     });
     assert!(!compact_after.iter().any(|r| r.text == "Dune"),
         "compact title must also draw the resident clearLogo: {compact_after:?}");
@@ -6716,7 +6748,7 @@ fn draw_backdrop_keeps_hero_shade_active_over_opener_blur() {
     {
         let _d = backdrop::discover(without_blur.clone());
         let f = DrawFrame::new(&c, plx_ui::Painter::root());
-        screen.draw_backdrop(&f, Some(&item), preview, meta);
+        screen.draw_backdrop(&f, Some(&item), preview, meta.into());
     }
     assert_eq!(
         without_blur.borrow().paints.len(),
@@ -6729,7 +6761,7 @@ fn draw_backdrop_keeps_hero_shade_active_over_opener_blur() {
         let _d = backdrop::discover(with_blur.clone());
         let mut f = DrawFrame::new(&c, plx_ui::Painter::root());
         f.opener_blur = Some(OpenerBlur { tex: 42, w: 20.0, h: 30.0, dim: 0.48 });
-        screen.draw_backdrop(&f, Some(&item), preview, meta);
+        screen.draw_backdrop(&f, Some(&item), preview, meta.into());
     }
     assert!(
         with_blur.borrow().paints.len() > 1,

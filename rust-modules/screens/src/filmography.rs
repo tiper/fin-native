@@ -47,6 +47,18 @@ const PV_SETTLE: f32 = 0.180;
 const STRIP_INSET: f32 = 20.0;
 const TAB_GAP: f32 = widgets::STRIP_GAP_WIDE;
 
+/// The preview's poster, rendered by the person's server, or by `images` for a person opened from
+/// a catalog title's cast, which names no server (`UNSET`; its posters are absolute URLs a server's
+/// photo transcoder fetches, [`PersonLike::art_server`]). With neither, the frame draws without a
+/// poster: nothing is ever asked of `UNSET`.
+fn preview_art(sid: ServerId, thumb: &str, images: Option<ServerId>) -> widgets::Art<'_> {
+    let res = (PV.w as c_int, PV.h as c_int);
+    match Some(sid).filter(|s| s.is_set()).or(images) {
+        Some(sid) => widgets::Art::Thumb { sid: sid.raw(), key: thumb, res },
+        None => widgets::Art::Thumb { sid: sid.raw(), key: "", res },
+    }
+}
+
 const TAB_GROUP: GroupId = GroupId(0);
 const LIST_GROUP: GroupId = GroupId(1);
 const FIRST_ELEM: u32 = 0x1000;
@@ -686,7 +698,7 @@ impl FilmographyScreen {
         self.table.draw_page(p, frame, measure);
     }
 
-    fn draw_content<H: ContentLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
+    fn draw_content<H: ContentLike + PersonLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         let p = f
             .painter
             .translate((1.0 - f.page_alpha) * SCR_W, 0.0)
@@ -752,11 +764,7 @@ impl FilmographyScreen {
             widgets::card(
                 p.alpha(self.pv_fade.alpha()),
                 preview,
-                widgets::Art::Thumb {
-                    sid: self.sid.raw(),
-                    key: thumb,
-                    res: (PV.w as c_int, PV.h as c_int),
-                },
+                preview_art(self.sid, thumb, H::art_server(f.cx)),
                 theme::CARD_RING_RAD,
                 false,
                 1.0,
@@ -1160,6 +1168,7 @@ pub(crate) mod tests {
     }
     impl PersonLike for FilmographyHost {
         fn person<'a>(cx: &Cx<'a, Self>) -> plx_data::person::PersonView<'a> { cx.views }
+        fn art_server(_: &Cx<'_, Self>) -> Option<ServerId> { crate::registry::art_spy::ART_SERVER.with(|a| a.get()) }
     }
 
     fn dept(title: &str, rows: Vec<Credit>) -> Department {
@@ -1212,6 +1221,45 @@ pub(crate) mod tests {
         s.sync_keys();
         s.sync_rows(0, false);
         s
+    }
+
+    /// **The preview poster of a person opened from a catalog title's cast goes through the art
+    /// server** (#1952 review), as the Person page's headshot does: the page names no server
+    /// (`UNSET`) and the poster is an absolute URL. With none reachable the frame asks for no poster;
+    /// a person opened from a server's credit keeps its own. Nothing is ever asked of `UNSET`.
+    #[test]
+    fn a_catalog_persons_preview_poster_is_fetched_through_the_art_server() {
+        use crate::registry::art_spy::{ArtSpy, ART_SERVER, PROBED};
+        let _serial = plx_base::testlock::serial();
+        plx_ui::tex::install(&ArtSpy);
+        plx_ui::tex::reset_for_test(64 << 20);
+        const POSTER: &str = "https://image.example/poster.jpg";
+        let (art, own) = (ServerId::from_raw(3), ServerId::from_raw(5));
+        for (origin, server, expect) in [
+            (ServerId::UNSET, Some(art), Some(art)),
+            (ServerId::UNSET, None, None),
+            (own, Some(art), Some(own)),
+        ] {
+            ART_SERVER.with(|a| a.set(server));
+            PROBED.with(|p| p.borrow_mut().clear());
+            let mut s = screen(9, &_serial);
+            s.sid = origin;
+            s.model[0].rows[0].thumb = POSTER.into();
+            s.preview = Some(("Actor".to_string(), "catalog-Film 0".to_string()));
+            let measure = FixtureMeasure;
+            let context = cx(&measure, None);
+            let mut frame = plx_ui::screen::DrawFrame::new(&context, plx_ui::Painter::root());
+            plx_gfx::gfx::without_frame_clear(|| Screen::<FilmographyHost>::draw(&mut s, &mut frame));
+            let poster: Vec<u16> = PROBED.with(|p| p.borrow().iter().filter(|(_, path)| path == POSTER).map(|(srv, _)| *srv).collect());
+            match expect {
+                Some(sid) => assert!(!poster.is_empty() && poster.iter().all(|&srv| srv == sid.raw()),
+                    "{origin:?} / {server:?}: the poster is asked of {sid:?}, got {poster:?}"),
+                None => assert!(poster.is_empty(), "{server:?}: no server, no poster asked for, got {poster:?}"),
+            }
+            assert!(PROBED.with(|p| p.borrow().iter().all(|(srv, path)| *srv != ServerId::UNSET.raw() || path.is_empty())),
+                "an image asked of UNSET: {:?}", PROBED.with(|p| p.borrow().clone()));
+        }
+        ART_SERVER.with(|a| a.set(None));
     }
 
     #[test]

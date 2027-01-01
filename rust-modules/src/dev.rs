@@ -473,9 +473,11 @@ pub(crate) enum WatchPartyStep {
 }
 
 #[cfg(any(test, feature = "devtriggers"))]
-pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, name: Option<&str>) -> WatchPartyStep {
+pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, session: Option<&plx_plex::plex::session::Session>) -> WatchPartyStep {
     use plx_owp::party::Request;
-    let Some(name) = name.filter(|name| !name.is_empty()) else { return WatchPartyStep::Wait };
+    let Some(name) = session.and_then(|session| crate::app::watch_party_ui::seat_name(session, None)) else {
+        return WatchPartyStep::Wait;
+    };
     let Some(base) = relay.filter(|base| !base.is_empty()) else {
         return WatchPartyStep::Refuse("it needs /tmp/plxnative-owprelay: a developer build never reaches the public relays");
     };
@@ -489,7 +491,7 @@ pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, name: Option<
             return WatchPartyStep::Refuse("the command is create, join <code>, leave, accept or decline")
         }
     };
-    WatchPartyStep::Call { name: name.to_owned(), base: base.to_owned(), request }
+    WatchPartyStep::Call { name, base: base.to_owned(), request }
 }
 
 #[cfg(feature = "devtriggers")]
@@ -506,8 +508,8 @@ pub(crate) fn watch_party_trigger(party: &mut crate::app::watch_party::WatchPart
     let Some(command) = plx_base::devtrig::read("owp") else { return };
     let verb = command.split_whitespace().next().unwrap_or_default().to_owned();
     let relay = plx_base::devtrig::read("owprelay");
-    let name = plx_plex::plex::session::peek_settled().map(|session| session.user.title.clone());
-    match watch_party_step(&command, relay.as_deref(), name.as_deref()) {
+    let session = plx_plex::plex::session::peek_settled();
+    match watch_party_step(&command, relay.as_deref(), session.as_deref()) {
         WatchPartyStep::Wait => {}
         WatchPartyStep::Refuse(why) => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
@@ -1549,17 +1551,36 @@ mod tests {
         assert!(super::DIAG.contains(&"plxnative-update-feed"));
     }
 
-    #[test]
-    fn the_owp_trigger_never_reaches_the_public_relays() {
-        for relay in [None, Some("")] {
-            assert!(matches!(super::watch_party_step("create", relay, Some("Ann")), super::WatchPartyStep::Refuse(_)));
+    fn owp_session(title: &str, admin: &str) -> plx_plex::plex::session::Session {
+        use plx_plex::plex::session::{HomeUserRef, Session, UserRef};
+        Session {
+            account_token: "account".to_owned(),
+            user: UserRef { title: title.to_owned(), ..UserRef::default() },
+            home_users: vec![HomeUserRef { title: admin.to_owned(), admin: true, ..HomeUserRef::default() }],
+            ..Session::default()
         }
     }
 
     #[test]
-    fn the_owp_trigger_waits_for_a_seated_profile() {
-        for name in [None, Some("")] {
-            assert_eq!(super::watch_party_step("create", Some("http://192.0.2.1:8080"), name), super::WatchPartyStep::Wait);
+    fn the_owp_trigger_never_reaches_the_public_relays() {
+        for relay in [None, Some("")] {
+            assert!(matches!(super::watch_party_step("create", relay, Some(&owp_session("Ann", ""))), super::WatchPartyStep::Refuse(_)));
+        }
+    }
+
+    #[test]
+    fn the_owp_trigger_waits_for_a_signed_in_session() {
+        let signed_out = plx_plex::plex::session::Session::default();
+        for session in [None, Some(&signed_out)] {
+            assert_eq!(super::watch_party_step("create", Some("http://192.0.2.1:8080"), session), super::WatchPartyStep::Wait);
+        }
+    }
+
+    #[test]
+    fn the_owp_trigger_names_the_viewer_as_the_page_does() {
+        for (title, admin, expected) in [("Ann", "Gleb", "Ann"), ("", "Gleb", "Gleb"), ("", "", "Plyn")] {
+            let step = super::watch_party_step("create", Some("http://192.0.2.1:8080"), Some(&owp_session(title, admin)));
+            assert!(matches!(&step, super::WatchPartyStep::Call { name, .. } if name == expected), "{step:?}");
         }
     }
 
@@ -1567,7 +1588,8 @@ mod tests {
     fn the_owp_trigger_reads_every_command() {
         use plx_owp::party::Request;
         let base = Some("http://192.0.2.1:8080");
-        let request = |command: &str| match super::watch_party_step(command, base, Some("Ann")) {
+        let ann = owp_session("Ann", "");
+        let request = |command: &str| match super::watch_party_step(command, base, Some(&ann)) {
             super::WatchPartyStep::Call { request, .. } => Some(request),
             super::WatchPartyStep::Wait
             | super::WatchPartyStep::Refuse(_)
@@ -1578,7 +1600,7 @@ mod tests {
         assert_eq!(request("join K7M-Q2X"), Some(Request::Join { code: "K7M-Q2X".to_owned(), create: false }));
         assert_eq!(request("join "), None);
         assert_eq!(request("end"), None);
-        let step = |command: &str| super::watch_party_step(command, base, Some("Ann"));
+        let step = |command: &str| super::watch_party_step(command, base, Some(&ann));
         assert_eq!(step("accept"), super::WatchPartyStep::InRoom(Request::AcceptMismatch));
         assert_eq!(step("decline"), super::WatchPartyStep::InRoom(Request::DeclineMismatch));
         assert!(matches!(step("watch"), super::WatchPartyStep::Refuse(why) if why.contains("leave, accept or decline")), "the page watches now");
