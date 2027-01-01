@@ -77,8 +77,9 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   before each conversion unless an answer that allows everything is a few minutes old (`RECENT_CONFIG`). A play with a
   quality rung saved (not a channel, nor under Force Direct Play) asks first (`route/plan/finnative.rs` `settle_quality`):
   where no rung can be made it runs as Original, and the session keeps that (`play_quality`) whatever the policy becomes
-  meanwhile. The More menu's Quality row still names the saved rung. A film that needs its picture encoded is refused in
-  the server's words (`transcode::copy_refusal`), which the failure read-out quotes.
+  meanwhile. The More menu's Quality row still names the saved rung. A film that needs its picture encoded is refused
+  with the app's own sentence, in English (`transcode::copy_refusal`), which the failure read-out quotes as the server's
+  beside *Try again* (`PlaybackFailure::refusal_may_lift`).
 - Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
   Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
   session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted

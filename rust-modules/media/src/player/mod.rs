@@ -1233,7 +1233,7 @@ pub fn failure_actions(failure: &PlaybackFailure, live: LiveOffers) -> Vec<Failu
                 if disabled && !transient {
                     v.push(A::PlayAutomatically);
                 }
-                if transient {
+                if transient || failure.refusal_may_lift() {
                     v.push(A::TryAgain);
                 }
                 // A rung is a request for the server to convert: on a composition nothing can convert for, the ladder is

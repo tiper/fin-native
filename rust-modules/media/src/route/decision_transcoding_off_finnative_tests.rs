@@ -77,3 +77,42 @@ fn a_play_settles_its_quality_once() {
     assert_eq!(settled(Quality::Auto, DirectPlayMode::Auto, false), (false, Quality::Auto));
     assert_eq!(settled(Quality::P720, DirectPlayMode::Forced, false), (false, Quality::P720));
 }
+
+/// A rung picked while the film plays as Original is saved, and the film plays on as it is: no reload,
+/// and a later subtitle or audio pick still keeps the remux.
+#[test]
+fn a_rung_picked_during_the_play_leaves_it_original() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    restore_quality(Quality::Original);
+    ps.cur_rk = "rk-1".into();
+    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    assert!(set_quality(&mut ps, Quality::P720));
+    assert_eq!((quality(), play_quality(&ps, quality())), (Quality::P720, Quality::Original));
+    assert!(enhancement_quality(&ps) && ps.cur_contract.ceiling.is_none());
+    assert!(PLAYER_CONTROL.lock().unwrap().pending_user.is_none(), "nothing to rebuild");
+    assert!(set_quality(&mut ps, Quality::Auto));
+    assert_eq!(play_quality(&ps, quality()), Quality::Auto);
+    restore_quality(Quality::Original);
+    reset_player_control_for_test(&ps);
+}
+
+/// The one server refusal that offers *Try again*, since the owner may have lifted it, and no rung.
+#[test]
+fn a_refusal_the_owner_can_lift_offers_to_try_again() {
+    use crate::player::{failure_actions, failure_for_test, FailureAction, LiveOffers};
+    let request = PlaybackRequest {
+        sid: plx_plex::plex::ServerId::UNSET, rk: "rk-1".into(), part: String::new(), vcodec: String::new(), acodec: String::new(),
+        title: String::new(), ctx: String::new(), preview: false, live: None, version: None, show_rk: String::new(), adopted_play_queue: None,
+    };
+    let live = LiveOffers { repair_idle: false, tracks_available: false, versions_available: false };
+    let _g = plx_base::testlock::serial();
+    let mut ps = PlaybackSession { request: Some(request), ..PlaybackSession::IDLE };
+    let codes = DecisionCodes { general: Some(2000), transcode: None };
+    let refused = Plan { verdict: Some(PlayVerdict::Server("refused".into(), codes)), part_id: 1, ..Default::default() };
+    super::super::test_support::apply_plan(&mut ps, refused, "rk-1");
+    assert!(!failure_for_test(&ps).refusal_may_lift(), "Plex answers the same");
+    let _copied = plx_plex::plex::VideoOnlyCopied::new();
+    assert_eq!(failure_actions(&failure_for_test(&ps), live), [FailureAction::TryAgain, FailureAction::Back]);
+    reset_player_control_for_test(&ps);
+}

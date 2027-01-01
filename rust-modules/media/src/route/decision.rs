@@ -437,7 +437,7 @@ pub struct PlaybackSession {
     /// first play and on a plan that never resolved, which resolves to no client at all rather than
     /// to slot 0.
     cur_sid: ServerId,
-    /// See [`play_quality`]; installed by `apply_plan`, cleared by a quality pick ([`set_quality`]).
+    /// See [`play_quality`]; installed by `apply_plan`, settled again by a quality pick ([`set_quality`]).
     rung_dropped: bool,
     /// current audio track carried by any TRANSCODE of the current item, and — on the Original
     /// family — the direct-played/remuxed track's own facts (codec, channels, loudness capability,
@@ -11231,12 +11231,20 @@ pub fn set_quality(ps: &mut PlaybackSession, q: Quality) -> bool {
     let unchanged = q == quality();
     // Hold the explicit user-staging phase across persistence, Session projection changes and
     // pending-action publication. Re-selecting the current row remains a true no-op.
-    let _edit = (!unchanged).then(|| begin_user_quality_boundary(q));
-    let q = persist_quality_choice(q);
+    // A rung no server will make is saved for later plays, and this one runs as Original.
+    let played = starting_quality(q);
+    let rung_dropped = played != q;
+    let plays_on = rung_dropped && play_quality(ps, quality()) == played;
+    let _edit = (!unchanged && !plays_on).then(|| begin_user_quality_boundary(played));
+    persist_quality_choice(q);
     if unchanged {
         return true;
     }
-    ps.rung_dropped = false;
+    ps.rung_dropped = rung_dropped;
+    if plays_on {
+        return true;
+    }
+    let q = played;
     if original_recovery_pending() {
         // The current Load has not produced a frame yet. Mutating its declaration or publishing
         // another encoder now would invalidate PendingOriginal's exact rollback identities. The
