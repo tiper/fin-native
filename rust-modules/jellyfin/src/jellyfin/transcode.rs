@@ -210,10 +210,17 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     // only audio stream, because the player reads the first one as the stream's audio.
     part.decision = "transcode".into();
     part.container = "mkv".into();
-    part.stream = video
-        .map(|v| arriving(v, copy_video, VIDEO_TARGET))
+    // A source that lists no streams still arrives as the targets where the server may encode, so
+    // the decision declares them; where it may not, the server copies an unknown codec.
+    let unlisted = video.is_none() && audio.is_none();
+    let declared = |s: Option<Stream>, kind, copied, target: &str, encodes| match s {
+        Some(s) => Some(arriving(s, copied, target)),
+        None if unlisted && encodes => Some(arriving(Stream { stream_type: kind, ..Default::default() }, false, target)),
+        None => None,
+    };
+    part.stream = declared(video, 1, copy_video, VIDEO_TARGET, dev.encoders.video)
         .into_iter()
-        .chain(audio.map(|a| arriving(a, copy_audio, dev.audio_target)))
+        .chain(declared(audio, 2, copy_audio, dev.audio_target, dev.encoders.audio))
         .collect();
     media.container = "mkv".into();
 
@@ -393,6 +400,30 @@ pub(crate) mod tests {
         );
         assert_eq!(p.media_source_id, "ms1");
         assert_eq!(p.decision.metadata[0].media[0].part[0].decision, "transcode");
+    }
+
+    /// A source that lists no streams (an RTP `.strm`) is still encoded to the targets the query
+    /// names, so the decision declares them and the Load describes what arrives, not a default.
+    #[test]
+    fn a_source_without_streams_is_declared_as_the_targets() {
+        let mut m = item("hevc", &[]);
+        m.media[0].part[0].stream.clear();
+        let p = plan(m, &spec(false, None), &device()).unwrap();
+        assert_eq!(
+            codecs(&p),
+            [(1, "h264".into(), "transcode".into()), (2, "ac3".into(), "transcode".into())]
+        );
+    }
+
+    /// Where the server may not encode, it copies the unknown source: nothing is claimed for it.
+    #[test]
+    fn a_source_without_streams_is_not_declared_where_the_server_copies() {
+        let mut m = item("hevc", &[]);
+        m.media[0].part[0].stream.clear();
+        let mut dev = device();
+        dev.encoders = Encoders { video: false, audio: false };
+        let p = plan(m, &spec(false, None), &dev).unwrap();
+        assert!(codecs(&p).is_empty());
     }
 
     /// The version asked for by its position (`mediaIndex`) is the one transcoded, every time it

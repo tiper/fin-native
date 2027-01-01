@@ -1411,6 +1411,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--audio2-codec", default="ac3",
                     help="the codec of every item's second audio track (truehd: a track the TV cannot play, so picking it converts)")
     ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
+    ap.add_argument("--no-streams", action="store_true",
+                    help="every library video lists no MediaStreams, as an RTP .strm does (use with --transcode-reasons)")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
     ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
@@ -1432,6 +1434,11 @@ def main(argv: list[str] | None = None) -> int:
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
                        a.token_device, a.utc_offset, a.playback_error, a.titles, a.server_version, a.favorite_collections,
                        not a.no_video_transcoding, a.home_videos, a.music_videos)
+    if a.no_streams:
+        for item in mock.lib.items.values():
+            item["MediaStreams"] = []
+            for source in item.get("MediaSources", []):
+                source["MediaStreams"] = []
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:
