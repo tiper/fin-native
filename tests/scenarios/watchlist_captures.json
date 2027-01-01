@@ -200,7 +200,7 @@
    "keys": [
     "press:watchlist.grid.card.7"
    ],
-   "expect_focus": "catalog.primary"
+   "expect_focus": "detail.hero.watchlist"
   },
   {
    "file": "w6/detail-offline.png",
