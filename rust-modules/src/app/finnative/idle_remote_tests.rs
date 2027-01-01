@@ -22,7 +22,7 @@ fn a_phones_transport_key_reaches_the_film_under_the_idle_art() {
     let _serial = plx_base::testlock::serial();
 
     let covers = [|| Idle::Showing(0, Default::default()), || Idle::Dark(600_000)];
-    let keys = [("play", Action::Play, true), ("pause", Action::Pause, true), ("stop", Action::Stop, true), ("down", Action::Down, false)];
+    let keys = [("play", Action::Play, true), ("pause", Action::Pause, true), ("end", Action::Stop, true), ("down", Action::Down, false)];
     for (token, action, reaches) in keys {
         for cover in covers {
             let mut app = app();
