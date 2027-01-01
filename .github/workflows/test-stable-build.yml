@@ -12,7 +12,7 @@ jobs:
   build:
     uses: ./.github/workflows/build-package.yml
     with:
-      ref: 6e829bac04ea10423213d2b6089dfcd78cae2e7f
+      ref: 8a031a5c602a8ee1f77c087dce1ecd3f6ca2f0b9
       flavor: stable
       telemetry: none
       artifact: stable-test-build
