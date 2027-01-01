@@ -7,12 +7,13 @@
 //! * `Play` (`PlayNow`) starts the first item named where Resume would, as a launch link does
 //!   (`plx_os::tv::launch`): the link waits for a signed-in Home and ends any playback first.
 //!   The other play commands (next, last, shuffle, instant mix) need a queue and are not taken.
-//! * `Playstate` (pause, unpause, play/pause, stop, rewind, fast-forward) and the navigation
+//! * `Playstate` (pause, unpause, play/pause, rewind, fast-forward) and the navigation
 //!   `GeneralCommand`s (the arrows, pages, select, back, text) become presses of the remote's keys, in the
-//!   remote FIFO's alphabet, which the app takes from [`take_keys`] each frame. A seek to a
+//!   remote FIFO's alphabet, which the app takes from [`take_keys`] each frame. A stop, a seek to a
 //!   position, the next and previous item and a track change (`SetAudioStreamIndex`,
-//!   `SetSubtitleStreamIndex`) have no key: they are the tokens `seek:<ms>`, `next`, `prev`,
-//!   `audio:<id>` and `sub:<id>`, which `app::finnative::remote_playback` performs.
+//!   `SetSubtitleStreamIndex`) are not keys, which a menu over the player would take: they are the
+//!   tokens `end`, `seek:<ms>`, `next`, `prev`, `audio:<id>` and `sub:<id>`, which
+//!   `app::finnative::remote_playback` performs.
 //!
 //! Settings > Playback > Remote control decides whether any of it happens ([`allow`]). Off, the
 //! server is told this client takes no commands, which drops it from every cast list, and a
@@ -90,7 +91,7 @@ fn parse(kind: &str, data: &serde_json::Value) -> Option<Command> {
             "Pause" => key("pause"),
             "Unpause" => key("play"),
             "PlayPause" => key("playpause"),
-            "Stop" => key("stop"),
+            "Stop" => key("end"),
             "Seek" => {
                 let ticks = data["SeekPositionTicks"].as_i64().filter(|t| *t >= 0)?;
                 key(&format!("seek:{}", ticks_to_ms(Some(ticks))))
@@ -201,7 +202,7 @@ mod tests {
         assert_eq!(msg("Playstate", r#"{"Command":"Pause"}"#), key("pause"));
         assert_eq!(msg("Playstate", r#"{"Command":"Unpause"}"#), key("play"));
         assert_eq!(msg("Playstate", r#"{"Command":"PlayPause"}"#), key("playpause"));
-        assert_eq!(msg("Playstate", r#"{"Command":"Stop"}"#), key("stop"));
+        assert_eq!(msg("Playstate", r#"{"Command":"Stop"}"#), key("end"));
         assert_eq!(msg("Playstate", r#"{"Command":"FastForward"}"#), key("ff"));
         assert_eq!(msg("Playstate", r#"{"Command":"Seek","SeekPositionTicks":12345678}"#), key("seek:1234"));
         assert_eq!(msg("Playstate", r#"{"Command":"Seek"}"#), None);
