@@ -281,6 +281,12 @@ pub fn person_run(&mut self, cmd: person::PersonCmd, input: &crate::person::Pers
         self.subtitle_search.view()
     }
 
+    /// The catalog page's read (`crate::catalog::CatalogView`): the open title's record and load,
+    /// and the Watchlist's word on it (membership, tile status, the art server).
+    pub fn catalog_view(&self) -> crate::catalog::CatalogView<'_> {
+        self.catalog.view(&self.watchlist)
+    }
+
     /// Pump the Person store; `keys` is the registry's answer as of this call. It does NOT start the
     /// requests it emitted: a caller that returns without [`Stores::take_jobs_of`] and handing the
     /// jobs to a runner has stranded the page's fetches. The one production caller is

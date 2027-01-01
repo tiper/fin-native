@@ -9,6 +9,7 @@
 //! because the log scrubber treats `{:?}` of a page record as the screen's concern, so callers
 //! must not format it into the event log.
 
+use crate::metadata::Detail;
 use crate::watchlist::model::Kind;
 use crate::watchlist::WatchlistAuth;
 
@@ -57,7 +58,7 @@ impl CatalogStatus {
 }
 
 /// The loaded record. Strings are empty, not optional, when the service sent none.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct CatalogRecord {
     pub title: String,
     pub year: Option<i32>,
@@ -70,6 +71,33 @@ pub struct CatalogRecord {
     /// `originallyAvailableAt` as `YYYY-MM-DD`.
     pub release_date: Option<String>,
     pub status: CatalogStatus,
+    /// The rest of the answer the Detail page draws: art, clearLogo, credits, scores, copy lines.
+    pub page: plx_plex::plex::watchlist::CatalogPage,
+    pub content_rating: Option<String>,
+    pub duration_ms: Option<i64>,
+    /// The record as the Detail page reads every item ([`catalog_detail`]), built once when the read
+    /// lands. A pure function of the fields above and the title's id, so it takes no part in
+    /// equality or in `Debug`.
+    pub detail: Detail,
+}
+
+impl PartialEq for CatalogRecord {
+    /// Every field the record was read from; [`CatalogRecord::detail`] is derived from them.
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title && self.year == other.year && self.kind == other.kind
+            && self.summary == other.summary && self.genres == other.genres && self.art_url == other.art_url
+            && self.release_date == other.release_date && self.status == other.status && self.page == other.page
+            && self.content_rating == other.content_rating && self.duration_ms == other.duration_ms
+    }
+}
+
+impl std::fmt::Debug for CatalogRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogRecord")
+            .field("title", &self.title).field("year", &self.year).field("kind", &self.kind)
+            .field("status", &self.status).field("release_date", &self.release_date)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Where the page's fetch stands.
@@ -82,6 +110,52 @@ pub enum Load {
     /// plex.tv could not be reached (or there is no account credential). The page says so; it
     /// reads again on resume or when uncovered (`Bridge::catalog_reread`), there is no control.
     Unreachable,
+}
+
+/// **What the Detail page of a title no server holds reads, for one frame** (discussion #1659): the
+/// catalog store's record for the title it is about, the title's status and membership as the
+/// Watchlist says them, and the server that renders its images. Borrowed from the two stores'
+/// owner, as `MetadataView` is; the page never names a store.
+#[derive(Clone, Copy)]
+pub struct CatalogView<'a> {
+    pub hex: Option<[u8; 12]>,
+    pub load: &'a Load,
+    /// The title's status as its tile on the Watchlist says it, when the list holds it; the record's
+    /// own date rule otherwise ([`CatalogStatus::of_tile`]).
+    pub tile: Option<CatalogStatus>,
+    pub membership: Membership,
+    /// The reachable server whose photo transcoder fetches the record's images (the Watchlist's
+    /// `art_server`: current, then owned, then roster order); `None` draws the neutral ground.
+    pub art_server: Option<plx_plex::plex::ServerId>,
+}
+
+impl<'a> CatalogView<'a> {
+    /// The loaded record of the title this view is about, once its read has landed: what the About
+    /// sheet over a catalog page reads, as the Collection's reads `collection::current()`.
+    pub fn current(&self) -> Option<&'a CatalogRecord> {
+        self.hex.as_ref().and_then(|hex| self.record(hex))
+    }
+
+    /// The loaded record of `hex`, if this view is about that title and its read has landed.
+    pub fn record(&self, hex: &[u8; 12]) -> Option<&'a CatalogRecord> {
+        match self.load {
+            Load::Loaded(record) if self.hex.as_ref() == Some(hex) => Some(record),
+            _ => None,
+        }
+    }
+
+    /// Has the read of `hex` settled without a record (the service has no such title, or plex.tv
+    /// could not be reached)?
+    pub fn settled_empty(&self, hex: &[u8; 12]) -> bool {
+        self.hex.as_ref() == Some(hex) && matches!(self.load, Load::NotFound | Load::Unreachable)
+    }
+
+    /// The status line of `hex`: the Watchlist tile's word for it when the list holds it, else the
+    /// record's date rule.
+    pub fn status(&self, hex: &[u8; 12]) -> CatalogStatus {
+        let Some(record) = self.record(hex) else { return CatalogStatus::None };
+        self.tile.unwrap_or(record.status)
+    }
 }
 
 /// Everything the store asks of the outside world. Production is [`LiveCatalogIo`].
@@ -109,7 +183,7 @@ pub fn record_of(item: &CatalogItem, today: Option<&str>) -> CatalogRecord {
         (Some(_), _) => CatalogStatus::NotOnAnyServer,
         (None, _) => CatalogStatus::None,
     };
-    CatalogRecord {
+    let mut record = CatalogRecord {
         title: w.title.clone().unwrap_or_default(),
         year: w.year,
         kind: if w.kind == Some(WatchKind::Show) { Kind::Show } else { Kind::Movie },
@@ -118,6 +192,71 @@ pub fn record_of(item: &CatalogItem, today: Option<&str>) -> CatalogRecord {
         art_url: w.thumb.clone().unwrap_or_default(),
         release_date,
         status,
+        page: item.page.clone(),
+        content_rating: item.content_rating.clone(),
+        duration_ms: item.duration_ms,
+        detail: Detail::default(),
+    };
+    record.detail = catalog_detail(&w.hex, &w.guid, &record);
+    record
+}
+
+/// **A title no server holds, as the Detail page reads every item** (discussion #1659): the
+/// record's copy, art and credits in a [`Detail`], so the hero, the facts line, the ratings, the
+/// people block and the Cast & Crew shelf read it the way they read a server's item.
+///
+/// It names no server: `sid` is [`ServerId::UNSET`](plx_plex::plex::ServerId::UNSET) and `rk` is
+/// the title's 24-digit discover id, which no server's numeric rating key can equal, so nothing
+/// that addresses a server item by `(sid, rk)` can mistake it for one. It has no file (`part` is
+/// empty), no seasons, episodes, extras, Related or collection, and no watch state. Its images are
+/// the service's absolute URLs, which the page renders through a reachable server's photo
+/// transcoder (`CatalogView::art_server`), never through `sid`.
+pub fn catalog_detail(hex: &str, guid: &str, record: &CatalogRecord) -> Detail {
+    let page = &record.page;
+    let is_show = record.kind == Kind::Show;
+    let guid = if guid.starts_with("plex://") {
+        guid.to_owned()
+    } else {
+        format!("plex://{}/{hex}", if is_show { "show" } else { "movie" })
+    };
+    // The record's credits as the tags a server item's arrive as, so the cast, the "Directed by"
+    // names and the crew fold are the server item's own (`metadata::cast_of`, `dedup_tags`,
+    // `crew_of`). The discover person id is plex.tv's person guid, a server tag's `tagKey`.
+    let tags = |credits: &[plx_plex::plex::watchlist::CatalogCredit]| -> Vec<plx_plex::plex::Tag> {
+        credits
+            .iter()
+            .map(|c| plx_plex::plex::Tag {
+                tag: c.name.clone(),
+                role: c.role.clone(),
+                thumb: c.thumb.clone(),
+                tag_key: c.id.clone(),
+                ..Default::default()
+            })
+            .collect()
+    };
+    let (cast, directors, writers) = (tags(&page.cast), tags(&page.directors), tags(&page.writers));
+    Detail {
+        sid: plx_plex::plex::ServerId::UNSET,
+        rk: hex.to_owned(),
+        guid,
+        is_show,
+        kind: if is_show { "show" } else { "movie" }.to_owned(),
+        title: record.title.clone(),
+        logo: page.logo.clone(),
+        year: record.year.map_or(0, i64::from),
+        rating: record.content_rating.clone().unwrap_or_default(),
+        summary: record.summary.clone(),
+        tagline: page.tagline.clone().unwrap_or_default(),
+        aired: record.release_date.clone().unwrap_or_default(),
+        dur_ms: record.duration_ms.unwrap_or(0),
+        art: page.art.clone().unwrap_or_else(|| record.art_url.clone()),
+        thumb: record.art_url.clone(),
+        genres: record.genres.clone(),
+        cast: crate::metadata::cast_of(&cast),
+        directors: crate::metadata::dedup_tags(&directors),
+        crew: crate::metadata::crew_of(&directors, &writers),
+        ratings: crate::metadata::ratings_of(&page.ratings),
+        ..Detail::default()
     }
 }
 

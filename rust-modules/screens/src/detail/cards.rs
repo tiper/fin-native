@@ -61,6 +61,10 @@ pub(super) struct Cards<'a> {
     row_y: f32,
     entry: EntryId,
     press: PressRead<u32>,
+    /// The server whose photo transcoder renders the headshots: the item's own (`d.sid`) unless the
+    /// page says otherwise ([`Self::images_from`]: a catalog page's ranked art server), and `None` for
+    /// a catalog page with no server reachable, whose faces draw without a photo.
+    images: Option<plx_plex::plex::ServerId>,
 }
 
 impl<'a> Cards<'a> {
@@ -91,7 +95,7 @@ impl<'a> Cards<'a> {
         key_by_local: &'a HashMap<u32, u32>,
         local_by_key: &'a HashMap<u32, u32>,
     ) -> Self {
-        let mut cards = Self { policy, which, d, key_by_local, local_by_key, len: 0, row_y: 0.0, entry: EntryId(0), press: PressRead::default() };
+        let mut cards = Self { policy, which, d, key_by_local, local_by_key, len: 0, row_y: 0.0, entry: EntryId(0), press: PressRead::default(), images: Some(d.sid) };
         let n = match which {
             Which::Related => d.related.len(),
             Which::Collection => collection::len(d),
@@ -110,6 +114,12 @@ impl<'a> Cards<'a> {
 
     /// Where the shelf's tiles are drawn (`row_y`, in the painter's space) and the frame's press,
     /// whose dip lands on one tile only: the pressed one, focused or not.
+    /// Render the headshots through `images` (the page's `Page::image_source`), `None` for none.
+    pub(super) fn images_from(mut self, images: Option<plx_plex::plex::ServerId>) -> Self {
+        self.images = images;
+        self
+    }
+
     pub(super) fn drawn_at(mut self, row_y: f32, entry: EntryId, press: PressRead<u32>) -> Self {
         self.row_y = row_y;
         self.entry = entry;
@@ -180,7 +190,7 @@ impl<H: Host<Elem = u32>> CardSource<H> for Cards<'_> {
         match self.which {
             Which::Related | Which::Collection => Art::Poster(self.movies().get(i).map(tile_facts::of)),
             Which::Extras => extras::art(self.d, i),
-            Which::Cast => cast::art(self.d, i),
+            Which::Cast => cast::art(self.d, i, self.images),
         }
     }
 

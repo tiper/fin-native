@@ -463,7 +463,7 @@ class SubjectBearing(unittest.TestCase):
 
     SUBJECT_IDS = ["home.shelf.2.card.5", "home.continue.card.0", "watchlist.grid.card.7", "library.grid.card.3",
                    "collection.card.1", "livetv.recent.card.0", "livetv.on_now.card.4", "detail.related.card.0", "detail.episodes.still.3", "detail.episodes.text.3",
-                   "detail.season.2", "filmography.row.4", "livetv.guide.4", "catalog.primary", "home.hero.play", "home.hero.info",
+                   "detail.season.2", "filmography.row.4", "livetv.guide.4", "home.hero.play", "home.hero.info",
                    "home.hero.watchlist", "detail.hero.play", "detail.hero.restart", "detail.hero.trailer",
                    "detail.hero.mark_watched", "detail.hero.mark_unwatched", "detail.hero.watchlist",
                    "itemmenu.play", "itemmenu.watchlist_remove", "itemmenu.version.0", "versions.row.0", "versions.row.3",
@@ -479,7 +479,7 @@ class SubjectBearing(unittest.TestCase):
     PLAIN_IDS = ["nav.watchlist", "detail.hero.go_to_show", "detail.hero.alt", "detail.hero.version",
                  "detail.hero.more", "detail.about.card",
                  "detail.about.languages", "detail.collection.heading", "under-posters.row.3", "filmography.tab.2",
-                 "watchlist.header.sort", "player.control.play", "catalog.back",
+                 "watchlist.header.sort", "player.control.play",
                  "player.control.subtitles", "player.control.audio", "player.control.more", "player.control.play_pause",
                  "player.control.seek_back", "player.control.seek_forward", "player.control.watch",
                  "player.control.watch_credits", "player.control.chapters", "player.control.info",
@@ -535,7 +535,6 @@ class SubjectBearing(unittest.TestCase):
                                               "controls that play or write (one closure)"),
             "screens/src/filmography.rs": (1, "filmography.row.<i>"),
             "screens/src/livetv.rs": (1, "livetv.guide.<n>: the Guide's cells (OK tunes the channel where it is airing)"),
-            "screens/src/catalog.rs": (1, "catalog.primary"),
             "screens/src/home/mod.rs": (1, "home.hero.play|info|watchlist (not the failure read-out's action)"),
             "screens/src/item_menu.rs": (1, "itemmenu.<row>, itemmenu.version.<n> (not a Catalog menu's rows)"),
             "screens/src/versions_panel.rs": (1, "versions.row.<n>: the Play Version panel's rows (OK plays)"),
@@ -557,7 +556,7 @@ class SubjectBearing(unittest.TestCase):
         # every production site is spelled in the list: one glob of SUBJECT_BEARING per id shape it presses
         # the Home hero is three explicit ids, not a glob: `home.hero.action` (the failure read-out's retry) acts on
         # no title; the Detail hero is six explicit ids: `go_to_show`, `alt`, `version` and `more` only navigate
-        for glob in ("*.card.*", "detail.episodes.*", "detail.season.*", "filmography.row.*", "catalog.primary",
+        for glob in ("*.card.*", "detail.episodes.*", "detail.season.*", "filmography.row.*",
                      "home.hero.play", "home.hero.info", "home.hero.watchlist",
                      "detail.hero.play", "detail.hero.restart", "detail.hero.trailer", "detail.hero.mark_watched",
                      "detail.hero.mark_unwatched", "detail.hero.watchlist", "itemmenu.*", "versions.row.*",
@@ -567,7 +566,7 @@ class SubjectBearing(unittest.TestCase):
                      "more.fold.previous", "more.fold.next", "more.fold.from_beginning", "more.rung.*", "menu.audio.*", "menu.sub.*", "menu.off",
                      "menu.forced", "menu.hit.*", "watch-party.watch", "player.room.play_anyway"):
             self.assertIn(glob, a11y.SUBJECT_BEARING)
-        self.assertEqual(len(a11y.SUBJECT_BEARING), 37)
+        self.assertEqual(len(a11y.SUBJECT_BEARING), 36)
         self.assertNotIn("menu.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("home.hero.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("detail.hero.*", a11y.SUBJECT_BEARING)
@@ -609,7 +608,6 @@ class SubjectBearing(unittest.TestCase):
     # messages and is not here fails this test until someone has decided what its elements are: guard them (a subject
     # and an entry) or say why they are not pressable by id.
     TITLE_ACTING_FILES = {
-        "screens/src/catalog.rs": ("catalog.primary",),
         "screens/src/detail/extras.rs": ("*.card.*",),   # an extra is a card: its subject is the clip's key
         "screens/src/detail/hero.rs": ("detail.hero.watchlist",),
         "screens/src/detail/mod.rs": ("detail.hero.play", "detail.hero.restart", "detail.hero.trailer",
@@ -757,7 +755,7 @@ class CommandLine(unittest.TestCase):
 
     def test_a_subject_bearing_press_without_a_subject_is_refused_and_sends_nothing(self):
         for id_ in ("home.shelf.2.card.5", "detail.episodes.still.3", "detail.episodes.text.3", "detail.season.1",
-                    "filmography.row.0", "catalog.primary", "home.hero.play", "home.hero.info", "home.hero.watchlist",
+                    "filmography.row.0", "home.hero.play", "home.hero.info", "home.hero.watchlist",
                     "itemmenu.play", "itemmenu.watchlist_remove", "itemmenu.version.0", "versions.row.1",
                     "player.control.next", "player.control.next_episode", "player.control.5", "player.section.0",
                     "player.failure.try_again", "more.fold.from_beginning", "more.rung.p720"):

@@ -235,6 +235,7 @@ fn content_request(request: &plx_screens::registry::ContentReq) -> Result<Value,
             ContentPanel::About => json!("about"),
             ContentPanel::Bio => json!("bio"),
             ContentPanel::CollectionAbout => json!("collection_about"),
+            ContentPanel::CatalogAbout => json!("catalog_about"),
             ContentPanel::ChannelEntry { first } => json!({"channel_entry":first}),
             ContentPanel::LiveTvFilter { chosen, anchor, .. } => json!({"livetv_filter":{"chosen":chosen.code(),"anchor":anchor}}),
         }}),
@@ -615,6 +616,7 @@ mod tests {
             (ContentReq::Panel(ContentPanel::About), json!({"panel":"about"})),
             (ContentReq::Panel(ContentPanel::Bio), json!({"panel":"bio"})),
             (ContentReq::Panel(ContentPanel::CollectionAbout), json!({"panel":"collection_about"})),
+            (ContentReq::Panel(ContentPanel::CatalogAbout), json!({"panel":"catalog_about"})),
         ];
         let mut encoded = Vec::new();
         for (request, expected) in cases {

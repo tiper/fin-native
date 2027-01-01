@@ -36,6 +36,14 @@ shared with you, then fetches the posters of the titles shown itself, from the i
 Plex’s answer names. Nothing is sent for a profile without a Plex account. Płyń’s developer does not
 receive these requests.
 
+Titles not on your servers. When you open the page of a movie or show that none of your servers
+holds, Płyń asks Plex’s catalog (discover.provider.plex.tv) for that title’s details. The request
+carries the title’s catalog identifier, the app’s client identifier and the profile’s Plex account
+token, so it tells Plex which title was opened. One of your Plex Media Servers, which can be a server
+shared with you, then fetches the title’s pictures (its artwork, logo and cast photos) itself, from
+the image hosts that Plex’s answer names. Nothing is sent for a profile without a Plex account.
+Płyń’s developer does not receive these requests.
+
 ## Plex Media Servers
 
 To browse and play media, update watch progress and use server features, Płyń communicates

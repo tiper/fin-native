@@ -1712,6 +1712,26 @@ fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
         .filter(|r| r.value > 0.0)
         .collect()
     };
+    rank_ratings(&mut out);
+    out
+}
+
+/// The `(image, value, type)` rows of a discover record's `Rating[]` as badges, ordered and
+/// deduplicated by the one rule a server item's are ([`rank_ratings`]): the catalog page of a title
+/// no server holds (discussion #1659) wears the same marks.
+pub fn ratings_of(rows: &[(String, f64, String)]) -> Vec<Rating> {
+    let mut out: Vec<Rating> = rows
+        .iter()
+        .filter_map(|(image, value, kind)| {
+            Some(Rating { art: RatingArt::from_image(image)?, value: *value, critic: kind == "critic" })
+        })
+        .filter(|r| r.value > 0.0)
+        .collect();
+    rank_ratings(&mut out);
+    out
+}
+
+fn rank_ratings(out: &mut Vec<Rating>) {
     // Rank orders the marks; `critic` breaks a tie inside one rank, so if a provider ever sends
     // both a critic and an audience score behind the SAME mark, the critic one still leads. Stable
     // sort, so anything these two keys don't separate keeps its wire order.
@@ -1721,7 +1741,6 @@ fn convert_ratings(it: &plx_plex::plex::Metadata) -> Vec<Rating> {
     // own example puts `imdb://image.rating` in `audienceRatingImage`) — and two identical marks
     // carrying different numbers is worse than one. The sort already put the one to keep first.
     out.dedup_by_key(|r| r.art.rank());
-    out
 }
 
 /// Ownership of the episode stream facts stored on a show detail page.
@@ -2622,17 +2641,7 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
         has_blur: blur.is_some(),
         genres: it.genre.iter().map(|t| t.tag.clone()).collect(),
         countries: it.country.iter().map(|t| t.tag.clone()).collect(),
-        cast: it
-            .role
-            .iter()
-            .map(|r| Cast {
-                tag: r.tag.clone(),
-                role: r.role.clone(),
-                thumb: r.thumb.clone(),
-                id: r.id,
-                tag_key: r.tag_key.clone(),
-            })
-            .collect(),
+        cast: cast_of(&it.role),
         // deduped like the shelf below it: a repeated Director[] row would otherwise read
         // "Directed by Jane Doe, Jane Doe"
         directors: dedup_tags(&it.director),
@@ -2669,8 +2678,9 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
 /// attribute, and (verified live) no `role` either, so this is where the sub-caption comes from.
 const CREW_JOBS: [CrewRole; 2] = [CrewRole::Director, CrewRole::Writer];
 
-/// The named tags of one crew array, in server order, without the blanks or the repeats.
-fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
+/// The named tags of one crew array, in server order, without the blanks or the repeats. Also the
+/// "Directed by" names of a catalog page (`catalog::catalog_detail`), whose credits arrive as tags.
+pub(crate) fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in tags.iter().filter(|t| !t.tag.is_empty()) {
         if !out.iter().any(|s| s == &t.tag) {
@@ -2680,7 +2690,28 @@ fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
     out
 }
 
-/// Fold `Director[]` + `Writer[]` into the credits the Cast & Crew shelf draws after the actors.
+/// A `Role[]` array as the Cast & Crew shelf's actor credits, in server order. Also a catalog page's
+/// cast (`catalog::catalog_detail`), whose credits arrive as tags.
+pub(crate) fn cast_of(roles: &[plx_plex::plex::Tag]) -> Vec<Cast> {
+    roles
+        .iter()
+        .map(|r| Cast {
+            tag: r.tag.clone(),
+            role: r.role.clone(),
+            thumb: r.thumb.clone(),
+            id: r.id,
+            tag_key: r.tag_key.clone(),
+        })
+        .collect()
+}
+
+/// [`crew_of`] over a server item's own `Director[]` and `Writer[]`.
+fn crew_credits(it: &plx_plex::plex::Metadata) -> Vec<Cast> {
+    crew_of(&it.director, &it.writer)
+}
+
+/// Fold `Director[]` + `Writer[]` into the credits the Cast & Crew shelf draws after the actors:
+/// a server item's ([`crew_credits`]) and a catalog page's (`catalog::catalog_detail`), one rule.
 ///
 /// One person credited twice collapses into ONE tile: two identical headshots side by side read as
 /// a duplication bug, not as two credits. Across the arrays that means the writer-director's tile
@@ -2688,9 +2719,9 @@ fn dedup_tags(tags: &[plx_plex::plex::Tag]) -> Vec<String> {
 /// merge) the job is already there and is not repeated — "Director, Director" is nobody's credit.
 /// Nameless rows are dropped: a tile with no name and (often) no headshot is a blank circle the
 /// focus can still land on.
-fn crew_credits(it: &plx_plex::plex::Metadata) -> Vec<Cast> {
+pub(crate) fn crew_of(directors: &[plx_plex::plex::Tag], writers: &[plx_plex::plex::Tag]) -> Vec<Cast> {
     let mut out: Vec<Cast> = Vec::new();
-    for (role, list) in CREW_JOBS.iter().zip([&it.director, &it.writer]) {
+    for (role, list) in CREW_JOBS.iter().zip([directors, writers]) {
         let job = role.key();
         for t in list.iter().filter(|t| !t.tag.is_empty()) {
             match out.iter_mut().find(|c| c.tag == t.tag) {

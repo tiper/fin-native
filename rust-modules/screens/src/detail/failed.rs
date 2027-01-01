@@ -30,7 +30,20 @@ pub const RETRY_GROUP: GroupId = GroupId(9);
 /// The read-out, built the same way for the draw and for the control's rect, so the pill that is
 /// drawn and the rect a click lands in are one expression.
 pub fn overlay<'a>() -> StatusOverlay<'a> {
-    StatusOverlay::new(Rect::FULL, plx_os::i18n::msg::browse_home_failed_c(), StatusKind::Failed)
+    overlay_for(false)
+}
+
+/// [`overlay`] for a page that is (`catalog`) or is not the page of a title no server holds. A
+/// catalog page reads Plex's catalog, not a server, so its failure says the catalog (the Watchlist's
+/// plex.tv home) could not be reached, as the catalog page it replaced did, and never blames the
+/// user's server.
+pub fn overlay_for<'a>(catalog: bool) -> StatusOverlay<'a> {
+    let text = if catalog {
+        plx_os::i18n::msg::watchlist_empty_unreachable_c()
+    } else {
+        plx_os::i18n::msg::browse_home_failed_c()
+    };
+    StatusOverlay::new(Rect::FULL, text, StatusKind::Failed)
         .page(plx_ui::icons::Icon::ServerBadgeMinus)
         .action(plx_os::i18n::msg::browse_action_retry_c())
 }

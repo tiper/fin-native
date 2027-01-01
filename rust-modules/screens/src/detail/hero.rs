@@ -276,6 +276,33 @@ pub struct HeroSet {
     pub trailer: bool,
     pub alt: bool,
     pub mark: PosterMark,
+    /// The page is about a title no server holds ([`HeroSet::CATALOG`]); `false` on every server page.
+    pub catalog: bool,
+}
+
+impl HeroSet {
+    /// **The row of the page of a title no server holds** (discussion #1659): the Watchlist control
+    /// alone, which [`hero_ctls`] draws as the primary pill (*Add to Watchlist* / *On Watchlist*) in
+    /// Play's place, since there is nothing to play, mark, pick or ask a server about. Every
+    /// enumeration of the row (the stops, the frames, the draw) reads [`HeroSet::catalog`].
+    pub const CATALOG: HeroSet = HeroSet {
+        delete: false,
+        play_trailer: false,
+        watchlist: true,
+        go_show: false,
+        version: false,
+        tracks: false,
+        restart: false,
+        trailer: false,
+        alt: false,
+        mark: PosterMark::None,
+        catalog: true,
+    };
+
+    /// Is this the row of a catalog page ([`Self::CATALOG`])?
+    pub fn is_catalog(self) -> bool {
+        self.catalog
+    }
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -352,6 +379,10 @@ pub fn overflow_ctls(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
 /// sits after the round buttons and does not count.
 pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
     let mut v = [HeroCtl::Play; MAX_CTLS];
+    if set.is_catalog() {
+        v[0] = HeroCtl::Watchlist;
+        return (v, 1);
+    }
     let mut n = 1;
     let (all, count) = actions(set);
     let (round, moved) = split_set(set, &all[..count]);
@@ -647,6 +678,24 @@ pub fn hero_pill_w(measure: &dyn Measure, has_restart: bool) -> f32 {
     plx_appkit::hero_layout::play_width(measure, hero_pill_label(has_restart))
 }
 
+/// The catalog page's pill label: what a press on it does ([`HeroSet::CATALOG`]). `Unknown` reads
+/// *Add to Watchlist*, since the add is idempotent.
+pub fn catalog_pill_label(m: Membership) -> &'static CStr {
+    match m {
+        Membership::On => plx_os::i18n::msg::watchlist_action_on_list_c(),
+        Membership::Off | Membership::Unknown => plx_os::i18n::msg::watchlist_action_add_c(),
+    }
+}
+
+/// The catalog page's pill width: the wider of its two faces, so the row does not move when the
+/// membership flips under a press or the list landing.
+pub fn catalog_pill_w(measure: &dyn Measure) -> f32 {
+    [Membership::Off, Membership::On]
+        .map(|m| plx_appkit::hero_layout::play_width(measure, catalog_pill_label(m)))
+        .into_iter()
+        .fold(0.0, f32::max)
+}
+
 pub fn alt_pill_w(measure: &dyn Measure) -> f32 {
     plx_appkit::hero_layout::pill_w(measure, alt_label(), theme::size::BODY, false, Some(ALT_ICON))
 }
@@ -655,6 +704,11 @@ pub fn alt_pill_w(measure: &dyn Measure) -> f32 {
 fn control_widths(set: HeroSet, cw: HeroWidths) -> ([f32; MAX_CTLS], usize) {
     let (v, n) = hero_ctls(set);
     let mut widths = [0.0f32; MAX_CTLS];
+    if set.is_catalog() {
+        // the one control is the primary pill, in Play's place
+        widths[0] = cw.pill;
+        return (widths, n);
+    }
     for (slot, c) in widths.iter_mut().zip(&v[..n]) {
         *slot = match c {
             HeroCtl::Play => cw.pill,
@@ -736,7 +790,7 @@ pub fn hero_widths(
     named_episode: bool,
 ) -> HeroWidths {
     HeroWidths {
-        pill: hero_pill_w(measure, has_restart),
+        pill: if set.is_catalog() { catalog_pill_w(measure) } else { hero_pill_w(measure, has_restart) },
         alt: alt_pill_w(measure),
         disc: disc_caps(measure, set, unfurl, named_episode),
     }
@@ -850,10 +904,13 @@ enum Bit {
     Word(&'static CStr, [f32; 4], c_int),
     /// The separator dot, `FACTS_SEP_PAD` from the run on each side (the flow's own gap).
     Sep,
-    Glyph,
+    /// An icon in the facts line's glyph box, in its ink.
+    Glyph(plx_ui::icons::Icon, [f32; 4]),
     /// The gap after the bit before it, in place of the flow's own (`Item::after`).
     Air(f32),
     Capsule,
+    /// The catalog status clause's words (`CatalogStatus`), owned because *Coming 13 January* is built.
+    Status,
 }
 
 const FACTS_BITS: usize = 8;
@@ -869,6 +926,9 @@ enum PlayMode {
     /// No playback driver is composed: the one reason word, whatever the item.
     NoPlayback,
     Route { preview: plx_media::route::Preview, hdr: bool, subscription: plx_plex::plex::serverinfo::Subscription },
+    /// **A title no server holds** (discussion #1659): the catalog status in the clause's place, its
+    /// icon then its words, e.g. "2024 · 2h 47m · ⊘ Not on your servers".
+    Catalog(plx_ui::icons::Icon),
 }
 
 fn play_mode(d: &Detail, picks: &[PreplayPick], playable: bool) -> PlayMode {
@@ -888,8 +948,24 @@ impl PlayMode {
             PlayMode::Quiet => ([Bit::Air(0.0); FACTS_BITS], 0),
             PlayMode::NoPlayback => no_playback_bits(after),
             PlayMode::Route { preview, hdr, subscription } => play_mode_bits_for(preview, hdr, subscription, after),
+            PlayMode::Catalog(icon) => catalog_status_bits(icon, after),
         }
     }
+}
+
+/// The catalog status clause: its icon, then its words ([`Bit::Status`]), behind a dot of its own when
+/// something stands in front of it.
+fn catalog_status_bits(icon: plx_ui::icons::Icon, after: bool) -> ([Bit; FACTS_BITS], usize) {
+    let mut bits = [Bit::Air(0.0); FACTS_BITS];
+    let mut n = 0;
+    if after {
+        bits[n] = Bit::Sep;
+        n += 1;
+    }
+    bits[n] = Bit::Glyph(icon, plx_ui::detail_layout::FACTS_INK);
+    bits[n + 1] = Bit::Air(theme::space::XS);
+    bits[n + 2] = Bit::Status;
+    (bits, n + 3)
 }
 
 /// The play-mode clause of a device that composes no playback driver: the one reason word, in the
@@ -948,7 +1024,7 @@ fn play_mode_bits_for(
             push(Bit::Capsule);
         }
         PlayNote::Warn => {
-            push(Bit::Glyph);
+            push(Bit::Glyph(plx_ui::icons::Icon::Alert, theme::hero::INK_SECONDARY));
             push(Bit::Air(theme::space::SM));
             push(Bit::Word(c"HDR \u{2192} SDR", theme::hero::INK_SECONDARY, 1));
             push(Bit::Sep);
@@ -967,6 +1043,7 @@ fn play_mode_bits_for(
 /// width, `x` to the last bit's trailing edge.
 fn bits_flow(
     bits: &[Bit],
+    status: &str,
     x: f32,
     measure: &dyn plx_machine::machine::Measure,
     mut each: impl FnMut(Bit, Span),
@@ -979,7 +1056,8 @@ fn bits_flow(
         let w = match *bit {
             Bit::Word(text, _, bold) => measure.width(text, theme::size::CAPTION, bold != 0),
             Bit::Sep => measure.width(c"\u{b7}", theme::size::CAPTION, false),
-            Bit::Glyph => FACTS_GLYPH_D,
+            Bit::Glyph(..) => FACTS_GLYPH_D,
+            Bit::Status => measure.width_str(status, theme::size::CAPTION, false),
             Bit::Capsule => plx_ui::widgets::pass_capsule_w(measure),
             Bit::Air(_) => continue,
         };
@@ -994,40 +1072,46 @@ fn bits_flow(
     flow.end() - x
 }
 
-fn play_mode_w(mode: PlayMode, after: bool, measure: &dyn plx_machine::machine::Measure) -> f32 {
+fn play_mode_w(mode: PlayMode, status: &str, after: bool, measure: &dyn plx_machine::machine::Measure) -> f32 {
     let (bits, n) = mode.bits(after);
-    bits_flow(&bits[..n], 0.0, measure, |_, _| {})
+    bits_flow(&bits[..n], status, 0.0, measure, |_, _| {})
 }
 
 fn draw_play_mode(
     p: Painter,
     mode: PlayMode,
+    status: &str,
     x: f32,
     y: f32,
     after: bool,
     measure: &dyn plx_machine::machine::Measure,
 ) -> f32 {
     let (bits, n) = mode.bits(after);
-    paint_bits(p, &bits[..n], x, y, measure)
+    paint_bits(p, &bits[..n], status, x, y, measure)
 }
 
 /// Paint the play-mode clause's `bits` from `x` on the line whose text top is `y`; the width drawn.
-fn paint_bits(p: Painter, bits: &[Bit], x: f32, y: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
+/// `status` is the words a [`Bit::Status`] draws (empty for every clause but the catalog status).
+fn paint_bits(p: Painter, bits: &[Bit], status: &str, x: f32, y: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
     let (top, baseline) = plx_gfx::text::text_cap_band(theme::size::CAPTION, 0);
     let cy = y + (top + baseline) * 0.5;
-    bits_flow(bits, x, measure, |bit, span| match bit {
+    let status_c = CString::new(status).unwrap_or_default();
+    bits_flow(bits, status, x, measure, |bit, span| match bit {
         Bit::Word(text, color, bold) => {
             p.text(text.as_ptr(), span.x, y, theme::size::CAPTION, color, 0, bold);
         }
         Bit::Sep => {
             p.text(c"\u{b7}".as_ptr(), span.x, y, theme::size::CAPTION, theme::TEXT_SEPARATOR, 0, 0);
         }
-        Bit::Glyph => plx_ui::icons::draw(
+        Bit::Glyph(icon, ink) => plx_ui::icons::draw(
             p,
-            plx_ui::icons::Icon::Alert,
+            icon,
             Rect::new(span.x, cy - FACTS_GLYPH_D * 0.5, FACTS_GLYPH_D, FACTS_GLYPH_D),
-            theme::hero::INK_SECONDARY,
+            ink,
         ),
+        Bit::Status => {
+            p.text(status_c.as_ptr(), span.x, y, theme::size::CAPTION, plx_ui::detail_layout::FACTS_INK, 0, 0);
+        }
         Bit::Capsule => {
             plx_ui::widgets::pass_capsule(p, span.x, cy, false, measure);
         }
@@ -1099,16 +1183,30 @@ fn facts_flow(
     flow.end()
 }
 
-/// Draw the facts line at `y`; the width it draws from the margin.
+/// **The catalog status a facts line carries** for the page of a title no server holds (discussion
+/// #1659): its icon and its words, e.g. the circle-slash and "Not on your servers". `None` on a server
+/// page, and on a catalog title with nothing to say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogClause {
+    pub icon: plx_ui::icons::Icon,
+    pub words: String,
+}
+
+/// Draw the facts line at `y`; the width it draws from the margin. A catalog page's status clause
+/// (`catalog`) stands in the play clause's place: a title no server holds has no route to read.
 pub fn draw_facts(
-    p: Painter, d: &Detail, picks: &[PreplayPick], playable: bool, y: f32, measure: &dyn plx_machine::machine::Measure,
+    p: Painter, d: &Detail, picks: &[PreplayPick], playable: bool, catalog: Option<&CatalogClause>, y: f32,
+    measure: &dyn plx_machine::machine::Measure,
 ) -> f32 {
     let (date, extent) = hero_facts(d);
     let extent = extent.as_deref().unwrap_or("");
     let credit = plx_ui::fmt::shared_by(&d.source()).unwrap_or_default();
     let column = Rect::new(plx_ui::consts::MARGIN_X, y, FACTS_R - plx_ui::consts::MARGIN_X, theme::hero::FACTS_H);
-    let mode = play_mode(d, picks, playable);
-    if play_mode_w(mode, false, measure) == 0.0 {
+    let (mode, status) = match catalog {
+        Some(clause) => (PlayMode::Catalog(clause.icon), clause.words.as_str()),
+        None => (play_mode(d, picks, playable), ""),
+    };
+    if play_mode_w(mode, status, false, measure) == 0.0 {
         let resumes = hero_resume_ns(d) > 0;
         return plx_ui::widgets::hero_facts(p, column, &date, extent, resumes, &credit, measure);
     }
@@ -1117,7 +1215,7 @@ pub fn draw_facts(
             &[date.as_str(), if fit.extent { extent } else { "" }],
             if fit.credit { &credit } else { "" },
             |text, _, size, _| measure.width_str(text, size, false),
-            |_, after| play_mode_w(mode, after, measure),
+            |_, after| play_mode_w(mode, status, after, measure),
         )
     };
     let fit = facts_fit(
@@ -1127,7 +1225,7 @@ pub fn draw_facts(
     );
     let elided;
     let date = if fit.elide {
-        let budget = (column.w - play_mode_w(mode, true, measure)).max(0.0);
+        let budget = (column.w - play_mode_w(mode, status, true, measure)).max(0.0);
         elided = plx_gfx::text::elide_by(&date, budget, false, |t| {
             measure.width_str(t, theme::size::CAPTION, false)
         });
@@ -1154,7 +1252,7 @@ pub fn draw_facts(
                 })
                 .unwrap_or(0.0)
         },
-        |dx, after| draw_play_mode(p, mode, plx_ui::consts::MARGIN_X + dx, y, after, measure),
+        |dx, after| draw_play_mode(p, mode, status, plx_ui::consts::MARGIN_X + dx, y, after, measure),
     )
 }
 
@@ -1227,7 +1325,7 @@ mod tests {
             restart,
             trailer,
             alt,
-            mark,
+            mark, catalog: false,
         }
     }
 
@@ -1591,7 +1689,7 @@ mod tests {
                     },
                     |dx, after| {
                         let (bits, n) = play_mode_bits_for(Preview::DirectPlay, false, Subscription::No, after);
-                        paint_bits(p, &bits[..n], 100.0 + dx, 50.0, &measure)
+                        paint_bits(p, &bits[..n], "", 100.0 + dx, 50.0, &measure)
                     },
                 );
             });
@@ -1714,7 +1812,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: false,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let (controls, n) = hero_ctls(set);
         assert_eq!(
@@ -1735,7 +1833,7 @@ mod tests {
             restart: false,
             trailer: false,
             alt: false,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let with = HeroSet {
             watchlist: true,
@@ -1763,7 +1861,7 @@ mod tests {
                     restart: true,
                     trailer,
                     alt,
-                    mark: PosterMark::InProgress,
+                    mark: PosterMark::InProgress, catalog: false,
                 };
                 let (controls, n) = hero_ctls(set);
                 assert!(controls[..n].iter().all(|ctl| matches!(
@@ -1901,7 +1999,7 @@ mod tests {
             restart: false,
             trailer: false,
             alt: false,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let wide = HeroSet {
             delete: false,
@@ -1913,7 +2011,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: true,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         assert_eq!(ctl_at(compact, 1), Some(HeroCtl::Watchlist));
         assert_eq!(ctl_at(compact, 2), Some(HeroCtl::MarkWatched));
@@ -1935,7 +2033,7 @@ mod tests {
             restart: true,
             trailer: false,
             alt: true,
-            mark: PosterMark::None,
+            mark: PosterMark::None, catalog: false,
         };
         let widths = HeroWidths {
             pill: 210.0,
@@ -2023,7 +2121,7 @@ mod tests {
             restart: true,
             trailer: false, // previews replaced the Trailer disc
             alt: true,
-            mark: PosterMark::InProgress,
+            mark: PosterMark::InProgress, catalog: false,
         };
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
@@ -2058,7 +2156,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let caps = disc_caps(&measure, wide, [1.0; DISCS], true);
         let (_, n) = hero_ctls(wide);
@@ -2087,7 +2185,7 @@ mod tests {
             restart: false,
             trailer: true,
             alt: false,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         let caps = disc_caps(&measure, roomy, [1.0; DISCS], false);
         assert!(caps[1] > CD, "Trailer unfurls when the row has room");
@@ -2119,7 +2217,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::Watched,
+            mark: PosterMark::Watched, catalog: false,
         };
         assert_eq!(disc_caps(&HugeMeasure, set, [1.0; DISCS], true), [CD; DISCS]);
     }
@@ -2164,7 +2262,7 @@ mod tests {
             restart: true,
             trailer: true,
             alt: true,
-            mark: PosterMark::InProgress,
+            mark: PosterMark::InProgress, catalog: false,
         };
         let (_, n) = hero_ctls(set);
         let last = hero_btn_rect_at(
@@ -2464,7 +2562,7 @@ mod tests {
             for version in [false, true] {
               for tracks in [false, true] {
                 for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
+                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, catalog: false, go_show: true };
                     for language in SHIPPED {
                         let _guard = language_on_this_thread_for_test(language);
                         let mut unfurl = [0.0; DISCS];
@@ -2493,7 +2591,7 @@ mod tests {
                 if restart && version {
                     continue;
                 }
-                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
+                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, catalog: false, go_show: false };
                 for language in SHIPPED {
                     let _guard = language_on_this_thread_for_test(language);
                     let mut unfurl = [0.0; DISCS];
@@ -2512,8 +2610,8 @@ mod tests {
     fn no_playback_replaces_the_play_mode_clause_with_one_reason_word() {
         let d = Detail::default();
         let measure = plx_ui::fixture::FixtureMeasure;
-        assert_eq!(play_mode_w(play_mode(&d, &[], true), false, &measure), 0.0, "today: nothing to say for this item");
-        assert!(play_mode_w(play_mode(&d, &[], false), false, &measure) > 0.0, "no driver: the reason is drawn");
+        assert_eq!(play_mode_w(play_mode(&d, &[], true), "", false, &measure), 0.0, "today: nothing to say for this item");
+        assert!(play_mode_w(play_mode(&d, &[], false), "", false, &measure) > 0.0, "no driver: the reason is drawn");
         let (bits, n) = play_mode(&d, &[], false).bits(false);
         assert_eq!(n, 1);
         assert!(matches!(bits[0], Bit::Word(word, ink, 0)

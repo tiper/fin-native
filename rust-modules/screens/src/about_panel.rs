@@ -307,11 +307,15 @@ const RISE: f32 = plx_ui::popover::Popover::RISE;
 /// **Whose prose the sheet reads.** The panel is the same §1A sheet behind two pages' `MORE`: the
 /// Detail page's About card (`metadata::current()`) and the Collection page's 3-line summary
 /// (`collection::current()`). The source is fixed by the ARGUMENT that mounted it
-/// (`AppArg::AboutPanel` / `AppArg::CollectionAbout`), so it is not logical state of its own.
+/// (`AppArg::AboutPanel` / `AppArg::CollectionAbout` / `AppArg::CatalogAbout`), so it is not
+/// logical state of its own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AboutSource {
     Detail,
     Collection,
+    /// A catalog title's page (discussion #1659): the catalog store's record, since
+    /// `metadata::current()` is some other title's, or none, under that page.
+    Catalog,
 }
 
 /// The About footer's card, read in full. Presented on the Detail page's own `ModalStack`
@@ -341,6 +345,16 @@ impl AboutPanelScreen {
         Self {
             entry,
             source: AboutSource::Collection,
+            scroll: ProseScroll::new(),
+        }
+    }
+
+    /// A catalog title's synopsis, read in full: the same sheet over the catalog store's record of
+    /// the title the page is about (`registry::ContentPanel::CatalogAbout`).
+    pub fn catalog(entry: plx_machine::machine::EntryId) -> Self {
+        Self {
+            entry,
+            source: AboutSource::Catalog,
             scroll: ProseScroll::new(),
         }
     }
@@ -468,6 +482,10 @@ impl AboutPanelScreen {
             AboutSource::Collection => {
                 let c = H::collection(cx).current()?;
                 Some((c.summary.as_str(), ""))
+            }
+            AboutSource::Catalog => {
+                let d = &H::catalog(cx)?.current()?.detail;
+                Some((d.summary.as_str(), d.tagline.as_str()))
             }
         }
     }
@@ -634,18 +652,10 @@ impl<H: crate::registry::AppLike + crate::registry::MetadataLike + crate::regist
         // **The item is the one that LANDED, not the page's.** The panel is presented over exactly
         // one page and dismissed with it, so in practice they are the same item; reading
         // `metadata::current()` keeps this module's dependency at the store it always had rather
-        // than adding a copy of the page's identity to an argument that carries nothing.
-        let meta = H::metadata(f.cx);
-        let (summary, tagline) = match self.source {
-            AboutSource::Detail => {
-                let Some(d) = meta.current() else { return };
-                (d.summary.as_str(), d.tagline.as_str())
-            }
-            AboutSource::Collection => {
-                let Some(c) = H::collection(f.cx).current() else { return };
-                (c.summary.as_str(), "")
-            }
-        };
+        // than adding a copy of the page's identity to an argument that carries nothing. A catalog
+        // title's page, for which no metadata item lands, opens its own sheet over the catalog
+        // store instead (`AboutSource::Catalog`).
+        let Some((summary, tagline)) = self.prose(f.cx) else { return };
         // The container owns the appear spring; `DrawFrame::page_alpha` IS `Surface::motion.appear`
         // for a surface, which is what this panel's own `Popover` used to hold.
         let appear = f.page_alpha;
@@ -957,6 +967,26 @@ pub(crate) mod tests {
         fn metadata<'a>(_cx: &Cx<'a, Self>) -> plx_data::metadata::MetadataView<'a> {
             test_store().view()
         }
+        fn catalog<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::catalog::CatalogView<'a>> {
+            // SAFETY: as `test_store`: the slot lives on the test's thread under `testlock::serial()`.
+            TEST_CATALOG.with(|cell| unsafe { (*cell.get()).as_ref() }).map(|(hex, load)| plx_data::catalog::CatalogView {
+                hex: Some(*hex),
+                load,
+                tile: None,
+                membership: plx_data::catalog::Membership::Off,
+                art_server: None,
+            })
+        }
+    }
+
+    thread_local! {
+        /// The catalog record a catalog-sheet test publishes; `None` everywhere else.
+        static TEST_CATALOG: std::cell::UnsafeCell<Option<([u8; 12], plx_data::catalog::Load)>> =
+            const { std::cell::UnsafeCell::new(None) };
+    }
+
+    fn set_test_catalog(catalog: Option<([u8; 12], plx_data::catalog::Load)>) {
+        TEST_CATALOG.with(|cell| unsafe { *cell.get() = catalog });
     }
 
     const ENTRY: EntryId = EntryId(7);
@@ -1104,12 +1134,55 @@ pub(crate) mod tests {
         vec![plx_ui::a11y::conform::<TestHost, _>(&AboutPanelScreen::collection(ENTRY), &cx)]
     }
 
+    /// A catalog title's synopsis sheet, the same panel over the catalog store's record
+    /// (`AppArg::CatalogAbout`; the coverage table calls this).
+    pub(crate) fn catalog_about_conforms() -> plx_ui::a11y::Namespaces {
+        let measure = plx_ui::fixture::FixtureMeasure;
+        let cx = cx(&measure);
+        vec![plx_ui::a11y::conform::<TestHost, _>(&AboutPanelScreen::catalog(ENTRY), &cx)]
+    }
+
     /// The panel declares no group, so it has no element to name: the id conformance holds because
     /// there is nothing to project (the default `a11y_elems` is the right answer).
     #[test]
     fn the_panel_has_no_element_to_name() {
         assert!(!about_panel_conforms().is_empty());
         assert!(!collection_about_conforms().is_empty());
+        assert!(!catalog_about_conforms().is_empty());
+    }
+
+    /// **A catalog title's sheet reads the catalog record, never `metadata::current()`** (#1952
+    /// review): under a catalog page the metadata store holds whatever server title was opened
+    /// before, or none, so the Detail sheet would print that title's synopsis. The catalog sheet
+    /// reads the catalog store's record of the title the page is about, and before that read lands
+    /// it has nothing to print rather than the other title.
+    #[test]
+    fn the_catalog_sheet_reads_the_catalog_record_and_never_the_metadata_item() {
+        use plx_plex::plex::watchlist::{CatalogItem, CatalogPage, WatchItem, WatchKind};
+        let _guard = plx_base::testlock::serial();
+        const HEX: &str = "0123456789abcdef01234567";
+        let hex = plx_data::watchlist::decode_hex(HEX).unwrap();
+        let item = CatalogItem {
+            item: WatchItem { hex: HEX.into(), guid: format!("plex://movie/{HEX}"), kind: Some(WatchKind::Movie),
+                title: Some("Catalog Title".into()), summary: Some("The catalog title's synopsis.".into()), ..Default::default() },
+            page: CatalogPage { tagline: Some("Its tagline.".into()), ..Default::default() },
+            ..Default::default()
+        };
+        let record = plx_data::catalog::record_of(&item, Some("2026-12-31"));
+        store_summary("Another title's synopsis.");
+        let measure = plx_ui::fixture::FixtureMeasure;
+
+        set_test_catalog(Some((hex, plx_data::catalog::Load::Loaded(Box::new(record)))));
+        let landed = cx(&measure);
+        assert_eq!(AboutPanelScreen::catalog(ENTRY).prose(&landed), Some(("The catalog title's synopsis.", "Its tagline.")));
+        assert_eq!(AboutPanelScreen::new(ENTRY).prose(&landed).map(|p| p.0), Some("Another title's synopsis."),
+            "control: the Detail sheet reads the metadata store");
+
+        set_test_catalog(Some((hex, plx_data::catalog::Load::Loading)));
+        assert_eq!(AboutPanelScreen::catalog(ENTRY).prose(&cx(&measure)), None, "no record yet: nothing, never the other title");
+
+        set_test_catalog(None);
+        plx_data::metadata::set_current_for_test(test_store().state_mut(), None);
     }
 
     // ---- the synopsis is READABLE to its last line (a cap on reachable text is a bug) -------------

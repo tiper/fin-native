@@ -1242,9 +1242,9 @@ nav.home"; do
   [ "$(a11y_token focus nav.watchlist)" = "focus:nav.watchlist" ] || { bad "focus token"; return 1; }
   [ "$(a11y_token press detail.hero.go_to_show)" = "press:detail.hero.go_to_show" ] || { bad "press token"; return 1; }
   [ "$(a11y_token press home.shelf.2.card.5 1234)" = "press:home.shelf.2.card.5@1234" ] || { bad "press-with-subject token"; return 1; }
-  [ "$(a11y_token press catalog.primary 5d7768ab)" = "press:catalog.primary@5d7768ab" ] || { bad "press subject on the catalog pill"; return 1; }
+  [ "$(a11y_token press detail.hero.watchlist 5d7768ab)" = "press:detail.hero.watchlist@5d7768ab" ] || { bad "press subject on the catalog pill"; return 1; }
   # Every id whose press acts on a title it names is pressed by name (`SUBJECT_BEARING`): a card, a Detail episode
-  # (OK on a still PLAYS it), a season tab, a Filmography credit, the catalog pill, a Home hero Play, Info or
+  # (OK on a still PLAYS it), a season tab, a Filmography credit, a Home hero Play, Info or
   # Watchlist button (the carousel advances by itself, so a bare press acts on whichever title is showing), a Detail
   # hero control that plays or writes (Play, Restart, Trailer, Mark watched, Mark unwatched, Watchlist: each acts on
   # the ratingKey its subject names), an item-menu row (it acts on the title the hold opened), a Play Version row, a
@@ -1252,7 +1252,7 @@ nav.home"; do
   # by position, an Info card button, a failure retry, a More fold). Without --rk each is refused; with it, each is
   # sent as press:<id>@<rk>.
   for aid in home.shelf.2.card.5 home.continue.card.0 watchlist.grid.card.3 detail.episodes.still.0 \
-             detail.episodes.text.0 detail.episodes.still.3 detail.season.1 filmography.row.2 catalog.primary \
+             detail.episodes.text.0 detail.episodes.still.3 detail.season.1 filmography.row.2 \
              home.hero.play home.hero.info home.hero.watchlist detail.hero.play detail.hero.restart detail.hero.trailer \
              detail.hero.mark_watched detail.hero.mark_unwatched detail.hero.watchlist \
              itemmenu.play itemmenu.watchlist_remove itemmenu.version.0 versions.row.0 versions.row.2 \
@@ -1522,7 +1522,7 @@ a11y_subject_ok() {  # $1 = a ratingKey / subject
 # so `press` cannot name them and refuses them (a Watchlist title no server holds: the safe side).
 a11y_subject_bearing() {  # $1 = a full accessibility id
   case "$1" in
-    *.card.*|detail.episodes.*|detail.season.*|filmography.row.*|livetv.guide.*|catalog.primary|home.hero.play|home.hero.info|home.hero.watchlist|detail.hero.play|detail.hero.restart|detail.hero.trailer|detail.hero.mark_watched|detail.hero.mark_unwatched|detail.hero.watchlist|itemmenu.*|versions.row.*|player.control.previous|player.control.next|player.control.next_episode|player.control.from_beginning|player.control.skip|player.control.[0-9]*|player.section.*|player.failure.try_again|player.failure.play_automatically|more.fold.previous|more.fold.next|more.fold.from_beginning|more.rung.*|menu.audio.*|menu.sub.*|menu.off|menu.forced|menu.hit.*|watch-party.watch|player.room.play_anyway) return 0 ;;
+    *.card.*|detail.episodes.*|detail.season.*|filmography.row.*|livetv.guide.*|home.hero.play|home.hero.info|home.hero.watchlist|detail.hero.play|detail.hero.restart|detail.hero.trailer|detail.hero.mark_watched|detail.hero.mark_unwatched|detail.hero.watchlist|itemmenu.*|versions.row.*|player.control.previous|player.control.next|player.control.next_episode|player.control.from_beginning|player.control.skip|player.control.[0-9]*|player.section.*|player.failure.try_again|player.failure.play_automatically|more.fold.previous|more.fold.next|more.fold.from_beginning|more.rung.*|menu.audio.*|menu.sub.*|menu.off|menu.forced|menu.hit.*|watch-party.watch|player.room.play_anyway) return 0 ;;
   esac
   return 1
 }

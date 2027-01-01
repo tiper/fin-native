@@ -104,12 +104,12 @@ pub fn draw_heading(p: Painter, top: f32, lift: f32, focused: bool) {
     }
 }
 
-/// Credit `i`'s headshot.
-pub fn art(d: &Detail, i: usize) -> Art<'_> {
-    Art::Person {
-        sid: d.sid.raw(),
-        key: d.credit(i).map_or("", |c| c.thumb.as_str()),
-        res: (300, 300),
+/// Credit `i`'s headshot, rendered by `images` (the item's server, or a catalog page's ranked art
+/// server). With none to render it the face draws without a photo: never asked of `UNSET`.
+pub fn art(d: &Detail, i: usize, images: Option<plx_plex::plex::ServerId>) -> Art<'_> {
+    match images {
+        Some(sid) => Art::Person { sid: sid.raw(), key: d.credit(i).map_or("", |c| c.thumb.as_str()), res: (300, 300) },
+        None => Art::Person { sid: d.sid.raw(), key: "", res: (300, 300) },
     }
 }
 

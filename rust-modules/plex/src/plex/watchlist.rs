@@ -92,6 +92,40 @@ pub struct CatalogItem {
     /// picture), an ABSOLUTE https URL the PMS photo transcoder renders. `None` when the answer has
     /// no usable one; the catalog page does not read it.
     pub cover_art: Option<String>,
+    /// What the Detail page of a title no server holds draws beyond the list row (discussion #1659),
+    /// all from the same answer: [`CatalogPage`].
+    pub page: CatalogPage,
+}
+
+/// **The rest of the discover record the Detail page draws**: the art, the clearLogo, the credits,
+/// the review scores and the copy lines. Every image is an ABSOLUTE https URL (image.tmdb.org,
+/// metadata-static.plex.tv) a reachable server's photo transcoder renders; a field the answer drifted
+/// on is empty, never a failure (the title and the id are the only things a read fails on).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogPage {
+    /// `art`, else the `background` entry of `Image[]`.
+    pub art: Option<String>,
+    /// The `clearLogo` entry of `Image[]`.
+    pub logo: Option<String>,
+    pub tagline: Option<String>,
+    pub studio: Option<String>,
+    /// `Role[]` in the service's order (it is billing order), each with its character.
+    pub cast: Vec<CatalogCredit>,
+    pub directors: Vec<CatalogCredit>,
+    pub writers: Vec<CatalogCredit>,
+    /// `Rating[]` as the service sent it: `(image, value, type)`, e.g.
+    /// `("rottentomatoes://image.rating.ripe", 9.2, "critic")`.
+    pub ratings: Vec<(String, f64, String)>,
+}
+
+/// One credit of a discover record: the person's name, the character or job (`role`), the
+/// headshot (an absolute URL, empty when none) and the person's discover id (24 hex digits).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogCredit {
+    pub name: String,
+    pub role: String,
+    pub thumb: String,
+    pub id: String,
 }
 
 /// Why a watchlist call did not produce its answer. HTTP statuses map to the named variants.
@@ -301,6 +335,53 @@ fn cover_art_of(entry: &Value) -> Option<String> {
         .find(|url| url.starts_with("https://") || url.starts_with("http://"))
 }
 
+/// The absolute image of `Image[]` of type `kind`, if the answer carries one.
+fn image_of(entry: &Value, kind: &str) -> Option<String> {
+    entry.get("Image")?.as_array()?.iter()
+        .filter(|image| image.get("type").and_then(Value::as_str) == Some(kind))
+        .filter_map(|image| text(image, "url"))
+        .find(|url| url.starts_with("https://") || url.starts_with("http://"))
+}
+
+/// An absolute image URL, or nothing: the page renders only what a server's photo transcoder can
+/// fetch by URL.
+fn absolute(url: Option<String>) -> Option<String> {
+    url.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+}
+
+/// The credits of array `key` (`Role`, `Director`, `Writer`) in the service's order, without the
+/// nameless rows.
+fn credits_of(entry: &Value, key: &str) -> Vec<CatalogCredit> {
+    entry.get(key).and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| {
+        let name = text(row, "tag")?;
+        let id = text(row, "id").filter(|id| is_hex_id(id)).unwrap_or_default();
+        Some(CatalogCredit {
+            name,
+            role: text(row, "role").unwrap_or_default(),
+            thumb: absolute(text(row, "thumb")).unwrap_or_default(),
+            id,
+        })
+    }).collect()).unwrap_or_default()
+}
+
+/// The page half of a discover record ([`CatalogPage`]). Shape drift costs the field.
+fn page_of(entry: &Value) -> CatalogPage {
+    let ratings = entry.get("Rating").and_then(Value::as_array).map(|rows| rows.iter().filter_map(|row| {
+        let value = row.get("value").and_then(Value::as_f64)?;
+        Some((text(row, "image")?, value, text(row, "type").unwrap_or_default()))
+    }).collect()).unwrap_or_default();
+    CatalogPage {
+        art: absolute(text(entry, "art")).or_else(|| image_of(entry, "background")),
+        logo: image_of(entry, "clearLogo"),
+        tagline: text(entry, "tagline"),
+        studio: text(entry, "studio"),
+        cast: credits_of(entry, "Role"),
+        directors: credits_of(entry, "Director"),
+        writers: credits_of(entry, "Writer"),
+        ratings,
+    }
+}
+
 /// One `Metadata` entry as a [`WatchItem`]. Shape drift costs the field; an entry whose id cannot
 /// be recovered (no usable `ratingKey`, no `plex://` guid to take it from) is skipped because
 /// nothing could act on it. `fallback_hex` is the id the caller asked for.
@@ -486,6 +567,7 @@ impl AccountClient {
             content_rating: text(entry, "contentRating"),
             duration_ms: int(entry, "duration"),
             cover_art: cover_art_of(entry),
+            page: page_of(entry),
         })
     }
 
@@ -808,6 +890,40 @@ mod tests {
     fn catalog_body(extra: &str) -> String {
         format!(r#"{{"MediaContainer":{{"Metadata":[{{"ratingKey":"{HEX}","guid":"plex://movie/{HEX}","type":"movie",
             "title":"A","contentRating":"PG","duration":5400000,"Genre":[{{"tag":"Drama"}}]{extra}}}]}}}}"#)
+    }
+
+    /// **The page half of a discover record** (discussion #1659): the art, the clearLogo, the
+    /// credits in billing order with their characters and discover ids, the review scores and the
+    /// copy lines. A relative or nameless entry is dropped; nothing here fails the read.
+    #[test]
+    fn catalog_item_reads_the_page_the_detail_draws() {
+        let person = "0123456789abcdef0123abcd";
+        let extra = format!(r#","art":"https://image.example/art.jpg","tagline":"T","studio":"S",
+            "Image":[{{"type":"clearLogo","url":"https://image.example/logo.png"}}],
+            "Role":[{{"tag":"Lead","role":"Hero","thumb":"https://image.example/a.jpg","id":"{person}"}},
+                    {{"tag":"Second","role":"Sidekick","thumb":"/library/relative.jpg","id":"7"}},{{"role":"No name"}}],
+            "Director":[{{"tag":"Dee","thumb":"https://image.example/d.jpg","id":"{person}"}}],
+            "Writer":[{{"tag":"Dee"}},{{"tag":"Wren"}}],
+            "Rating":[{{"image":"rottentomatoes://image.rating.ripe","value":9.2,"type":"critic"}},{{"image":"x"}}]"#);
+        let (out, _) = run(vec![ok(&catalog_body(&extra))], |c, t| c.catalog_item(HEX, t));
+        let page = out.unwrap().page;
+        assert_eq!(page.art.as_deref(), Some("https://image.example/art.jpg"));
+        assert_eq!(page.logo.as_deref(), Some("https://image.example/logo.png"));
+        assert_eq!((page.tagline.as_deref(), page.studio.as_deref()), (Some("T"), Some("S")));
+        assert_eq!(page.cast.iter().map(|c| (c.name.as_str(), c.role.as_str())).collect::<Vec<_>>(),
+            [("Lead", "Hero"), ("Second", "Sidekick")], "billing order, the nameless row dropped");
+        assert_eq!(page.cast[0].id, person, "a discover person id is kept");
+        assert_eq!(page.cast[1].id, "", "a numeric id is no discover person id");
+        assert_eq!(page.cast[1].thumb, "", "a relative headshot is no URL a server can fetch");
+        assert_eq!(page.directors[0].name, "Dee");
+        assert_eq!(page.writers.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Dee", "Wren"]);
+        assert_eq!(page.ratings, [("rottentomatoes://image.rating.ripe".to_owned(), 9.2, "critic".to_owned())]);
+
+        let (bare, _) = run(vec![ok(&catalog_body(""))], |c, t| c.catalog_item(HEX, t));
+        assert_eq!(bare.unwrap().page, Default::default(), "an answer with none of it is an empty page, not a failure");
+        let (fallback, _) = run(vec![ok(&catalog_body(r#","Image":[{"type":"background","url":"https://image.example/bg.jpg"}]"#))],
+            |c, t| c.catalog_item(HEX, t));
+        assert_eq!(fallback.unwrap().page.art.as_deref(), Some("https://image.example/bg.jpg"), "no `art`: the background image");
     }
 
     /// The cover is the `coverArt` entry of `Image[]` and nothing else: its neighbours (a poster,

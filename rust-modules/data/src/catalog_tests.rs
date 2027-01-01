@@ -46,6 +46,7 @@ fn item(title: &str, date: Option<&str>) -> CatalogItem {
         content_rating: None,
         duration_ms: None,
         cover_art: None,
+        page: Default::default(),
     }
 }
 
@@ -576,4 +577,94 @@ fn a_tile_state_dictates_the_status_line_and_a_silent_server_never_says_on_no_se
     assert_eq!(CatalogStatus::of_tile(T::ServerOffline), CatalogStatus::ServerOffline);
     assert_eq!(CatalogStatus::of_tile(T::Unknown), CatalogStatus::None);
     assert_eq!(CatalogStatus::of_tile(T::Available), CatalogStatus::None);
+}
+
+/// **A title no server holds, as the Detail page reads it** (discussion #1659): no server address,
+/// the title's discover id as its key, the copy and the credits of the record, and nothing a server
+/// item alone has (a file, seasons, extras, Related, a watch state).
+#[test]
+fn the_record_is_a_detail_with_no_server_and_the_records_credits() {
+    use plx_plex::plex::watchlist::{CatalogCredit, CatalogPage};
+    let credit = |name: &str, role: &str| CatalogCredit { name: name.into(), role: role.into(), thumb: format!("https://image.example/{name}.jpg"), id: "0123456789abcdef0123abcd".into() };
+    let mut covered = item("Paged", Some("2024-02-27"));
+    covered.content_rating = Some("PG-13".into());
+    covered.duration_ms = Some(10_020_000);
+    covered.page = CatalogPage {
+        art: Some("https://image.example/art.jpg".into()),
+        logo: Some("https://image.example/logo.png".into()),
+        tagline: Some("A line.".into()),
+        studio: None,
+        cast: vec![credit("Lead", "Hero"), credit("Second", "Sidekick")],
+        directors: vec![credit("Dee", "")],
+        writers: vec![credit("Dee", ""), credit("Wren", "")],
+        ratings: vec![
+            ("imdb://image.rating".into(), 8.4, "audience".into()),
+            ("rottentomatoes://image.rating.ripe".into(), 9.2, "critic".into()),
+            ("rottentomatoes://image.rating.upright".into(), 9.5, "audience".into()),
+        ],
+    };
+    let d = record_of(&covered, Some("2026-12-30")).detail;
+    assert_eq!(d.sid, ServerId::UNSET, "no server holds it");
+    assert_eq!(d.rk, HEX, "keyed by its discover id, which no numeric rating key equals");
+    assert_eq!(d.guid, format!("plex://movie/{HEX}"));
+    assert_eq!((d.is_show, d.kind.as_str()), (false, "movie"));
+    assert_eq!((d.title.as_str(), d.year, d.rating.as_str(), d.dur_ms), ("Paged", 2027, "PG-13", 10_020_000));
+    assert_eq!((d.summary.as_str(), d.tagline.as_str(), d.aired.as_str()), ("A summary.", "A line.", "2024-02-27"));
+    assert_eq!(d.art, "https://image.example/art.jpg");
+    assert_eq!(d.logo.as_deref(), Some("https://image.example/logo.png"));
+    assert_eq!(d.cast.iter().map(|c| (c.tag.as_str(), c.role.as_str())).collect::<Vec<_>>(), [("Lead", "Hero"), ("Second", "Sidekick")]);
+    assert!(d.cast.iter().all(|c| c.id == 0 && c.tag_key == "0123456789abcdef0123abcd"), "a person by discover id, never a server's numeric id");
+    assert_eq!(d.directors, ["Dee"]);
+    assert_eq!(d.crew.iter().map(|c| (c.tag.as_str(), c.role.as_str())).collect::<Vec<_>>(),
+        [("Dee", "Director, Writer"), ("Wren", "Writer")], "the writer-director is one credit, as on a server item");
+    assert_eq!(d.ratings.len(), 3, "one badge per mark");
+    assert!(d.part.is_empty() && d.seasons.is_empty() && d.extras.is_empty() && d.related.is_empty() && d.collection.is_none());
+    assert!(!d.watched && d.resume_ms == 0);
+
+    let bare = record_of(&item("Bare", None), None).detail;
+    assert_eq!(bare.art, "https://example.invalid/poster.jpg", "no art: the poster");
+    assert!(bare.logo.is_none() && bare.cast.is_empty() && bare.crew.is_empty() && bare.ratings.is_empty());
+    let mut show = item("Show", None);
+    show.item.kind = Some(WatchKind::Show);
+    show.item.guid = String::new();
+    let show = record_of(&show, None).detail;
+    assert_eq!((show.is_show, show.kind.as_str(), show.guid), (true, "show", format!("plex://show/{HEX}")), "a guid from the id");
+}
+
+/// **A catalog page's credits fold by the server item's rules** (#1952 review): the record's
+/// credits become the tags a server item's arrive as, and the cast, the "Directed by" names and
+/// the crew shelf come out of the server item's own functions. The nameless and the repeated
+/// director are where the page's earlier copy of the fold had already drifted: it let the blank
+/// name into "Directed by".
+#[test]
+fn a_catalog_pages_credits_fold_by_the_server_items_rules() {
+    use plx_plex::plex::watchlist::CatalogCredit;
+    let credit = |name: &str, role: &str, id: &str| CatalogCredit {
+        name: name.into(),
+        role: role.into(),
+        thumb: format!("https://example.invalid/{id}.jpg"),
+        id: id.into(),
+    };
+    let mut it = item("Credits", Some("2026-03-12"));
+    it.page.cast = vec![credit("Ann Actor", "Lead", "a1"), credit("Bo Actor", "", "b2")];
+    it.page.directors = vec![credit("Jane Doe", "", "d1"), credit("", "", "d0"), credit("Jane Doe", "", "d1")];
+    it.page.writers = vec![credit("Jane Doe", "", "d1"), credit("Sam Scribe", "", "w2")];
+    let d = catalog_detail(HEX, &it.item.guid, &record_of(&it, Some("2026-10-15")));
+
+    assert_eq!(d.directors, ["Jane Doe"], "blanks and repeats are dropped, as a server item's are");
+    let crew: Vec<(&str, &str, &str)> = d.crew.iter().map(|c| (c.tag.as_str(), c.role.as_str(), c.tag_key.as_str())).collect();
+    assert_eq!(crew, [("Jane Doe", "Director, Writer", "d1"), ("Sam Scribe", "Writer", "w2")]);
+    let cast: Vec<(&str, &str, &str, i64)> = d.cast.iter().map(|c| (c.tag.as_str(), c.role.as_str(), c.tag_key.as_str(), c.id)).collect();
+    assert_eq!(cast, [("Ann Actor", "Lead", "a1", 0), ("Bo Actor", "", "b2", 0)], "the discover id is the person guid, no server id");
+    assert_eq!(d.cast[0].thumb, "https://example.invalid/a1.jpg");
+
+    // and the same people as a server item's tags give the same three lists
+    let tags = |cs: &[CatalogCredit]| -> Vec<plx_plex::plex::Tag> {
+        cs.iter().map(|c| plx_plex::plex::Tag { tag: c.name.clone(), role: c.role.clone(), thumb: c.thumb.clone(), tag_key: c.id.clone(), ..Default::default() }).collect()
+    };
+    let (role, director, writer) = (tags(&it.page.cast), tags(&it.page.directors), tags(&it.page.writers));
+    let names = |cs: &[crate::metadata::Cast]| cs.iter().map(|c| (c.tag.clone(), c.role.clone(), c.tag_key.clone())).collect::<Vec<_>>();
+    assert_eq!(names(&d.cast), names(&crate::metadata::cast_of(&role)));
+    assert_eq!(d.directors, crate::metadata::dedup_tags(&director));
+    assert_eq!(names(&d.crew), names(&crate::metadata::crew_of(&director, &writer)));
 }
