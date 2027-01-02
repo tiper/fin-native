@@ -169,6 +169,7 @@ fn a_catalog_pages_held_card_opens_its_menu_and_a_card_no_server_holds_opens_non
         answered.push((arg.sid, arg.rk));
     }
     assert_eq!(answered, [(sid, "held".to_string())], "the held copy's menu, and none for the card no server holds");
+    plx_plex::plex::reset_servers_for_test();
 }
 
 #[test]
