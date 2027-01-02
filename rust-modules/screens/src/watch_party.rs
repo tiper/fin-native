@@ -734,6 +734,7 @@ pub struct JoinPage {
     left: bool,
     said: Option<&'static str>,
     sent: Option<String>,
+    asked: bool,
     shown: Option<Failure>,
     stale: bool,
     flash_s: f32,
@@ -752,6 +753,7 @@ impl JoinPage {
             left: false,
             said: None,
             sent: None,
+            asked: false,
             shown: None,
             stale: false,
             flash_s: 0.0,
@@ -778,6 +780,7 @@ impl JoinPage {
         self.state.code = typed.code;
         if let Some(code) = typed.send {
             self.sent = Some(code.clone());
+            self.asked = true;
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code })));
         }
         fx.invalidate(plx_machine::present::Provenance::Input);
@@ -803,7 +806,8 @@ impl JoinPage {
             self.sent = None;
             fx.invalidate(plx_machine::present::Provenance::Input);
         }
-        self.shown = failure;
+        // A refusal left by an earlier visit is not this page's to say.
+        self.shown = failure.filter(|_| self.asked);
     }
 
     fn message(&self, view: &PartyView) -> Option<&'static str> {

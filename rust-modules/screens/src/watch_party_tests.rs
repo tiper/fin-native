@@ -719,6 +719,19 @@ mod join_page {
         assert!(!tick_once(&mut page, connecting).1);
     }
 
+    #[test]
+    fn a_refusal_from_an_earlier_visit_is_not_said_when_the_page_opens() {
+        use plx_appkit::watch_party::{Asked, Failure, Refusal};
+        let earlier = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..outside() };
+        let mut page = JoinPage::new(EntryId(0));
+        tick_once(&mut page, earlier.clone());
+        assert_eq!(page.said, None);
+        page.sent = Some("K7MQ2X".to_owned());
+        page.asked = true;
+        tick_once(&mut page, earlier);
+        assert_eq!(page.said, Some(msg::watch_party_refused_not_found()), "a refusal of this visit's own join is");
+    }
+
     fn row_key(page: &PartyPage, id: RowId) -> u32 {
         page.form.index_of(&id).and_then(|index| page.form.key_at(index)).expect("the row is on the page").0
     }
