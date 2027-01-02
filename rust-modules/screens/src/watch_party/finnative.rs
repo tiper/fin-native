@@ -89,9 +89,11 @@ pub struct RoomsPage {
     /// Whether this visit has asked to join: a refusal from an earlier one is not its to say.
     asked: bool,
     shown: Option<Failure>,
-    /// The refusal the view still held when the join was sent: it answers the join before, and goes
-    /// on being published until the join sent now reaches the view.
-    stale: Option<Failure>,
+    /// The refusal the view held when the join was picked: it answers the join before, and goes on
+    /// being published until the join picked now reaches the view.
+    before: Option<Failure>,
+    /// Whether the join picked now has reached the view (the join started, or the refusal changed).
+    reached: bool,
     joining: bool,
     left: bool,
 }
@@ -110,7 +112,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, asked: false, shown: None, stale: None, joining: false, left: false }
+        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, asked: false, shown: None, before: None, reached: false, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -139,16 +141,16 @@ impl RoomsPage {
             fx.push(Fx::Nav(NavOp::Pop));
             return;
         }
-        let failure = view.failure.filter(|failure| failure.asked == Asked::Join && self.asked);
-        if failure != self.stale {
-            self.stale = None;
+        let refused = view.failure.filter(|failure| failure.asked == Asked::Join);
+        if self.sent && (view.phase == Phase::Connecting || refused != self.before) {
+            self.reached = true;
         }
-        let failure = failure.filter(|failure| Some(*failure) != self.stale);
+        let failure = refused.filter(|_| self.asked && (!self.sent || self.reached));
         if failure.is_some() && failure != self.shown {
             self.sent = false;
         }
         self.shown = failure;
-        self.joining = self.sent && (view.phase == Phase::Connecting || self.stale.is_some());
+        self.joining = self.sent && (view.phase == Phase::Connecting || !self.reached);
     }
 
     fn message(&self) -> Option<&'static str> {
@@ -175,7 +177,7 @@ impl RoomsPage {
         listed.get(key.checked_sub(ROOM_KEYS)? as usize).map(|room| room.id.as_str())
     }
 
-    fn join(&mut self, key: u32, fx: &mut Effects<'_, InnerHost>) {
+    fn join(&mut self, key: u32, view: &PartyView, fx: &mut Effects<'_, InnerHost>) {
         if self.joining {
             return;
         }
@@ -183,7 +185,10 @@ impl RoomsPage {
         if let Some(Activation::Action(group)) = self.form.activate(index) {
             self.sent = true;
             self.asked = true;
-            self.stale = self.shown.take();
+            self.joining = true;
+            self.reached = false;
+            self.before = view.failure.filter(|failure| failure.asked == Asked::Join);
+            self.shown = None;
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code: group })));
         }
     }
@@ -211,7 +216,7 @@ impl Machine<InnerHost> for RoomsPage {
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => {
-                self.join(*key, fx);
+                self.join(*key, &cx.views.inputs.watch_party, fx);
                 Handled::Yes
             }
             _ => Handled::No,
