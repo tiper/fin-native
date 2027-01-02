@@ -43,8 +43,8 @@ use std::sync::mpsc::{self, Receiver};
 use plx_data::hudpacks::address::{self, AddressError};
 use plx_data::hudpacks::{DropFile, Entry, FetchError, Notice, OfferView, Refusal, Sha, Trust, Unloadable, BUILTIN_CLASSIC};
 use plx_machine::machine::{
-    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InputOwner, InstanceId, Key, LogicalState,
-    Machine, MachineId, TextEdit, NavOp,
+    Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InstanceId, LogicalState,
+    Machine, MachineId, NavOp,
 };
 use plx_ui::a11y::{A11y, A11yPath, Role, Seg};
 use plx_ui::decision_prompt::{DecisionPrompt, PromptStep};
@@ -58,6 +58,7 @@ use plx_ui::table::Row;
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::{consts, Rect};
 
+use super::address_field::{AddressField, Typing};
 use super::family::{form_activate, form_focus, form_right_target, InnerHost, SettingsPage, ALERT_GROUP};
 use plx_ui::decision_alert::AlertAnswers;
 use super::registry::{word, AppFx, HudCmd, ALERT, BAND};
@@ -153,8 +154,8 @@ struct State {
     confirming: bool,
     affirmative: bool,
     alert_scroll: u32,
-    /// The address field has the keyboard.
-    editing: bool,
+    /// The address row's field: open while it has the keyboard, its text kept across a refusal so it can be corrected.
+    field: AddressField,
     /// A fetch is in flight (the list says so).
     fetching: bool,
     kind: u8,
@@ -168,7 +169,7 @@ struct State {
 impl LogicalState for State {
     fn write(&self, c: &mut Canon) {
         c.u32(self.selected).u32(self.rows).u8(self.notice).bool(self.confirming).bool(self.affirmative).u32(self.alert_scroll)
-            .bool(self.editing).bool(self.fetching).u8(self.kind).u32(self.scene).bool(self.visible).bool(self.suspended).bool(self.pending_select_focus).bool(self.registry_request).bool(self.provisional);
+            .bool(self.field.is_open()).bool(self.fetching).u8(self.kind).u32(self.scene).bool(self.visible).bool(self.suspended).bool(self.pending_select_focus).bool(self.registry_request).bool(self.provisional);
         if let Some(on) = self.end_time {
             c.bool(on).bool(self.saving_end_time);
         }
@@ -176,7 +177,7 @@ impl LogicalState for State {
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
             "player-hud sel={} rows={} confirm={} editing={} fetching={} view={} scene={}",
-            self.selected, self.rows, self.confirming, self.editing, self.fetching, self.kind, self.scene
+            self.selected, self.rows, self.confirming, self.field.is_open(), self.fetching, self.kind, self.scene
         ));
     }
 }
@@ -202,8 +203,6 @@ pub struct HudPage {
     asking: Option<Asking>,
     /// The offer the prompt was last opened for, so a listing that still carries it after the answer does not reopen it.
     offered: Option<Sha>,
-    /// What the viewer has typed into the address row; kept across a refusal so it can be corrected.
-    draft: TextBuffer,
     /// Why the last submitted address was refused, until the next edit.
     address_error: Option<AddressError>,
     prompt: DecisionPrompt,
@@ -378,12 +377,12 @@ fn hud_form(list: &HudList, draft: Option<&TextBuffer>, saving_end_time: bool) -
     }
     // The address row: the keyboard's text while it is up, "Downloading…" while a fetch runs, else what to type. The
     // line is a field hint (and the typed text), so it stays the row's sub-line.
-    let detail = match draft {
-        Some(text) => text.with_insertion_marker("|"),
-        None if list.fetching => msg::settings_hud_fetching().to_owned(),
-        None => msg::settings_hud_address_hint().to_owned(),
+    let row = Row::new(msg::settings_hud_address()).dim(list.fetching);
+    let row = match draft {
+        Some(text) => row.detail_typed(text),
+        None if list.fetching => row.detail(msg::settings_hud_fetching()),
+        None => row.detail(msg::settings_hud_address_hint()),
     };
-    let row = Row::new(msg::settings_hud_address()).detail(detail).dim(list.fetching);
     let address = FormSection::new("").item_keyed(HudId::Address, RowKey(ADDRESS_KEY), RowKind::Button, HudAction::Address, row);
     let mut folder = FormSection::new(msg::settings_hud_folder()).visible(!list.drops.is_empty());
     for (i, file) in list.drops.iter().enumerate() {
@@ -459,7 +458,7 @@ impl HudPage {
             title: String::new(),
             parent: String::new(),
             form: { let mut form = FormTable::page(BAND); form.table.set_empty_text(Some("")); form },
-            state: State { end_time: None, saving_end_time: false, selected: 0, rows: 0, notice: 0, confirming: false, affirmative: false, alert_scroll: 0, editing: false, fetching: false, kind: 0, scene: 0, visible: false, suspended: false, pending_select_focus: false, registry_request: false, provisional: true },
+            state: State { end_time: None, saving_end_time: false, selected: 0, rows: 0, notice: 0, confirming: false, affirmative: false, alert_scroll: 0, field: AddressField::new(""), fetching: false, kind: 0, scene: 0, visible: false, suspended: false, pending_select_focus: false, registry_request: false, provisional: true },
             list: HudList::default(),
             copy: String::new(),
             says: Says::new(),
@@ -469,7 +468,6 @@ impl HudPage {
             end_time_receipt: None,
             asking: None,
             offered: None,
-            draft: TextBuffer::new(String::new(), 0),
             address_error: None,
             strip: plx_ui::widgets::TabStrip::new(),
             controls: None,
@@ -517,7 +515,7 @@ impl HudPage {
         let mut stateful = false;
         let (title, parent, mut copy) = match self.page {
             SettingsPage::PlayerHud => {
-                let (form, says) = hud_form(&self.list, self.state.editing.then_some(&self.draft), self.state.saving_end_time);
+                let (form, says) = hud_form(&self.list, self.state.field.draft(), self.state.saving_end_time);
                 return Built { form, says, title: msg::settings_hud_title().into(), parent: parent_title().into(), copy: copy_of(&self.list, self.address_error) };
             }
             SettingsPage::HudGallery => {
@@ -852,76 +850,37 @@ impl HudPage {
 
     /// Put the keyboard down (its text stays in the draft) and show the row as it is without it.
     fn leave_field(&mut self, fx: &mut Effects<'_, InnerHost>) {
-        if !self.state.editing {
-            return;
+        if self.state.field.close(fx) {
+            self.rebuild(Some(HudId::Address));
+            fx.invalidate(plx_machine::present::Provenance::Input);
         }
-        self.state.editing = false;
-        fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)), Delivery::Keyboard { up: false }));
-        self.rebuild(Some(HudId::Address));
-        fx.invalidate(plx_machine::present::Provenance::Input);
-    }
-
-    /// Edit the draft; any edit clears the refusal of the address before it.
-    fn edit(&mut self, edit: &TextEdit, fx: &mut Effects<'_, InnerHost>) {
-        self.draft.edit(edit);
-        self.address_error = None;
-        self.rebuild(Some(HudId::Address));
-        fx.invalidate(plx_machine::present::Provenance::Input);
     }
 
     /// OK on the keyboard: a good address leaves as a fetch, a refused one is said under the title.
     fn submit(&mut self, fx: &mut Effects<'_, InnerHost>) {
-        match address::parse(self.draft.text()) {
+        self.state.field.close(fx);
+        match address::parse(self.state.field.text()) {
             Ok(address) => {
                 self.address_error = None;
-                self.leave_field(fx);
                 fx.push(Fx::App(AppFx::Huds(HudCmd::Fetch(address))));
             }
-            Err(why) => {
-                self.address_error = Some(why);
-                self.leave_field(fx);
-            }
+            Err(why) => self.address_error = Some(why),
         }
     }
 
-    /// Input while the address field has the keyboard (or the OS reports it): the OS's text edits, the remote's
-    /// Left/Right/Backspace, OK to submit and Back to put the keyboard down. Every other key is the field's, not focus travel.
-    fn typing(&mut self, kind: &InputKind<u32>, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
-        match kind {
-            // The television took its keyboard down by itself: the field closes with what was typed kept.
-            InputKind::SystemKeyboard(up) => {
-                if !*up && self.state.editing {
-                    self.state.editing = false;
-                    self.rebuild(Some(HudId::Address));
-                    fx.invalidate(plx_machine::present::Provenance::Input);
-                }
-                Handled::Yes
-            }
-            InputKind::Text(edit) if self.state.editing || matches!(cx.owner, InputOwner::System(_)) => {
-                self.edit(edit, fx);
-                Handled::Yes
-            }
-            InputKind::Key { key, sym, edge, .. } if self.state.editing => {
-                if *edge == Edge::Up {
-                    return Handled::Yes;
-                }
-                let edit = match (*key, *sym) {
-                    (Key::Left, _) => Some(TextEdit::Left),
-                    (Key::Right, _) => Some(TextEdit::Right),
-                    (_, plx_ui::consts::SDLK_BACKSPACE) => Some(TextEdit::Backspace),
-                    (_, plx_ui::consts::SDLK_CLEAR) => Some(TextEdit::Clear),
-                    _ => None,
-                };
-                match (edit, *key) {
-                    (Some(edit), _) => self.edit(&edit, fx),
-                    (None, Key::Back) => self.leave_field(fx),
-                    (None, Key::Ok) => self.submit(fx),
-                    _ => {}
-                }
-                Handled::Yes
-            }
-            _ => Handled::No,
+    /// Input while the address field has the keyboard (or the OS reports it). Any edit clears the refusal of the
+    /// address before it.
+    fn typing(&mut self, kind: &InputKind<u32>, fx: &mut Effects<'_, InnerHost>) -> Handled {
+        match self.state.field.typing(kind, fx) {
+            Typing::Pass => return Handled::No,
+            Typing::Held => return Handled::Yes,
+            Typing::Edited => self.address_error = None,
+            Typing::Closed => {}
+            Typing::Submitted => self.submit(fx),
         }
+        self.rebuild(Some(HudId::Address));
+        fx.invalidate(plx_machine::present::Provenance::Input);
+        Handled::Yes
     }
 
     /// Play on the row of a package from a development source: its recorded address leaves as the fetch the address row
@@ -976,13 +935,9 @@ impl HudPage {
                 );
             }
             // A fetch in flight takes no second request: the row is dimmed and OK on it does nothing.
-            Some(HudAction::Address) if !self.list.fetching && !self.state.editing => {
-                self.state.editing = true;
+            Some(HudAction::Address) if !self.list.fetching && !self.state.field.is_open() => {
                 self.address_error = None;
-                let text = self.draft.text().to_owned();
-                let end = text.len();
-                self.draft = TextBuffer::new(text, end);
-                fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)), Delivery::Keyboard { up: true }));
+                self.state.field.open(fx);
                 self.rebuild(Some(HudId::Address));
             }
             Some(HudAction::Address) | Some(HudAction::Inert) | None => {}
@@ -1103,7 +1058,7 @@ impl Machine<InnerHost> for HudPage {
                 self.follow.update(t.dt());
                 Handled::Yes
             }
-            ScreenEvent::Input(InputEvent { kind, .. }) if self.state.editing || matches!(kind, InputKind::SystemKeyboard(_)) => self.typing(kind, cx, fx),
+            ScreenEvent::Input(InputEvent { kind, .. }) if self.state.field.is_open() || matches!(kind, InputKind::SystemKeyboard(_)) => self.typing(kind, fx),
             ScreenEvent::Suspend => {
                 self.preview_cycle.pause(cx.tick);
                 self.state.suspended = true;

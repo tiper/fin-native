@@ -70,6 +70,7 @@ fn each_request_names_what_it_asked() {
         (WatchPartyReq::DeclineMismatch, Asked::Decline),
         (WatchPartyReq::SearchAgain, Asked::SearchAgain),
         (WatchPartyReq::AcceptNotice, Asked::Notice),
+        (WatchPartyReq::UseRelay { base: None }, Asked::Relay),
     ];
     for (request, asked) in cases {
         assert_eq!(request.asked(), asked, "{request:?}");

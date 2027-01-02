@@ -141,6 +141,7 @@ pub struct Row {
     pub label_origin: Origin,
     pub detail: String, // optional sub-line ("" = none)
     pub detail_origin: Origin,
+    detail_caret: Option<usize>,
     pub badges: Vec<Badge>,
     pub checked: bool, // shows the leading checkmark (the ACTIVE item)
     /// A **switch** rather than a choice: `Some(on)` states itself as the word `On`/`Off` at the
@@ -222,6 +223,19 @@ pub struct Row {
     /// wears a chevron each side of it. `None` (every row that never asks) draws exactly as before.
     pub stepper: Option<Steps>,
 }
+const INSERTION_MARKER: &str = "|";
+const ELLIPSIS: &str = "\u{2026}";
+
+fn first_shown(text: &str, caret: usize, width: f32, measure: impl Fn(&str) -> f32) -> usize {
+    let after = if caret < text.len() { ELLIPSIS } else { "" };
+    let starts: Vec<usize> = text[..caret].char_indices().map(|(at, _)| at).collect();
+    let hides_the_caret = |&from: &usize| {
+        let before = if from > 0 { ELLIPSIS } else { "" };
+        measure(&format!("{before}{}{after}", &text[from..caret])) > width
+    };
+    starts.get(starts.partition_point(hides_the_caret)).copied().unwrap_or(caret)
+}
+
 impl Row {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -229,6 +243,7 @@ impl Row {
             label_origin: Origin::default(),
             detail: String::new(),
             detail_origin: Origin::default(),
+            detail_caret: None,
             badges: Vec::new(),
             checked: false,
             toggle: None,
@@ -308,6 +323,16 @@ impl Row {
     pub fn server_detail(mut self) -> Self {
         self.detail_origin = Origin::Server;
         self
+    }
+    pub fn detail_typed(mut self, draft: &crate::text_buffer::TextBuffer) -> Self {
+        self.detail = draft.with_insertion_marker(INSERTION_MARKER);
+        self.detail_caret = Some(draft.caret() + INSERTION_MARKER.len());
+        self.server_detail()
+    }
+    fn shown_detail(&self, width: f32, measure: impl Fn(&str) -> f32) -> String {
+        let from = self.detail_caret.map_or(0, |caret| first_shown(&self.detail, caret, width, &measure));
+        let text = format!("{}{}", if from > 0 { ELLIPSIS } else { "" }, &self.detail[from..]);
+        plx_gfx::text::elide_by(&text, width, false, measure)
     }
     /// Mark [`Self::value`] as server/user text — see [`Row::server_label`].
     pub fn server_value(mut self) -> Self {
@@ -2567,9 +2592,7 @@ impl TableView {
             // occupies the sub-line's band too, and an unbounded sub-line would run under it.
             if !row.detail.is_empty() {
                 let sub = if row.disabled { theme::DISABLED.label } else { on_pill(dimc, theme::scrim_black(0.6)) };
-                let detail = plx_gfx::text::elide_by(&row.detail, text_w, false, |t| {
-                    measure.width_str(t, theme::size::CAPTION, false)
-                });
+                let detail = row.shown_detail(text_w, |t| measure.width_str(t, theme::size::CAPTION, false));
                 if let Ok(cd) = CString::new(detail) {
                     p.text(
                         cd.as_ptr(),
@@ -3085,6 +3108,22 @@ mod tests {
     }
 
     /// `fit_report` does not flag a short value that fits, and still flags one that does not.
+    #[test]
+    fn a_typed_detail_keeps_its_caret_on_screen() {
+        use crate::text_buffer::TextBuffer;
+        let chars = |t: &str| t.chars().count() as f32;
+        let shown = |text: &str, caret: usize| Row::new("Address").detail_typed(&TextBuffer::new(text.into(), caret)).shown_detail(10.0, chars);
+        assert_eq!(shown("abcdefghi", 9), "abcdefghi|", "a draft that fits is whole");
+        assert_eq!(shown("abcdefghijkl", 12), "\u{2026}efghijkl|", "the end being typed, not the start");
+        assert_eq!(shown("abcdefghijkl", 0), "|abcdefgh\u{2026}", "the start when the caret is there");
+        assert_eq!(shown("abcdefghijklmnop", 10), "\u{2026}defghij|\u{2026}", "a cut on both sides");
+        assert_eq!(shown("\u{e0}bcdefghij\u{e8}\u{e9}", "\u{e0}bcdefghij\u{e8}\u{e9}".len()), "\u{2026}efghij\u{e8}\u{e9}|");
+        assert!((0..=12).all(|at| shown("abcdefghijkl", at).contains('|')));
+        let row = Row::new("Address").detail_typed(&TextBuffer::new("abc".into(), 3));
+        assert!(row.detail == "abc|" && row.detail_origin == Origin::Server, "what a viewer types is not the app's own text");
+        assert_eq!(Row::new("Address").detail("abcdefghijkl").shown_detail(10.0, chars), "abcdefghi\u{2026}", "a detail nobody types keeps its start");
+    }
+
     #[test]
     fn fit_report_does_not_flag_a_short_value_that_fits() {
         use plx_base::fontcov::advances::ShippedMeasure as M;

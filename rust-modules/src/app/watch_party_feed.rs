@@ -59,6 +59,10 @@ impl PartyFeed {
         self.failure = Some(Failure { asked, refusal: refusal_of(code) });
     }
 
+    pub(crate) fn forget_failure(&mut self) {
+        self.failure = None;
+    }
+
     pub(crate) fn absorb(&mut self, outcomes: &[(u64, Outcome)]) {
         for (call, outcome) in outcomes {
             let Some(asked) = self.asked.remove(call) else { continue };
@@ -120,7 +124,7 @@ impl PartyFeed {
 
 const LOGGED_KINDS: [&str; 8] = ["play", "pause", "seek", "rate", "media", "stall", "ended", "host"];
 
-const LOGGED_CODES: [&str; 18] = [
+const LOGGED_CODES: [&str; 19] = [
     "invalid_message",
     "unsupported",
     "rate_limited",
@@ -139,6 +143,7 @@ const LOGGED_CODES: [&str; 18] = [
     "no_room",
     "no_name",
     "no_relay",
+    "not_saved",
 ];
 
 fn logged(text: &str, known: &[&'static str]) -> &'static str {

@@ -166,6 +166,8 @@ Every Settings drill-down is a family-stack push through `family::form_activate`
   ordinal accessibility ids; every other row names itself.
 - **A row's detail is one line in every language**: what does not fit goes to the page's sentence
   (`FollowCopy`), which the fit test in `watch_party_tests.rs` holds for all fourteen catalogs.
+- **A typed address is an `AddressField`** (`address_field.rs`, shared with the Player HUD page): the field owns the
+  text, the caret and the keyboard's raise and close; the page decides what an accepted or refused address does.
 - **A new sentence goes into `sentences`**: the left column hangs under the longest one the page can show, and
   `every_sentence_the_page_can_show_is_one_the_left_column_hangs_under` fails for one left out.
 

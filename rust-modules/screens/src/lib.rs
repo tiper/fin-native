@@ -13,6 +13,7 @@
 //! concrete host and the rig it lends the dispatcher.
 
 pub mod about_panel;
+mod address_field;
 pub mod account_menu;
 pub mod alt_sources;
 pub mod tracks_panel;

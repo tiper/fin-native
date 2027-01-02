@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use plx_data::web_address::{self, WebAddressError};
 use plx_appkit::watch_party::{code_from, Asked, Failure, PartyView, Phase, Refusal, WatchPartyReq, CODE_LENGTH};
 use plx_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InstanceId, Key,
@@ -23,6 +24,7 @@ use plx_ui::text_buffer::TextBuffer;
 use plx_ui::text_view::TextView;
 use plx_ui::{code_boxes, error_flash, theme, Rect};
 
+use super::address_field::{AddressField, Typing};
 use super::family::{form_focus, form_right_target, InnerHost, SettingsPage, ALERT_GROUP};
 use super::registry::{word, AppFx, ALERT, BAND};
 
@@ -44,6 +46,7 @@ pub(crate) enum RowId {
     Media,
     Watch,
     Mismatch,
+    Relay,
     SearchAgain,
     Person(u8),
     Control,
@@ -60,6 +63,7 @@ impl FormId for RowId {
             RowId::Media => 3,
             RowId::Watch => 4,
             RowId::Mismatch => 5,
+            RowId::Relay => 6,
             RowId::SearchAgain => 7,
             RowId::Control => 8,
             RowId::Lock => 9,
@@ -75,6 +79,7 @@ impl FormId for RowId {
             RowId::Media => None,
             RowId::Watch => Some("watch"),
             RowId::Mismatch => Some("mismatch"),
+            RowId::Relay => Some("relay"),
             RowId::SearchAgain => Some("search_again"),
             RowId::Control => Some("everyone_controls"),
             RowId::Lock => Some("lock"),
@@ -88,6 +93,7 @@ impl FormId for RowId {
 pub(crate) enum Act {
     Create,
     Join,
+    Relay,
     Leave,
     Watch,
     Mismatch,
@@ -102,14 +108,39 @@ pub(crate) fn party_form(view: &PartyView, room_time: &str) -> Form<RowId, Act, 
     if view.in_room() {
         return room::room_form(view, room_time);
     }
+    outside_form(view, None)
+}
+
+fn outside_form(view: &PartyView, draft: Option<&TextBuffer>) -> Form<RowId, Act, SettingsPage> {
     let connecting = view.phase == Phase::Connecting;
-    Form::new().section(
-        FormSection::new(msg::watch_party_room_section())
-            .item(RowId::Create, RowKind::Button, Act::Create, Row::new(msg::watch_party_create()))
-            .inert(connecting)
-            .item(RowId::Join, RowKind::Button, Act::Join, Row::new(msg::watch_party_join()).chevron(true))
-            .inert(connecting),
-    )
+    let relay = Row::new(msg::watch_party_relay_own());
+    let relay = match (draft, &view.relay) {
+        (Some(draft), _) => relay.detail_typed(draft),
+        (None, Some(own)) => relay.detail(own).server_detail(),
+        (None, None) => relay.detail(msg::watch_party_relay_hint()),
+    };
+    Form::new()
+        .section(
+            FormSection::new(msg::watch_party_room_section())
+                .item(RowId::Create, RowKind::Button, Act::Create, Row::new(msg::watch_party_create()))
+                .inert(connecting)
+                .item(RowId::Join, RowKind::Button, Act::Join, Row::new(msg::watch_party_join()).chevron(true))
+                .inert(connecting),
+        )
+        .section(
+            FormSection::new("")
+                .item(RowId::Relay, RowKind::Button, Act::Relay, relay)
+                .inert(connecting),
+        )
+}
+
+pub(crate) fn relay_refusal(why: WebAddressError) -> &'static str {
+    match why {
+        WebAddressError::HttpNotPrivate => msg::settings_hud_address_lan(),
+        WebAddressError::Form | WebAddressError::Malformed | WebAddressError::NoHost | WebAddressError::Userinfo | WebAddressError::BadPort => {
+            msg::watch_party_relay_form()
+        }
+    }
 }
 
 pub(crate) fn create_refusal(refusal: Refusal) -> &'static str {
@@ -140,6 +171,7 @@ pub(crate) fn join_refusal(refusal: Refusal) -> &'static str {
 pub(crate) fn sentence(view: &PartyView) -> &'static str {
     match view.failure {
         Some(Failure { asked: Asked::Create, refusal }) if !view.in_room() => create_refusal(refusal),
+        Some(Failure { asked: Asked::Relay, .. }) if !view.in_room() => msg::settings_playback_save_failed(),
         Some(_) | None if view.phase == Phase::Connecting => msg::watch_party_connecting(),
         Some(_) | None if matches!(view.here, plx_appkit::watch_party::Here::Mismatch { .. }) && view.in_room() => msg::watch_party_mismatch_sentence(),
         Some(_) | None if view.in_room() && view.host => msg::watch_party_room_copy_host(),
@@ -155,6 +187,8 @@ pub(crate) fn row_sentence(view: &PartyView, id: Option<RowId>) -> Option<String
             .get(usize::from(index))
             .filter(|person| room::makes_host(view, person))
             .map(|person| msg::watch_party_make_host_sentence(&person.name)),
+        RowId::Relay if matches!(view.failure, Some(Failure { asked: Asked::Relay, .. })) => None,
+        RowId::Relay => Some(msg::watch_party_relay_sentence().to_owned()),
         RowId::Watch => Some(msg::watch_party_watch_sentence().to_owned()),
         RowId::Control => Some(msg::watch_party_control_sentence().to_owned()),
         RowId::Lock => Some(msg::watch_party_lock_sentence().to_owned()),
@@ -172,6 +206,10 @@ pub(crate) fn sentences(view: &PartyView) -> Vec<String> {
             msg::watch_party_refused_relay_full(),
             msg::watch_party_refused_unreachable(),
             msg::watch_party_refused_create(),
+            msg::watch_party_relay_sentence(),
+            msg::watch_party_relay_form(),
+            msg::settings_hud_address_lan(),
+            msg::settings_playback_save_failed(),
         ]
         .map(str::to_owned)
         .into();
@@ -199,7 +237,7 @@ pub(crate) fn request_of(act: Act, view: &PartyView) -> Option<WatchPartyReq> {
         Act::SearchAgain => WatchPartyReq::SearchAgain,
         Act::Control => WatchPartyReq::EveryoneControls(!view.everyone_controls),
         Act::Lock => WatchPartyReq::Lock(!view.locked),
-        Act::Join | Act::Watch | Act::Mismatch | Act::MakeHost(_) => return None,
+        Act::Join | Act::Relay | Act::Watch | Act::Mismatch | Act::MakeHost(_) => return None,
     })
 }
 
@@ -220,14 +258,15 @@ struct PartyState {
     sel: RowKey,
     asking: bool,
     in_room: bool,
+    relay: AddressField,
 }
 
 impl LogicalState for PartyState {
     fn write(&self, w: &mut Canon) {
-        w.u32(self.sel.0).bool(self.asking).bool(self.in_room);
+        w.u32(self.sel.0).bool(self.asking).bool(self.in_room).bool(self.relay.is_open());
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("watch-party sel={} asking={} room={}", self.sel.0, self.asking, self.in_room));
+        out.push_str(&format!("watch-party sel={} asking={} room={} editing={}", self.sel.0, self.asking, self.in_room, self.relay.is_open()));
     }
 }
 
@@ -244,6 +283,7 @@ pub struct PartyPage {
     host: DecisionPrompt,
     mismatch: DecisionPrompt,
     asking: Option<Ask>,
+    relay_error: Option<WebAddressError>,
     state: PartyState,
 }
 
@@ -272,8 +312,9 @@ impl PartyPage {
             host: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, msg::settings_cancel_c(), msg::watch_party_make_host_confirm_c()),
             mismatch: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, msg::watch_party_dont_play_c(), msg::watch_party_play_anyway_c()),
             asking: None,
+            relay_error: None,
             room_time: String::new(),
-            state: PartyState { sel, asking: false, in_room: view.in_room() },
+            state: PartyState { sel, asking: false, in_room: view.in_room(), relay: AddressField::new(view.relay.as_deref().unwrap_or_default()) },
             view,
         }
     }
@@ -326,7 +367,7 @@ impl PartyPage {
         let kept = if view.in_room() { held.and_then(|id| room::survivor(id, view)) } else { held };
         let keep = if moves { opening } else { kept.or(opening) };
         let vanished = !moves && view.in_room() && keep != held;
-        let form = party_form(view, &room_time);
+        let form = if view.in_room() { party_form(view, &room_time) } else { outside_form(view, self.state.relay.draft()) };
         if entering {
             self.form.set(form, keep.as_ref());
         } else {
@@ -343,11 +384,46 @@ impl PartyPage {
     }
 
     fn follow_row(&mut self) {
-        let said = row_sentence(&self.view, self.form.selected_id().copied());
+        let refused = self.relay_error.map(|why| relay_refusal(why).to_owned());
+        let said = refused.or_else(|| row_sentence(&self.view, self.form.selected_id().copied()));
         match said {
             Some(text) => self.follow.follow(&text),
             None => self.follow.follow(sentence(&self.view)),
         };
+    }
+
+    fn show_relay(&mut self, fx: &mut Effects<'_, InnerHost>) {
+        if !self.view.in_room() {
+            let row = self.form.selected_id().copied();
+            self.form.set_sliding(outside_form(&self.view, self.state.relay.draft()), row.as_ref());
+            self.follow_row();
+        }
+        fx.invalidate(plx_machine::present::Provenance::Input);
+    }
+
+    fn submit_relay(&mut self, fx: &mut Effects<'_, InnerHost>) {
+        let typed = self.state.relay.text().trim();
+        let base = if typed.is_empty() { Ok(None) } else { web_address::base(typed).map(|address| Some(address.into_parts().0)) };
+        match base {
+            Ok(base) => {
+                self.relay_error = None;
+                self.state.relay.close(fx);
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::UseRelay { base })));
+            }
+            Err(why) => self.relay_error = Some(why),
+        }
+    }
+
+    fn typing(&mut self, kind: &InputKind<u32>, fx: &mut Effects<'_, InnerHost>) -> Handled {
+        match self.state.relay.typing(kind, fx) {
+            Typing::Pass => return Handled::No,
+            Typing::Held => return Handled::Yes,
+            Typing::Edited => self.relay_error = None,
+            Typing::Closed => {}
+            Typing::Submitted => self.submit_relay(fx),
+        }
+        self.show_relay(fx);
+        Handled::Yes
     }
 
     fn focus(&self, fx: &mut Effects<'_, InnerHost>, group: GroupId) {
@@ -381,6 +457,11 @@ impl PartyPage {
         match act {
             Act::Create | Act::Join if self.view.notice_due => self.ask(Ask::Notice(act), fx),
             Act::Join => fx.push(Fx::Nav(NavOp::Push(SettingsPage::WatchPartyJoin))),
+            Act::Relay => {
+                self.relay_error = None;
+                self.state.relay.open(fx);
+                self.show_relay(fx);
+            }
             Act::Watch => fx.push(Fx::App(AppFx::Loop(super::registry::LoopReq::WatchWithRoom))),
             Act::Mismatch => {
                 if let plx_appkit::watch_party::Here::Mismatch { delta_ms } = self.view.here {
@@ -421,6 +502,13 @@ impl PartyPage {
 
     fn activate(&mut self, key: u32, fx: &mut Effects<'_, InnerHost>) {
         let Some(index) = self.form.index_of_key(RowKey(key)) else { return };
+        if self.state.relay.is_open() {
+            if self.form.index_of(&RowId::Relay) != Some(index) {
+                self.state.relay.close(fx);
+                self.show_relay(fx);
+            }
+            return;
+        }
         if let Some(plx_ui::form::Activation::Action(act)) = self.form.activate(index) {
             self.act(act, fx);
         }
@@ -439,9 +527,19 @@ impl Machine<InnerHost> for PartyPage {
             }
         }
         match ev {
+            ScreenEvent::Input(InputEvent { kind, .. }) if self.state.relay.is_open() || matches!(kind, InputKind::SystemKeyboard(_)) => self.typing(kind, fx),
+            ScreenEvent::Suspend | ScreenEvent::WillLeave(_) | ScreenEvent::Unmount | ScreenEvent::Cover => {
+                if self.state.relay.close(fx) {
+                    self.show_relay(fx);
+                }
+                Handled::No
+            }
             ScreenEvent::Tick(t) => {
                 let view = cx.views.inputs.watch_party.clone();
                 let time = room_time(&view, cx.tick.ms);
+                if view.in_room() {
+                    self.state.relay.close(fx);
+                }
                 if let Some(focus) = self.refresh(&view, time) {
                     fx.invalidate(plx_machine::present::Provenance::Input);
                     if focus && self.asking.is_none() {
@@ -462,6 +560,9 @@ impl Machine<InnerHost> for PartyPage {
                 form_focus(&mut self.form, to.elem);
                 if let Some(key) = self.form.key_at(self.form.table.sel.max(0) as usize) {
                     self.state.sel = key;
+                }
+                if self.form.selected_id() != Some(&RowId::Relay) {
+                    self.relay_error = None;
                 }
                 self.follow_row();
                 Handled::Yes

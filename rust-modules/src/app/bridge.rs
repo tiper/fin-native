@@ -773,6 +773,8 @@ pub(crate) struct BridgeRetained {
     screen_grant_session: std::sync::Arc<plx_plex::plex::session::Session>,
     live_screen_inputs: bool,
     watch_party_notice_seat: Option<(plx_plex::plex::session::Seat, u32)>,
+    watch_party_relay_seat: Option<(plx_plex::plex::session::Seat, u32, Option<String>)>,
+    watch_party_relay_write: Option<plx_base::storage_worker::TypedTicket<bool>>,
     pub(crate) card_motion_policy: super::card_motion_policy::Capture,
 
     /// This frame's publication of the playback session — see `AppViews::session`. Refreshed by
@@ -1207,6 +1209,8 @@ impl BridgeRetained {
             clock_scratch: Default::default(),
             screen_inputs: Default::default(), screen_grant_key: None, screen_cache_revision: None, screen_grant_session: Default::default(), live_screen_inputs,
             watch_party_notice_seat: None,
+            watch_party_relay_seat: None,
+            watch_party_relay_write: None,
             card_motion_policy: if live_screen_inputs { Default::default() } else { super::card_motion_policy::Capture::neutral() },
 
             playback: plx_media::route::PlaybackSession::IDLE,
@@ -1928,10 +1932,12 @@ impl Bridge<'_> {
 
     pub(crate) fn publish_watch_party(&mut self, now: u32) -> bool {
         if !self.retained.live_screen_inputs { return false; }
+        self.settle_watch_party_relay();
         let mut next = self.watch_party.view(now);
         next.carry_from(&self.retained.screen_inputs.watch_party);
         next.name = self.seated_name().unwrap_or_default();
-        next.notice_due = !self.watch_party_notice_accepted();
+        next.relay = self.watch_party_relay();
+        next.notice_due = next.relay.is_none() && !self.watch_party_notice_accepted();
         next.offered = self.retained.screen_inputs.settled && plx_net::net::threaded_tls_ready();
         let waiting = next.phase == plx_appkit::watch_party::Phase::Reconnecting;
         let room = next.people_in_room().map(|count| super::chrome::BarRoom { count, waiting });
@@ -4514,6 +4520,48 @@ impl Bridge<'_> {
         let _ = super::preferences::keep_capability("watch party notice", move |write| {
             plx_plex::plex::session::persist_profile_watch_party_notice(write, version)
         });
+    }
+
+    pub(crate) fn watch_party_relay(&self) -> Option<String> {
+        let inputs = &self.retained.screen_inputs;
+        let seat = inputs.profile.seat();
+        match &self.retained.watch_party_relay_seat {
+            Some((chosen, generation, relay)) if (chosen, *generation) == (&seat, inputs.profile.generation) => relay.clone(),
+            Some(_) | None => plx_plex::plex::session::stored_watch_party_relay(&self.retained.screen_grant_session, &seat),
+        }
+    }
+
+    pub(crate) fn use_watch_party_relay(&mut self, relay: Option<String>) {
+        let profile = &self.retained.screen_inputs.profile;
+        self.retained.watch_party_relay_seat = Some((profile.seat(), profile.generation, relay.clone()));
+        self.watch_party.forget_failure();
+        self.retained.watch_party_relay_write = super::preferences::keep_capability("watch party relay", move |write| {
+            plx_plex::plex::session::persist_profile_watch_party_relay(write, relay)
+        });
+        if self.retained.watch_party_relay_write.is_none() {
+            self.drop_unsaved_watch_party_relay();
+        }
+    }
+
+    fn settle_watch_party_relay(&mut self) {
+        let Some(write) = &self.retained.watch_party_relay_write else { return };
+        let saved = match write.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            Ok(saved) => saved,
+        };
+        self.retained.watch_party_relay_write = None;
+        if !saved {
+            self.drop_unsaved_watch_party_relay();
+        }
+    }
+
+    fn drop_unsaved_watch_party_relay(&mut self) {
+        let profile = &self.retained.screen_inputs.profile;
+        let chosen = self.retained.watch_party_relay_seat.take();
+        if chosen.is_some_and(|(seat, generation, _)| (seat, generation) == (profile.seat(), profile.generation)) {
+            self.watch_party.refuse(plx_appkit::watch_party::Asked::Relay, "not_saved");
+        }
     }
 
     pub(crate) fn watch_party_takes_presses(&self) -> bool {
@@ -7754,6 +7802,83 @@ mod screen_input_publication_tests {
     }
 
     #[test]
+    fn an_own_relay_carries_every_room_shows_on_the_view_and_asks_for_no_notice() {
+        use plx_appkit::watch_party::{Asked, Failure, Refusal, WatchPartyReq};
+        use plx_plex::plex::session::{CurrentProfile, UserRef};
+        let _serial = plx_base::testlock::serial();
+        let stored = plx_plex::plex::session::TempSession::new("watch-party-own-relay");
+        stored.seated("sam", "tok-relay");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        *bridge.watch_party = crate::app::watch_party::WatchParty::new(crate::app::adapters::watch_party::WatchPartyAdapter::fixture());
+        bridge.retained.live_screen_inputs = true;
+        let sam = |generation: u32| {
+            let user = Some(UserRef { uuid: "sam".to_owned(), title: "Sam".to_owned(), ..UserRef::default() });
+            std::sync::Arc::new(CurrentProfile { generation, user, stamp: "account".to_owned() })
+        };
+        bridge.retained.screen_inputs.profile = sam(1);
+        let own = "https://relay.example.com".to_owned();
+        plx_base::devtrig::with_private_triggers(|| {
+            bridge.watch_party.refuse(Asked::Create, "unreachable");
+            bridge.publish_watch_party(1000);
+            assert!(bridge.retained.screen_inputs.watch_party.notice_due);
+            bridge.execute_watch_party_request(WatchPartyReq::UseRelay { base: Some(own.clone()) }, 1000);
+            bridge.publish_watch_party(1000);
+            let view = bridge.retained.screen_inputs.watch_party.clone();
+            assert_eq!((view.relay.as_ref(), view.notice_due, view.failure), (Some(&own), false, None));
+            bridge.execute_watch_party_request(WatchPartyReq::Create, 1000);
+            assert_eq!(bridge.watch_party.view(1000).failure, None);
+            let opened: Vec<String> = bridge.watch_party.adapter_mut().fixture_mut().opened.iter().map(|(_, url)| url.clone()).collect();
+            assert_eq!(opened, ["wss://relay.example.com/v1/ws"], "the own relay alone, with no list fetched");
+            assert!(bridge.watch_party.adapter_mut().fixture_mut().fetched.is_empty());
+        });
+        bridge.retained.screen_inputs.profile = sam(2);
+        assert_eq!(bridge.watch_party_relay(), None, "another sign-in reads what is stored");
+        *bridge.watch_party = crate::app::watch_party::WatchParty::new(crate::app::adapters::watch_party::WatchPartyAdapter::fixture());
+        plx_base::devtrig::with_private_triggers(|| {
+            bridge.execute_watch_party_request(WatchPartyReq::UseRelay { base: Some("https://relay.example.com?x".to_owned()) }, 1000);
+            bridge.execute_watch_party_request(WatchPartyReq::Create, 1000);
+            assert_eq!(bridge.watch_party.view(1000).failure, Some(Failure { asked: Asked::Create, refusal: Refusal::Other }));
+            assert!(!bridge.watch_party.started(), "a relay that cannot be used is never swapped for the public ones");
+            bridge.execute_watch_party_request(WatchPartyReq::UseRelay { base: None }, 1000);
+            bridge.publish_watch_party(1000);
+            let view = bridge.retained.screen_inputs.watch_party.clone();
+            assert_eq!((view.relay.as_ref(), view.notice_due), (None, true), "back on the public relays the notice is due again");
+        });
+    }
+
+    #[test]
+    fn a_stored_relay_is_the_seated_profile_s_until_a_new_one_is_chosen() {
+        use plx_plex::plex::session::{CurrentProfile, ProfilePrefs, ProfilePrefsRecord, Session, UserRef};
+        let _serial = plx_base::testlock::serial();
+        let stored = plx_plex::plex::session::TempSession::new("watch-party-stored-relay");
+        stored.seated("sam", "tok-relay");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        let record = |user: &str, relay: &str| ProfilePrefsRecord {
+            user: user.to_owned(),
+            account: "account".to_owned(),
+            prefs: ProfilePrefs { watch_party_relay: Some(relay.to_owned()), ..ProfilePrefs::default() },
+            ..ProfilePrefsRecord::default()
+        };
+        let mut session = Session::default();
+        session.prefs.profile_prefs = vec![record("sam", "https://sam.example"), record("ann", "https://ann.example")];
+        bridge.retained.screen_grant_session = std::sync::Arc::new(session);
+        let seat = |bridge: &mut super::Bridge<'_>, uuid: &str| {
+            let user = Some(UserRef { uuid: uuid.to_owned(), title: uuid.to_owned(), ..UserRef::default() });
+            bridge.retained.screen_inputs.profile = std::sync::Arc::new(CurrentProfile { generation: 1, user, stamp: "account".to_owned() });
+        };
+        seat(&mut bridge, "sam");
+        assert_eq!(bridge.watch_party_relay().as_deref(), Some("https://sam.example"));
+        bridge.use_watch_party_relay(None);
+        assert_eq!(bridge.watch_party_relay(), None, "cleared at once, before the write lands");
+        seat(&mut bridge, "ann");
+        assert_eq!(bridge.watch_party_relay().as_deref(), Some("https://ann.example"), "each profile has its own");
+        seat(&mut bridge, "ben");
+        assert_eq!(bridge.watch_party_relay(), None);
+    }
+
+    #[test]
     fn captured_preference_live_pick_moves_without_waiting_for_stored_session() {
         use plx_plex::plex::session::{self, DeckPress, DeckPressPref};
         let _serial = plx_base::testlock::serial();
@@ -8031,10 +8156,129 @@ mod screen_input_cache_revision_tests {
 mod person_boundary_tests;
 
 #[cfg(all(test, unix))]
+mod watch_party_relay_write_tests {
+    use super::server_catalog_write_suppression_tests::RestoreDirMode;
+    use plx_appkit::watch_party::{Asked, Failure, Refusal, WatchPartyReq};
+    use plx_plex::plex::session::{self, TempSession};
+    use std::os::unix::fs::PermissionsExt;
+
+    const OLD: &str = "https://old.example";
+    const NEW: &str = "https://new.example";
+    const NOT_SAVED: Failure = Failure { asked: Asked::Relay, refusal: Refusal::Other };
+
+    fn signed_in(tag: &str) -> TempSession {
+        let stored = TempSession::new(tag);
+        stored.seated("", "tok-relay");
+        assert!(session::update(|cur| {
+            let mut next = cur.clone();
+            next.client_id = "cid-relay".into();
+            Some(next)
+        }));
+        stored
+    }
+
+    fn choose(bridge: &mut super::Bridge<'_>, relay: &str) {
+        bridge.execute_watch_party_request(WatchPartyReq::UseRelay { base: Some(relay.to_owned()) }, 1000);
+    }
+
+    fn land(bridge: &mut super::Bridge<'_>) {
+        plx_base::storage_worker::drain_for_test();
+        bridge.publish_watch_party(1000);
+    }
+
+    fn shown(bridge: &mut super::Bridge<'_>) -> (Option<String>, Option<Failure>) {
+        bridge.publish_watch_party(1000);
+        let view = &bridge.retained.screen_inputs.watch_party;
+        (view.relay.clone(), view.failure)
+    }
+
+    fn on_disk() -> Option<String> {
+        session::invalidate_for_test();
+        let stored = session::load();
+        session::stored_watch_party_relay(&stored, &session::current_seat())
+    }
+
+    #[test]
+    fn a_relay_that_could_not_be_saved_goes_back_to_the_stored_one_says_so_and_can_be_tried_again() {
+        let _serial = plx_base::testlock::serial();
+        let stored = signed_in("watch-party-relay-readonly");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        bridge.retained.live_screen_inputs = true;
+        bridge.capture_screen_inputs();
+        choose(&mut bridge, OLD);
+        land(&mut bridge);
+        assert_eq!(on_disk().as_deref(), Some(OLD));
+        bridge.capture_screen_inputs();
+        assert_eq!(shown(&mut bridge), (Some(OLD.to_owned()), None));
+
+        let dir = stored.path().parent().expect("temp dir").to_path_buf();
+        let restore = RestoreDirMode(dir.clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("chmod 0o500");
+        if std::fs::write(dir.join("probe"), b"").is_ok() {
+            let _ = std::fs::remove_file(dir.join("probe"));
+            return;
+        }
+        plx_base::eventlog::with_private_log(|| {
+            choose(&mut bridge, NEW);
+            assert_eq!(bridge.watch_party_relay().as_deref(), Some(NEW), "the choice counts at once");
+            land(&mut bridge);
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).expect("the private log");
+            assert!(log.contains("watchparty: Relay refused by the app: not_saved"), "{log}");
+            assert!(!log.contains(".example"), "{log}");
+        });
+        assert_eq!(shown(&mut bridge), (Some(OLD.to_owned()), Some(NOT_SAVED)), "never a choice the next start would not have");
+        bridge.capture_screen_inputs();
+        assert!(!bridge.retained.screen_inputs.settled, "a refused write empties the cached session until it is read again");
+        assert_eq!(shown(&mut bridge).0.as_deref(), Some(OLD), "and the relay is not taken for the public ones meanwhile");
+        assert_eq!(on_disk().as_deref(), Some(OLD));
+
+        drop(restore);
+        choose(&mut bridge, NEW);
+        assert_eq!(shown(&mut bridge), (Some(NEW.to_owned()), None), "another try clears the failure");
+        land(&mut bridge);
+        assert_eq!(shown(&mut bridge), (Some(NEW.to_owned()), None));
+        assert_eq!(on_disk().as_deref(), Some(NEW));
+    }
+
+    #[test]
+    fn a_relay_nobody_is_seated_to_keep_is_not_saved_either() {
+        let _serial = plx_base::testlock::serial();
+        let _stored = TempSession::new("watch-party-relay-unseated");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        bridge.retained.live_screen_inputs = true;
+        choose(&mut bridge, NEW);
+        assert_eq!(shown(&mut bridge), (None, Some(NOT_SAVED)));
+    }
+
+    #[test]
+    fn a_save_that_fails_after_the_profile_changed_says_nothing_to_the_next_one() {
+        let _serial = plx_base::testlock::serial();
+        let _stored = signed_in("watch-party-relay-switched");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        bridge.retained.live_screen_inputs = true;
+        bridge.capture_screen_inputs();
+        choose(&mut bridge, NEW);
+        plx_base::storage_worker::drain_for_test();
+        let before = bridge.retained.screen_inputs.profile.clone();
+        bridge.retained.screen_inputs.profile = std::sync::Arc::new(session::CurrentProfile {
+            generation: before.generation.wrapping_add(1),
+            user: before.user.clone(),
+            stamp: before.stamp.clone(),
+        });
+        bridge.retained.watch_party_relay_write = Some(plx_base::storage_worker::submit_retained(|| false));
+        land(&mut bridge);
+        assert_eq!(shown(&mut bridge).1, None);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod server_catalog_write_suppression_tests {
     use std::os::unix::fs::PermissionsExt;
 
-    struct RestoreDirMode(std::path::PathBuf);
+    pub(super) struct RestoreDirMode(pub(super) std::path::PathBuf);
     impl Drop for RestoreDirMode {
         fn drop(&mut self) {
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));

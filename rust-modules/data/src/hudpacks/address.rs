@@ -20,15 +20,11 @@
 //! The parser reads no network, no clock and no global, and builds the URL as text; `Fetch` carries
 //! it to the runner (`HudEvent::Fetch`, `HudEffect::Fetch`).
 
-use std::net::Ipv4Addr;
+use crate::web_address::{strip_scheme, web, WebAddress, WebAddressError, ADDRESS_LEN_LIMIT};
 
 /// The file name a `gh:` address fetches from a release: the asset a package author attaches to a
 /// release under exactly this name.
 pub const GITHUB_ASSET: &str = "hud.plxhud";
-
-/// The longest address the parser reads. A typed address is input, not content, and an unbounded
-/// string is never handed to a URL builder; browsers and servers settle on this length too.
-pub const ADDRESS_LEN_LIMIT: usize = 2048;
 
 /// The longest `owner` of a `gh:` address: GitHub's own limit for a user or organisation name.
 const OWNER_LEN_LIMIT: usize = 39;
@@ -96,6 +92,27 @@ pub enum AddressError {
     HttpNotPrivate,
 }
 
+impl From<WebAddress> for Address {
+    fn from(web: WebAddress) -> Self {
+        let dev_source = !web.secure();
+        let (url, host) = web.into_parts();
+        Address { url, host, dev_source }
+    }
+}
+
+impl From<WebAddressError> for AddressError {
+    fn from(why: WebAddressError) -> Self {
+        match why {
+            WebAddressError::Form => AddressError::Form,
+            WebAddressError::Malformed => AddressError::Malformed,
+            WebAddressError::NoHost => AddressError::NoHost,
+            WebAddressError::Userinfo => AddressError::Userinfo,
+            WebAddressError::BadPort => AddressError::BadPort,
+            WebAddressError::HttpNotPrivate => AddressError::HttpNotPrivate,
+        }
+    }
+}
+
 /// Parse what a viewer typed. See the module doc for the forms; anything else is an [`AddressError`].
 pub fn parse(text: &str) -> Result<Address, AddressError> {
     let text = text.trim();
@@ -109,19 +126,12 @@ pub fn parse(text: &str) -> Result<Address, AddressError> {
         return github(rest);
     }
     if let Some(rest) = strip_scheme(text, "https://") {
-        return web(rest, true);
+        return Ok(web(rest, true)?.into());
     }
     if let Some(rest) = strip_scheme(text, "http://") {
-        return web(rest, false);
+        return Ok(web(rest, false)?.into());
     }
     Err(AddressError::Form)
-}
-
-/// `text` after `scheme`, when it begins with it in any case. The scheme is ASCII, so a byte slice
-/// at its length is always on a character boundary of a match.
-fn strip_scheme<'a>(text: &'a str, scheme: &str) -> Option<&'a str> {
-    let head = text.as_bytes().get(..scheme.len())?;
-    head.eq_ignore_ascii_case(scheme.as_bytes()).then(|| &text[scheme.len()..])
 }
 
 fn github(rest: &str) -> Result<Address, AddressError> {
@@ -173,105 +183,6 @@ fn github_tag(tag: &str) -> bool {
         && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
         && !tag.starts_with('.')
         && !tag.contains("..")
-}
-
-/// `rest` is what follows `https://` (`secure`) or `http://`: `authority[/path][?query][#fragment]`.
-fn web(rest: &str, secure: bool) -> Result<Address, AddressError> {
-    if !rest.bytes().all(url_byte) || !percent_escapes_whole(rest) {
-        return Err(AddressError::Malformed);
-    }
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    if authority.contains('@') {
-        return Err(AddressError::Userinfo);
-    }
-    let (host, port) = split_port(authority)?;
-    if host.is_empty() {
-        return Err(AddressError::NoHost);
-    }
-    if let Some(port) = port {
-        if !port_in_range(port) {
-            return Err(AddressError::BadPort);
-        }
-    }
-    if secure {
-        if !host_name(host) && !ipv6_literal(host) {
-            return Err(AddressError::Malformed);
-        }
-        return Ok(Address { url: format!("https://{rest}"), host: bare(host).to_owned(), dev_source: false });
-    }
-    match host.parse::<Ipv4Addr>() {
-        Ok(ip) if ip.is_private() => {
-            Ok(Address { url: format!("http://{rest}"), host: host.to_owned(), dev_source: true })
-        }
-        _ => Err(AddressError::HttpNotPrivate),
-    }
-}
-
-/// The bytes a URL is written with: unreserved and reserved ASCII and `%`. A space, a control, `\`,
-/// a quote, `<`, `>`, `{`, `}`, `|`, `^`, a backtick and every non-ASCII byte are outside it.
-fn url_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b'-' | b'.' | b'_' | b'~' | b':' | b'/' | b'?' | b'#' | b'[' | b']' | b'@' | b'!' | b'$' | b'&' | b'\''
-                | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' | b'%'
-        )
-}
-
-/// Every `%` is followed by two hex digits.
-fn percent_escapes_whole(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.iter().enumerate().all(|(i, &b)| {
-        b != b'%' || bytes.get(i + 1..i + 3).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
-    })
-}
-
-/// `authority` as `(host, port digits)`. A bracketed IPv6 literal keeps its brackets in the host.
-fn split_port(authority: &str) -> Result<(&str, Option<&str>), AddressError> {
-    if authority.starts_with('[') {
-        let close = authority.find(']').ok_or(AddressError::Malformed)?;
-        let host = &authority[..=close];
-        return match &authority[close + 1..] {
-            "" => Ok((host, None)),
-            tail => tail.strip_prefix(':').map(|port| (host, Some(port))).ok_or(AddressError::Malformed),
-        };
-    }
-    Ok(match authority.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
-    })
-}
-
-fn port_in_range(digits: &str) -> bool {
-    !digits.is_empty()
-        && digits.len() <= 5
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && digits.parse::<u32>().is_ok_and(|port| (1..=65535).contains(&port))
-}
-
-/// A registered name or dotted IPv4: ASCII letters, digits and hyphens in dot-separated labels, none
-/// empty and none starting or ending with a hyphen.
-fn host_name(host: &str) -> bool {
-    host.len() <= 253
-        && host.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        })
-}
-
-/// A bracketed IPv6 literal that `std` reads as one.
-fn ipv6_literal(host: &str) -> bool {
-    host.strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
-}
-
-/// `host` without the brackets of an IPv6 literal.
-fn bare(host: &str) -> &str {
-    host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host)
 }
 
 #[cfg(test)]

@@ -6,13 +6,42 @@ use plx_owp::party::NetEvent;
 
 #[test]
 fn a_relay_trigger_wins_and_the_public_relays_need_a_shipping_build_and_the_notice() {
-    let local = Relay::Local("http://192.0.2.1:8080".to_owned());
-    assert_eq!(relay_for(true, Some("http://192.0.2.1:8080"), false), local);
-    assert_eq!(relay_for(false, Some("http://192.0.2.1:8080"), true), local);
-    assert_eq!(relay_for(true, Some(""), true), Relay::Refused);
-    assert_eq!(relay_for(true, None, true), Relay::Refused);
-    assert_eq!(relay_for(false, None, false), Relay::Refused);
-    assert_eq!(relay_for(false, None, true), Relay::Public);
+    let local = Relay::At("http://192.0.2.1:8080".to_owned());
+    assert_eq!(relay_for(true, Some("http://192.0.2.1:8080"), None, false), local);
+    assert_eq!(relay_for(false, Some("http://192.0.2.1:8080"), None, true), local);
+    assert_eq!(relay_for(false, Some("http://192.0.2.1:8080"), Some("https://relay.example.com"), true), local);
+    assert_eq!(relay_for(true, Some(""), None, true), Relay::Refused);
+    assert_eq!(relay_for(true, None, None, true), Relay::Refused);
+    assert_eq!(relay_for(false, None, None, false), Relay::Refused);
+    assert_eq!(relay_for(false, None, None, true), Relay::Public);
+}
+
+#[test]
+fn an_own_relay_is_used_in_every_build_without_the_notice_and_never_gives_way_to_the_public_ones() {
+    for developer_build in [true, false] {
+        for notice_accepted in [true, false] {
+            let picked = |own: &str| relay_for(developer_build, None, Some(own), notice_accepted);
+            assert_eq!(picked("https://relay.example.com/"), Relay::At("https://relay.example.com".to_owned()));
+            for broken in ["", "relay.example.com", "http://relay.example.com", "https://relay.example.com?x"] {
+                assert_eq!(picked(broken), Relay::Refused, "{broken:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_address_the_page_accepts_is_one_the_session_opens() {
+    for typed in [
+        "https://relay.example.com",
+        "HTTPS://Relay.Example.com:8443/owp//",
+        "https://[2001:db8::1]:8443",
+        "https://192.0.2.1",
+        "http://192.168.1.20:8080",
+        "http://10.0.0.2",
+    ] {
+        let base = plx_data::web_address::base(typed).unwrap_or_else(|why| panic!("{typed:?}: {why:?}"));
+        assert!(plx_owp::party::Relays::at(base.url()).is_ok(), "{typed:?} reads as {:?}", base.url());
+    }
 }
 
 #[test]
@@ -56,6 +85,8 @@ fn each_request_becomes_its_party_call() {
     assert_eq!(step_of(WatchPartyReq::DeclineMismatch), Step::Room(Request::DeclineMismatch));
     assert_eq!(step_of(WatchPartyReq::SearchAgain), Step::Room(Request::ResolveAgain));
     assert_eq!(step_of(WatchPartyReq::AcceptNotice), Step::Notice);
+    let base = Some("https://relay.example.com".to_owned());
+    assert_eq!(step_of(WatchPartyReq::UseRelay { base: base.clone() }), Step::Relay(base));
 }
 
 #[test]

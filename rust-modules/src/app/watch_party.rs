@@ -285,6 +285,10 @@ impl WatchParty {
         self.feed.refuse(asked, code);
     }
 
+    pub(crate) fn forget_failure(&mut self) {
+        self.feed.forget_failure();
+    }
+
     pub(crate) fn drain_feed(&mut self) {
         let outcomes = self.take_outcomes();
         let events = self.take_events();

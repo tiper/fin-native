@@ -294,7 +294,8 @@ on the QR allocation.
 (`i18n::SHIPPED`, generated from `locales/languages.json`; a new language is a catalog directory and one registry line, `docs/localization.md#adding-a-language`) at the shipped sizes; server- and user-owned text (machine names,
 handles, profile names, titles) may. `ui::table` types that at the call site with
 `Origin { App, Server }` per text slot, defaulting to App; `Row::server_label`/`server_detail`/
-`server_value` and `Section::server_header`/`server_accessory` mark a slot Server. There is no
+`server_value` and `Section::server_header`/`server_accessory` mark a slot Server. `Row::detail_typed` is a
+draft being typed: Server too, and cut so that its caret stays on screen. There is no
 string classifier — a fallback the app itself invents ("Plex server") is App and must not be
 marked. What a row does when its text does not fit is decided by its role:
 
