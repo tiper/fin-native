@@ -69,17 +69,25 @@ fn art_at_its_tiles_aspect_is_untouched_and_a_poster_in_a_landscape_tile_is_crop
     assert_eq!(art_uv(&headshot("k"), 0.0, 0.0, cast_circle(1.0)), plx_gfx::gfx::UV_FULL);
 }
 
-/// **Only Live TV's programme posters contain their art.** Every other row's style keeps the cover
-/// fit it always had (Home, Library, Search, the person page, the strips of stills); the contained
-/// fit is a row's declaration, never a global.
+/// **Only Live TV's programme posters and personal videos contain their art.** Every other row's
+/// style keeps the cover fit it always had (Home, Library, Search, the person page, the strips of
+/// stills); the contained fit is a row's declaration, never a global.
 #[test]
 fn only_the_programme_poster_style_contains_its_art() {
-    use crate::art_fit::ArtFit;
+    use crate::art_fit::{ArtFit, Derive};
     assert_eq!(RowStyle::PROGRAMME.fit, ArtFit::ContainOnBlur);
     assert!(RowStyle { fit: ArtFit::Cover, ..RowStyle::PROGRAMME } == RowStyle::HOME, "otherwise HOME's tile and motion");
+    assert_eq!(RowStyle::VIDEO.fit, ArtFit::ContainOnBlur);
+    assert!(RowStyle { fit: ArtFit::Cover, ..RowStyle::VIDEO } == RowStyle::EPISODE, "otherwise EPISODE's tile and motion");
     for style in [RowStyle::HOME, RowStyle::CHANNEL, RowStyle::EPISODE, RowStyle::STILL, RowStyle::CAST, RowStyle::PROFILES, crate::poster_grid::STYLE] {
         assert_eq!(style.fit, ArtFit::Cover);
     }
+    let facts = crate::tile::TileFacts { src: 1, thumb: "/library/metadata/9/thumb/1", ..Default::default() };
+    let req = card_art_request_fitted(&Art::Video(Some(facts)), RowStyle::VIDEO.fit).expect("video request");
+    assert_eq!((req.w, req.h), STILL_RES);
+    assert_eq!(req.derive, Some(Derive::STILL));
+    assert_eq!(card_art_request_fitted(&Art::Video(Some(facts)), ArtFit::Cover).unwrap().derive, None);
+    assert_eq!(card_art_request_fitted(&Art::Video(None), RowStyle::VIDEO.fit), None);
 }
 
 /// The picture and its blurred copy come back from ONE resolve: `resolve_card_art` hands the tile the

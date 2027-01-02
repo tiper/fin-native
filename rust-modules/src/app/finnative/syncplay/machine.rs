@@ -177,7 +177,8 @@ impl Machine {
             | WatchPartyReq::MakeHost { .. }
             | WatchPartyReq::AcceptMismatch
             | WatchPartyReq::DeclineMismatch
-            | WatchPartyReq::AcceptNotice => {
+            | WatchPartyReq::AcceptNotice
+            | WatchPartyReq::UseRelay { .. } => {
                 plx_base::eventlog::log(&format!("syncplay: {asked:?} has no meaning in a group; ignored"));
             }
         }
@@ -245,7 +246,7 @@ impl Machine {
             Stage::Asking { .. } => Phase::Connecting,
             Stage::Outside => Phase::Outside,
         };
-        let mut view = PartyView { phase, failure: self.failure, rooms: self.rooms.clone(), ..PartyView::default() };
+        let mut view = PartyView { phase, failure: self.failure, rooms: Some(self.rooms.clone()), ..PartyView::default() };
         let Some(room) = self.room() else { return view };
         let mine = room.group.people.iter().position(|name| *name == self.me);
         view.code = room.group.name.clone();

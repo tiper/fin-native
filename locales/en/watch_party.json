@@ -19,6 +19,22 @@
     "value": "Open Watch Party (public)",
     "description": "The value of the Relay label: rooms use the public Open Watch Party relays. Open Watch Party is the protocol's name."
   },
+  "watch_party.relay_own": {
+    "value": "Your own relay",
+    "description": "A row of the Watch Party page outside a room, under Create room and Join room: OK types the address of a relay the viewer runs or trusts, instead of the public ones. A row title. A relay is a server that keeps the people in a room in step."
+  },
+  "watch_party.relay_hint": {
+    "value": "Type an https:// address",
+    "description": "The detail line of the Your own relay row while no address is set: what to type. https:// is typed as it is."
+  },
+  "watch_party.relay_sentence": {
+    "value": "Rooms use the public relays unless you set your own. Everyone in a room must use the same relay.",
+    "description": "The Watch Party page's sentence while the Your own relay row has focus. A code only opens a room on the relay that made it, so everyone in the room needs the same one."
+  },
+  "watch_party.relay_form": {
+    "value": "Use an https:// address, like https://relay.example.com.",
+    "description": "The Watch Party page's sentence after the typed relay address was refused. Keep https:// and https://relay.example.com unchanged."
+  },
   "watch_party.fact_role": {
     "value": "Role",
     "description": "A label under a room's code, drawn in capitals: whether the viewer hosts the room."

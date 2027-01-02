@@ -1565,7 +1565,8 @@ and owned by the app's uid, so whether a Dev Mode `prisoner` can then write its 
   the settings surface re-addresses an inner page's keyboard delivery to its own instance). It accepts
   `gh:owner/repo[@tag]` (that repo's release asset `hud.plxhud`, 15-25 typed characters) or any `https://` URL
   with no userinfo, and `http://` only for a literal RFC1918 IPv4 host, shown as a development source in the
-  prompt. One pure parser (`hudpacks::address::parse`) gives a typed error per refusal; owner, repo and tag are held
+  prompt. One pure parser (`hudpacks::address::parse`; its web half is `web_address`, shared with the Watch Party
+  page's own relay, as the `AddressField` is) gives a typed error per refusal; owner, repo and tag are held
   to GitHub's own character sets and nothing is percent-decoded, so nothing walks out of the path.
   The store (`HudEvent::Fetch`, idle only) asks the runner for `HudEffect::Fetch`; the runner performs it on its own
   `task::spawn_small` network thread through `net::https_get_public_bounded(url, max_body)` (the headerless,

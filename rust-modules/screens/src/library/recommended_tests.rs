@@ -617,3 +617,77 @@ fn the_recommended_header_fingerprint_tells_every_kind_apart() {
     assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2], "{keys:?}");
 }
 
+#[test]
+fn other_videos_recommended_shelves_draw_landscape_video_and_still_deck() {
+    use plx_data::browse::section_hubs::Shelf as HubShelf;
+    use plx_data::pms::PmsMovie;
+    use plx_ui::art_fit::ArtFit;
+    use plx_ui::cards::{CardSource, RowStyle};
+    let _guard = plx_base::testlock::serial();
+    let clip = PmsMovie {
+        rk: "901".into(),
+        kind: 0,
+        subtype: Some("clip".into()),
+        title: "Match Replay".into(),
+        thumb: "/library/metadata/901/thumb/1".into(),
+        dur_ns: 60 * 60 * 1_000_000_000,
+        resume_ms: 15 * 60 * 1_000,
+        ..Default::default()
+    };
+    let inprogress = HubShelf {
+        id: "video.inprogress.3".into(),
+        title: "Continue Watching".into(),
+        is_continue: true,
+        landscape: true,
+        video: true,
+        items: vec![clip.clone()],
+        positions: vec![0],
+        ..Default::default()
+    };
+    let recent = HubShelf {
+        id: "video.recent.3".into(),
+        title: "Recently Added".into(),
+        is_continue: false,
+        landscape: true,
+        video: true,
+        items: vec![clip.clone()],
+        positions: vec![0],
+        ..Default::default()
+    };
+    let evicted_collection = HubShelf {
+        id: "custom.collection.3.9.9".into(),
+        title: "Match Replays".into(),
+        is_continue: false,
+        landscape: true,
+        video: true,
+        items: Vec::new(),
+        shown: 3,
+        ..Default::default()
+    };
+    assert!(is_still_deck(&inprogress));
+    assert!(!is_video_shelf(&inprogress));
+    assert!(*hub_style(inprogress.landscape, is_still_deck(&inprogress), is_video_shelf(&inprogress)) == RowStyle::STILL);
+
+    assert!(!is_still_deck(&recent));
+    assert!(is_video_shelf(&recent));
+    assert!(is_video_shelf(&evicted_collection), "ring-evicted promoted clip collection stays a video shelf");
+    let style = hub_style(recent.landscape, false, true);
+    assert!(*style == RowStyle::VIDEO);
+    assert_eq!(style.fit, ArtFit::ContainOnBlur);
+
+    let elems = [1u32];
+    let src = HubSrc {
+        policy: plx_ui::caption_policy::CaptionPolicy::same(false, Default::default()),
+        deck_press: plx_plex::plex::session::DeckPress::Details,
+        footer_alpha: 1.0,
+        elems: &elems,
+        shelf: Some(&recent),
+        paging: false,
+        deck: None,
+    };
+    assert!(matches!(<HubSrc<'_> as CardSource<HostFixture>>::art(&src, 0), plx_ui::widgets::Art::Video(Some(_))));
+    assert!(<HubSrc<'_> as CardSource<HostFixture>>::progress(&src, 0).is_some(), "video shelf keeps resume bar");
+    let label = <HubSrc<'_> as CardSource<HostFixture>>::label(&src, 0);
+    assert_eq!(label.title.as_deref().and_then(|s| s.to_str().ok()), Some("Match Replay"));
+}
+

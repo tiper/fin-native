@@ -42,7 +42,14 @@ impl Fact {
 
 pub(crate) fn outside(view: &PartyView) -> Vec<Fact> {
     let name = (!view.name.is_empty()).then(|| Fact::plain(msg::watch_party_fact_name(), view.name.clone()));
-    name.into_iter().chain([Fact::plain(msg::watch_party_fact_relay(), msg::watch_party_relay_public())]).collect()
+    name.into_iter().chain([Fact::plain(msg::watch_party_fact_relay(), relay_name(view.relay.as_deref()))]).collect()
+}
+
+fn relay_name(own: Option<&str>) -> String {
+    match own {
+        Some(own) => plx_data::web_address::base(own).map_or_else(|_| own.to_owned(), |address| address.host().to_owned()),
+        None => msg::watch_party_relay_public().to_owned(),
+    }
 }
 
 pub(crate) fn in_room(view: &PartyView) -> Vec<Fact> {

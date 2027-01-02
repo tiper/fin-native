@@ -4,8 +4,9 @@
 //! The rail jumps to a letter by the running sum of the counts before it, so the counts have to
 //! be those of the very listing the grid shows: the same `type=`, the same Unwatched key
 //! (`unwatched` or `unwatchedLeaves`) and the same genre, sorted by title. The letters read
-//! therefore carries the terms of the grid's own page read ([`SecState::query_filters`], the one
-//! source of both), and a landed list is KEYED by what it counted ([`LettersKey`]).
+//! therefore carries the title-ordered view's terms ([`SecState::letters_filters`], including
+//! `includeCollections=1` on unfiltered primary listings even while on a value sort), and a landed
+//! list is KEYED by what it counted ([`LettersKey`]).
 //!
 //! A list is shown only while its key is the one the section's present query would ask with
 //! ([`SecState::shown_letters`]), and that is checked where the letters are READ, not at the
@@ -63,6 +64,9 @@ pub(super) struct LettersKey {
     pub(super) unwatched: bool,
     /// The genre tag id AS APPLIED.
     pub(super) genre: Option<String>,
+    /// Whether `includeCollections=1` was sent on the count query (true for unfiltered primary
+    /// title-letter reads; false for filtered reads, non-primary listings and value-sort bands).
+    pub(super) include_collections: bool,
     /// [`SecState::key_gen`] when asked: moves when the server's membership changed under the
     /// section, or (a key [`Self::viewing_sensitive`]) a title's watched state was read back, which
     /// no term shows.
@@ -70,9 +74,21 @@ pub(super) struct LettersKey {
 }
 
 impl LettersKey {
-    fn is(&self, family: Option<BandFamily>, today: Option<Day>, unwatched: bool, genre: Option<&str>, gen: u32) -> bool {
-        self.family == family && self.today == today && self.unwatched == unwatched
-            && self.genre.as_deref() == genre && self.gen == gen
+    fn is(
+        &self,
+        family: Option<BandFamily>,
+        today: Option<Day>,
+        unwatched: bool,
+        genre: Option<&str>,
+        include_collections: bool,
+        gen: u32,
+    ) -> bool {
+        self.family == family
+            && self.today == today
+            && self.unwatched == unwatched
+            && self.genre.as_deref() == genre
+            && self.include_collections == include_collections
+            && self.gen == gen
     }
 
     /// Do the counts move with every watch? Those counted under Unwatched, and a family whose
@@ -83,13 +99,31 @@ impl LettersKey {
 
     /// Is this the count [`Self::is`] describes, asked on ANOTHER day: the same family, terms and
     /// generation, and a calendar family's `today` the only difference?
-    fn is_but_for_the_day(&self, family: Option<BandFamily>, today: Option<Day>, unwatched: bool, genre: Option<&str>, gen: u32) -> bool {
-        self.today.is_some() && today.is_some() && self.today != today && self.is(family, self.today, unwatched, genre, gen)
+    fn is_but_for_the_day(
+        &self,
+        family: Option<BandFamily>,
+        today: Option<Day>,
+        unwatched: bool,
+        genre: Option<&str>,
+        include_collections: bool,
+        gen: u32,
+    ) -> bool {
+        self.today.is_some()
+            && today.is_some()
+            && self.today != today
+            && self.is(family, self.today, unwatched, genre, include_collections, gen)
     }
 
     /// [`Self::is_but_for_the_day`] against another key.
     fn of_another_day_than(&self, other: &LettersKey) -> bool {
-        self.is_but_for_the_day(other.family, other.today, other.unwatched, other.genre.as_deref(), other.gen)
+        self.is_but_for_the_day(
+            other.family,
+            other.today,
+            other.unwatched,
+            other.genre.as_deref(),
+            other.include_collections,
+            other.gen,
+        )
     }
 }
 
@@ -122,7 +156,14 @@ impl SecState {
     /// The key a letters read asked NOW would carry.
     pub(super) fn letters_key(&self) -> LettersKey {
         let (unwatched, genre) = self.applied_terms();
-        LettersKey { family: None, today: None, unwatched, genre: genre.map(str::to_owned), gen: self.key_gen(unwatched) }
+        LettersKey {
+            family: None,
+            today: None,
+            unwatched,
+            genre: genre.map(str::to_owned),
+            include_collections: self.title_includes_collections(),
+            gen: self.key_gen(unwatched),
+        }
     }
 
     /// The day a key for `family` is of: today for a calendar family, nothing for a fixed ladder (its
@@ -135,7 +176,11 @@ impl SecState {
     pub(super) fn bands_key(&self, family: BandFamily) -> LettersKey {
         let (unwatched, genre) = self.applied_terms();
         LettersKey {
-            family: Some(family), today: self.key_today(family), unwatched, genre: genre.map(str::to_owned),
+            family: Some(family),
+            today: self.key_today(family),
+            unwatched,
+            genre: genre.map(str::to_owned),
+            include_collections: false,
             gen: self.key_gen(sensitive(Some(family), unwatched)),
         }
     }
@@ -146,13 +191,14 @@ impl SecState {
     /// through it, so nothing has to remember to swap a list back.
     pub(super) fn shown_letters(&self) -> Option<&Arc<Vec<(String, i64)>>> {
         let (unwatched, genre) = self.applied_terms();
+        let include_collections = self.title_includes_collections();
         let gen = self.key_gen(unwatched);
-        if self.letters_for.as_ref().is_some_and(|key| key.is(None, None, unwatched, genre, gen)) {
+        if self.letters_for.as_ref().is_some_and(|key| key.is(None, None, unwatched, genre, include_collections, gen)) {
             return Some(&self.letters);
         }
         self.letters_kept
             .as_ref()
-            .filter(|(key, _)| key.is(None, None, unwatched, genre, gen))
+            .filter(|(key, _)| key.is(None, None, unwatched, genre, include_collections, gen))
             .map(|(_, list)| list)
     }
 
@@ -168,8 +214,11 @@ impl SecState {
             return false;
         }
         let (unwatched, genre) = self.applied_terms();
+        let include_collections = self.title_includes_collections();
         let gen = self.key_gen(unwatched);
-        !self.letters_backoff.as_ref().is_some_and(|(key, steps)| *steps > 0 && key.is(None, None, unwatched, genre, gen))
+        !self.letters_backoff.as_ref().is_some_and(|(key, steps)| {
+            *steps > 0 && key.is(None, None, unwatched, genre, include_collections, gen)
+        })
     }
 
     /// Is a back-off counting down? The store must be stepped while it is, as for `retry_cd`.
@@ -288,7 +337,7 @@ impl SecState {
             let (unwatched, genre) = self.applied_terms();
             let (gen, today) = (self.key_gen(sensitive(Some(family), unwatched)), self.key_today(family));
             self.bands_slots()
-                .find(|(key, _)| key.is_but_for_the_day(Some(family), today, unwatched, genre, gen))
+                .find(|(key, _)| key.is_but_for_the_day(Some(family), today, unwatched, genre, false, gen))
                 .map(|(_, verdict)| verdict)
         })
     }
@@ -305,7 +354,7 @@ impl SecState {
         let gen = self.key_gen(sensitive(Some(family), unwatched));
         let today = self.key_today(family);
         self.bands_slots()
-            .find(|(key, _)| key.is(Some(family), today, unwatched, genre, gen))
+            .find(|(key, _)| key.is(Some(family), today, unwatched, genre, false, gen))
             .map(|(_, verdict)| verdict)
     }
 
@@ -335,7 +384,7 @@ impl SecState {
         let (unwatched, genre) = self.applied_terms();
         let gen = self.key_gen(sensitive(Some(family), unwatched));
         let today = self.key_today(family);
-        !self.bands_backoff.as_ref().is_some_and(|(key, steps)| *steps > 0 && key.is(Some(family), today, unwatched, genre, gen))
+        !self.bands_backoff.as_ref().is_some_and(|(key, steps)| *steps > 0 && key.is(Some(family), today, unwatched, genre, false, gen))
     }
 
     /// Is a bands back-off counting down? The store must be stepped while it is.

@@ -1801,7 +1801,8 @@ class FuzzWorkflow(unittest.TestCase):
         for trigger in ("pull_request_target", "push", "workflow_run", "issue_comment"):
             self.assertNotIn(trigger, on)
         for path in ("fuzz/**", "tools/fuzz-hud.py", "rust-modules/appkit/src/hud_format/**",
-                     "rust-modules/data/src/hudpacks/**", "rust-modules/ui/src/rec/strict_json.rs"):
+                     "rust-modules/data/src/hudpacks/**", "rust-modules/data/src/web_address.rs",
+                     "rust-modules/ui/src/rec/strict_json.rs"):
             self.assertIn(f"'{path}'", on, path)
 
     def test_it_reads_the_repository_and_nothing_else(self):

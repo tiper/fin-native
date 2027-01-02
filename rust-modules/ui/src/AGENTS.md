@@ -294,7 +294,8 @@ on the QR allocation.
 (`i18n::SHIPPED`, generated from `locales/languages.json`; a new language is a catalog directory and one registry line, `docs/localization.md#adding-a-language`) at the shipped sizes; server- and user-owned text (machine names,
 handles, profile names, titles) may. `ui::table` types that at the call site with
 `Origin { App, Server }` per text slot, defaulting to App; `Row::server_label`/`server_detail`/
-`server_value` and `Section::server_header`/`server_accessory` mark a slot Server. There is no
+`server_value` and `Section::server_header`/`server_accessory` mark a slot Server. `Row::detail_typed` is a
+draft being typed: Server too, and cut so that its caret stays on screen. There is no
 string classifier — a fallback the app itself invents ("Plex server") is App and must not be
 marked. What a row does when its text does not fit is decided by its role:
 
@@ -897,11 +898,11 @@ Library All uses the shared caption-band policy for movies, shows, seasons and c
 Recommended's poster shelves, Search's poster rows, the person page's filmography, Detail's Related and collection shelves and the Collection
 screen's members; `Shelf::set_caption_policy(Some(policy))` sizes the band a shelf reserves and the caption block it reveals by
 `caption_policy::band_h`, and a `Stack` page hands it to a shelf or grid section through `StackPage::caption_policy`; a shelf or grid with
-no policy (`None`: a landscape still row or a headshot row, and the Library's Episodes listing, a grid of stills) keeps the legacy 114 px
+no policy (`None`: a landscape still or personal-video row, a headshot row, and the Library's Episodes and Other Videos primary listings) keeps the legacy 114 px
 band and its two-line block, under every setting; the band must follow the label, never the setting):
 only the focused row opens its caption (the one exception: the Library's Movies, TV Shows, Other Videos, Seasons and Episodes grids while they show their
-sort value, Sort value On, draw one value line under EVERY card, a poster or an episode still, `card_row::draw_sort_value`, in place of the caption, whatever the grid's policy, the
-Episodes view's `None` included); a bounded set of springs closes rows left behind, and
+sort value, Sort value On, draw one value line under EVERY card, a poster, personal-video tile or episode still, `card_row::draw_sort_value`, in place of the caption, whatever the grid's policy, the
+Episodes and Other Videos primary views' `None` included); a bounded set of springs closes rows left behind, and
 each LINE of a row's caption is drawn only once the room under its card holds the line's box, and
 never beyond its band's own expansion (`card_row::line_reveal_for`, one rule for a shelf and a grid), so
 a move hands the title over from the departing row to the arriving one with no line over what is under
@@ -936,7 +937,7 @@ its ground participate in backdrop discovery, including texture changes and UV c
   shelf that navigates. Hiding it there would hide something true. On a Continue Watching still
   it is the footer's own 6 px bar (radius 3) on the right, under the art, and on a strip card a 4 px bar inside it (each
   100 px, shrinking to 64);
-  `resume_bar` (the full-bleed band) is for posters and `StillFooter::Shelf` stills.
+  `resume_bar` (the full-bleed band) is for posters, personal-video tiles (`Art::Video`), and `StillFooter::Shelf` stills.
 - A **`✓`** means **finished** — likewise a state, not a promise.
 
 **What a press does is a fact of the route, not of a mark**: an episode navigates to its own detail page,

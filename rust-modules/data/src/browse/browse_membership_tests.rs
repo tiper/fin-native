@@ -240,3 +240,45 @@ fn a_stale_section_that_is_left_forgets_its_pages_and_a_current_one_keeps_its_wi
     assert_eq!((first.fetch, first.total), (SecFetch::Ready, 1), "an up-to-date section left behind keeps its window");
     assert!(first.items.get(0).is_some());
 }
+
+#[test]
+fn listings_changed_invalidates_section_item_count_until_a_pure_listing_refreshes_it() {
+    let _g = plx_base::testlock::serial();
+    let (_cleanup, mut browse, sid, client) = registered_page_source();
+    seed_section_count_for_owner_test(&mut browse.state, 0, 100);
+    let mut dir = view::DirectorySnapshot::default();
+    dir.capture_from(&mut browse.state, &ClientKeys::default());
+    assert_eq!(dir.view().section_item_count(0), Some(100));
+
+    // A server add/remove invalidates the discovered section count immediately.
+    assert!(listings_changed(&mut browse, sid, true));
+    dir.capture_from(&mut browse.state, &ClientKeys::default());
+    assert_eq!(dir.view().section_item_count(0), None,
+        "discovery's count must not outlive ListingsChanged as a stale denominator");
+
+    // Landing a pure unfiltered Primary page (Date added) refreshes the pure section count.
+    let state = browse.state.state_mut(0).unwrap();
+    state.sorts = Arc::new(vec![SortEntry {
+        key: "addedAt".into(), desc_key: "addedAt:desc".into(), title: "Date added".into(), default_desc: true,
+    }]);
+    state.relist = false;
+    browse.adapter.page.claim(0);
+    browse.adapter.page.post(PageResult {
+        client,
+        token_gen: client.token_gen(),
+        gen: browse.state.query_gen(),
+        sec: 0,
+        start: 0,
+        items: vec![PmsMovie { sid, rk: "1".into(), ..Default::default() }],
+        total: 105,
+        sorts: None,
+        restored: None,
+        genres: None,
+        genre: None,
+        resolved: Default::default(),
+    }, |_| true);
+    let _ = browse.state.pump_owned(&browse.adapter);
+    dir.capture_from(&mut browse.state, &ClientKeys::default());
+    assert_eq!(dir.view().section_item_count(0), Some(105),
+        "a settled pure unfiltered Primary listing refreshes the pure section count");
+}

@@ -37,12 +37,14 @@ Plex’s answer names. Nothing is sent for a profile without a Plex account. Pł
 receive these requests.
 
 Titles not on your servers. When you open the page of a movie or show that none of your servers
-holds, Płyń asks Plex’s catalog (discover.provider.plex.tv) for that title’s details. The request
-carries the title’s catalog identifier, the app’s client identifier and the profile’s Plex account
-token, so it tells Plex which title was opened. One of your Plex Media Servers, which can be a server
-shared with you, then fetches the title’s pictures (its artwork, logo and cast photos) itself, from
-the image hosts that Plex’s answer names. Nothing is sent for a profile without a Plex account.
-Płyń’s developer does not receive these requests.
+holds, Płyń asks Plex’s catalog (discover.provider.plex.tv) for that title’s details, and for the
+titles the page shows with it: the other titles of its collection and the titles Plex suggests. The
+requests carry the title’s catalog identifier, the app’s client identifier and the profile’s Plex
+account token, so they tell Plex which title was opened. One of your Plex Media Servers, which can
+be a server shared with you, then fetches the title’s pictures (its artwork, logo and cast photos,
+and the posters of the titles shown with it that none of your servers holds) itself, from the image
+hosts that Plex’s answer names. Nothing is sent for a profile without a Plex account. Płyń’s
+developer does not receive these requests.
 
 ## Plex Media Servers
 
@@ -85,6 +87,10 @@ matches the room’s and by how much its length differs, and your playback offse
 what you play: its kind, title and year, its catalogue identifiers, for an episode its series, season
 and number, its length, and the size and file name of your copy. Everyone in the room receives the same, but not your IP address, which the relay
 keeps in memory only. Anyone with the room code can join until the host locks the room.
+
+If you set your own relay on the Watch Party page, Płyń connects only to that one, without showing
+the notice. It receives the same as a public relay, and the Open Watch Party privacy notice doesn’t
+cover it.
 
 Płyń’s developer receives none of it, and the room code, names and titles are never written to the
 event log.
@@ -130,10 +136,10 @@ answer only, for the Plex account that gave it: the permission itself is never s
 when a fresh check of the server no longer reaches the same address, at a sign-in or sign-out, at
 a profile switch unless the new profile reaches that server at the same address, or when the app
 returns from the background).
-It also keeps, for each profile, whether it has accepted the Watch Party notice, and keeps in
-`update-check.json` whether update checks are enabled, the timestamp of the last check, the
-latest released version and release page address seen, and which version notices have already
-been shown.
+It also keeps, for each profile, whether it has accepted the Watch Party notice and the address of
+its own Watch Party relay, if one is set, and keeps in `update-check.json` whether update checks are
+enabled, the timestamp of the last check, the latest released version and release page address seen,
+and which version notices have already been shown.
 It keeps no bookmark of its own for where you stopped watching: playback position is held by your
 Plex Media Server. The Settings screen can sign out and remove Płyń data from this television.
 
@@ -145,8 +151,8 @@ because those choices were made by the person who signed in and say nothing abou
 in next: the next sign-in is asked afresh. Switching between the profiles of one Plex account is
 not a sign-out and keeps all of it, including the server access token(s) and PIN check cached for
 a profile you are not currently using, so that profile can be switched to again with no internet.
-The answer to the Watch Party notice is kept with the profile’s own settings, so switching
-profiles keeps it and signing out removes it.
+The answer to the Watch Party notice and the address of an own relay are kept with the profile’s own
+settings, so switching profiles keeps them and signing out removes them.
 A queued report is deleted once sent, or at the moment you switch
 its category off or sign out. The event log and the error-output log are emptied every time the app launches, the crash log is
 kept until the television restarts (the television clears its temporary storage then), and the storage

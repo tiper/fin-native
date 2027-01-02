@@ -3,6 +3,10 @@
 //! group sits above the shelf's cards: UP from any card reaches it, DOWN returns to the card the
 //! shelf remembered, OK opens the collection page. The members are ordinary poster cards drawn by
 //! the same shared shelf as Related (`plx_ui::cards::Shelf`, driven by [`super::cards::Cards`]).
+//!
+//! **On a catalog page the heading is not a link** (discussion #1659): the collection of a title no
+//! server holds is Plex's own, and no page of the app shows it, so its name is drawn as a plain
+//! shelf heading (`plx_ui::cards::draw_heading`) and it takes no focus ([`linked`]).
 
 use plx_data::metadata::{CollectionShelf, Detail};
 use plx_data::pms::PmsMovie;
@@ -48,18 +52,22 @@ pub fn item<'a>(d: &'a Detail, key: u32) -> Option<&'a PmsMovie> {
     members(d).get(locate(key)?)
 }
 
-/// OK on a member card: that member's Detail, exactly as a Related card opens one.
+/// OK on a member card: what a Related card opens ([`related::open`]).
 pub fn action(d: &Detail, key: u32) -> related::Action {
-    match item(d, key) {
-        Some(m) if !m.rk.is_empty() => related::Action::OpenDetail(m.sid, m.rk.clone()),
-        _ => related::Action::None,
-    }
+    item(d, key).map_or(related::Action::None, related::open)
+}
+
+/// Does the page's collection heading open a page? A server page's does (its server's collection
+/// page, [`target`]); a catalog page's does not: nothing shows Plex's own collection, so that heading
+/// is a plain one and no focus stop.
+pub fn linked(d: &Detail) -> bool {
+    d.collection.is_some() && super::source::catalog_hex(d.sid, &d.rk).is_none()
 }
 
 /// Where OK on the heading goes: the collection page, by section and tag — `/related` names the
 /// collection by its TAG id, and the collection store resolves the rating key from it.
 pub fn target(d: &Detail) -> Option<crate::registry::ContentArg> {
-    let c = d.collection.as_ref()?;
+    let c = d.collection.as_ref().filter(|_| linked(d))?;
     Some(crate::registry::ContentArg::Collection(c.link(d.sid)))
 }
 
@@ -81,8 +89,9 @@ pub fn heading_rect(
     h.face_rect(plx_ui::consts::MARGIN_X, top - lift, f32::from(focused), &m)
 }
 
-/// The linked heading above the member cards, `lift` being the shelf's live label lift
-/// (`Shelf::heading_lift`).
+/// The heading above the member cards, `lift` being the shelf's live label lift
+/// (`Shelf::heading_lift`): the linked heading, or on a catalog page the plain shelf heading
+/// ([`linked`]).
 pub fn draw_heading(
     p: Painter,
     d: &Detail,
@@ -92,6 +101,10 @@ pub fn draw_heading(
     measure: &dyn Measure,
 ) {
     let Some(c) = d.collection.as_ref() else { return };
+    if !linked(d) {
+        plx_ui::cards::draw_heading(p, &c.title, "", plx_ui::consts::MARGIN_X, top - lift, f32::INFINITY, measure);
+        return;
+    }
     let h = heading(c);
     let m = h.measure(measure);
     h.draw(p, plx_ui::consts::MARGIN_X, top - lift, f32::from(focused), &m, measure);

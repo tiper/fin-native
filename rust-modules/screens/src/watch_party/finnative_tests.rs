@@ -14,7 +14,7 @@ fn two_rooms() -> Rooms {
 
 /// The view outside a room, with the server's rooms read.
 fn listed() -> PartyView {
-    PartyView { rooms: two_rooms(), ..PartyView::default() }
+    PartyView { rooms: Some(two_rooms()), ..PartyView::default() }
 }
 
 fn cx_of(view: PartyView) -> Cx<'static, InnerHost> {
@@ -155,4 +155,17 @@ fn a_room_row_names_its_room_so_a_press_by_id_must_too() {
     let mut empty = RoomsPage::new(EntryId(0));
     tick(&mut empty, PartyView::default());
     assert_eq!(empty.a11y(&RoomRow::Status.key().0, &cx_of(PartyView::default())).and_then(|a| a.subject), None, "the status row joins nothing");
+}
+
+/// SyncPlay runs on the signed-in server, so the page has no relay to set.
+#[test]
+fn the_page_offers_a_relay_of_ones_own_only_where_no_server_holds_the_rooms() {
+    use super::super::{party_form, RowId};
+    let offers = |view: &PartyView| {
+        let form = party_form(view, "");
+        (form.contains(&RowId::Create), form.contains(&RowId::Join), form.contains(&RowId::Relay))
+    };
+    assert_eq!(offers(&listed()), (true, true, false));
+    assert_eq!(offers(&PartyView { rooms: Some(Rooms::Loading), ..PartyView::default() }), (true, true, false));
+    assert_eq!(offers(&PartyView::default()), (true, true, true));
 }

@@ -45,6 +45,9 @@ pub(super) struct Layout {
     pub rows: usize,
     pub status: bool,
     episodes: bool,
+    /// Other Videos primary listing: shares the 4-column 16:9 grid geometry with `episodes`, using
+    /// [`RowStyle::VIDEO`] (`ArtFit::ContainOnBlur`) instead of [`RowStyle::EPISODE`].
+    videos: bool,
     grid_bands: [GridBand; MAX_GRID_BANDS],
     /// The focused grid row's band height under the Under posters setting (0 / 80 / 112; the
     /// legacy 114 until [`with_band_h`](Self::with_band_h)). A pref input, not motion: not in the canon.
@@ -59,8 +62,8 @@ impl Layout {
     pub(super) const SHAPE: &'static str = "LibraryLayout{libraries:bool,rows:u32,status:bool,episodes:bool,grid_bands:[(row:u32,expansion:f32)]}";
 
     pub(super) fn write(&self, c: &mut plx_machine::machine::Canon) {
-        let Self { libraries, rows, status, episodes, grid_bands, band_h: _, value_line: _ } = self;
-        c.bool(*libraries).u32(*rows as u32).bool(*status).bool(*episodes);
+        let Self { libraries, rows, status, episodes, videos, grid_bands, band_h: _, value_line: _ } = self;
+        c.bool(*libraries).u32(*rows as u32).bool(*status).bool(*episodes || *videos);
         c.seq(grid_bands.iter().filter(|band| band.row != usize::MAX).count());
         for band in grid_bands.iter().filter(|band| band.row != usize::MAX) {
             c.u32(band.row as u32).f32(band.expansion);
@@ -73,6 +76,7 @@ impl Layout {
             rows,
             status: false,
             episodes: false,
+            videos: false,
             grid_bands: [GridBand::CLOSED; MAX_GRID_BANDS],
             band_h: plx_ui::cards::LEGACY_BAND_H,
             value_line: false,
@@ -84,6 +88,8 @@ impl Layout {
     }
 
     pub(super) fn with_episodes(self, episodes: bool) -> Self { Self { episodes, ..self } }
+
+    pub(super) fn with_videos(self, videos: bool) -> Self { Self { videos, ..self } }
 
     pub(super) fn with_value_line(self, on: bool) -> Self { Self { value_line: on, ..self } }
 
@@ -117,14 +123,17 @@ impl Layout {
 
     pub(super) fn is_episodes(&self) -> bool { self.episodes }
 
-    pub(super) fn cols(&self) -> usize { if self.episodes { EPISODE_COLS } else { COLS } }
+    pub(super) fn is_videos(&self) -> bool { self.videos }
 
-    /// The grid keeps the shared episode treatment and gap, fitting four stills in the band
-    /// before the alphabet rail. Its height follows the shared aspect, so the grid's hit boxes,
-    /// scroll window and draws all describe the same cards.
+    pub(super) fn cols(&self) -> usize { if self.episodes || self.videos { EPISODE_COLS } else { COLS } }
+
+    /// The grid keeps the shared 16:9 landscape treatment and gap (episodes with `Cover`, personal
+    /// videos with `ContainOnBlur`), fitting four cards in the band before the alphabet rail. Its
+    /// height follows the shared aspect, so the grid's hit boxes, scroll window and draws all
+    /// describe the same cards.
     pub(super) fn style(&self) -> RowStyle {
-        let style = if self.episodes {
-            let base = RowStyle::EPISODE;
+        let style = if self.episodes || self.videos {
+            let base = if self.videos { RowStyle::VIDEO } else { RowStyle::EPISODE };
             let w = (GRID_RIGHT - MARGIN_X - (EPISODE_COLS - 1) as f32 * base.gap)
                 / EPISODE_COLS as f32;
             RowStyle { w, h: w * base.h / base.w, ..base }

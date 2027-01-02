@@ -189,7 +189,8 @@ impl Machine<InnerHost> for RoomsPage {
                 if !self.left && !self.joining && self.asking.ready_every(t.ms, RELIST_MS) {
                     fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)));
                 }
-                if self.refresh(&view.rooms, self.message()) {
+                let said = self.message();
+                if view.rooms.as_ref().is_some_and(|rooms| self.refresh(rooms, said)) {
                     fx.invalidate(plx_machine::present::Provenance::Input);
                 }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);

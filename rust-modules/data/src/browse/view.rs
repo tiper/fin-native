@@ -339,6 +339,18 @@ impl<'a> ListingView<'a> {
     pub fn library_type(self) -> super::LibraryType {
         self.0.data.as_ref().map_or(super::LibraryType::default(), |s| s.library_type)
     }
+    /// Whether this listing asks the server to include inline collections (`includeCollections=1`):
+    /// the library's own primary listing, unfiltered, in title order (ascending, descending, or
+    /// default before the sort menu has landed). Matches [`super::SecState::includes_collections`].
+    pub fn includes_collections(self) -> bool {
+        self.id().is_some()
+            && super::listing_includes_collections(
+                self.library_type(),
+                self.unwatched(),
+                self.genre().is_some(),
+                self.sorts().get(self.sort_index()),
+            )
+    }
     /// Is the A-Z LETTERS rail offered? The sort is the listing's Title entry
     /// ([`SortEntry::is_title_order`]: `titleSort` for the section's own listing, the server's declared
     /// composite for seasons and episodes), ascending (the order the counts sum in), and there are
@@ -459,6 +471,9 @@ struct DirectoryData {
     /// ([`super::source_rank`]) from one input, in one publication.
     verdicts: Vec<(ServerId, super::SourceVerdict)>,
     sections: Vec<SectionView>,
+    /// The pure primary-item count per section (`BrowseSection::count`, fetched without
+    /// `includeCollections=1`); `-1` while unknown. Parallel to `sections`.
+    section_counts: Vec<i64>,
     favorites: Vec<(ServerId, i64, bool)>,
     /// Every `sections` index in the order to PRESENT (the profile's Library order over the
     /// deterministic default). `sections` itself stays in table order: its indices are identities.
@@ -484,6 +499,7 @@ impl Default for DirectoryData {
             sources: Vec::new(),
             verdicts: Vec::new(),
             sections: Vec::new(),
+            section_counts: Vec::new(),
             favorites: Vec::new(),
             order: Vec::new(),
             order_slots: Vec::new(),
@@ -667,6 +683,9 @@ impl DirectorySnapshot {
                         sid: state.sources().get(section.src).map(|source| source.sid),
                         key: section.key, kind: section.kind, row,
                     }).collect(),
+                section_counts: state.sections().iter()
+                    .map(|section| if section.count_stale { -1 } else { section.count })
+                    .collect(),
                 favorites: state.favorite_sections(),
                 order: state.section_order(),
                 order_slots: state.order_slots(),
@@ -713,6 +732,7 @@ impl DirectorySnapshot {
                 sources: vec![(sid, source)],
                 verdicts: Vec::new(),
                 sections: Vec::new(),
+                section_counts: Vec::new(),
                 favorites: Vec::new(),
                 order: Vec::new(),
                 order_slots: Vec::new(),
@@ -828,6 +848,7 @@ impl DirectorySnapshot {
                 sources,
                 verdicts: Vec::new(),
                 sections,
+                section_counts: Vec::new(),
                 favorites,
                 order,
                 order_slots: Vec::new(),
@@ -868,6 +889,15 @@ impl DirectorySnapshot {
         data.live_tv_channels = channels;
         data.live_tv_source = None;
         data.live_tv_pinned = pinned;
+        self.data = Arc::new(data);
+        self
+    }
+
+    /// This directory with known pure primary-item counts per section (`-1` = unknown).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_section_counts(mut self, counts: Vec<i64>) -> Self {
+        let mut data = (*self.data).clone();
+        data.section_counts = counts;
         self.data = Arc::new(data);
         self
     }
@@ -1062,6 +1092,11 @@ impl<'a> DirectoryView<'a> {
     }
     pub fn sections(self) -> &'a [SectionView] {
         &self.0.data.sections
+    }
+    /// The pure primary-item count of section `index` (from discovery's `size=0` probe, without
+    /// `includeCollections=1`), or `None` while unknown.
+    pub fn section_item_count(self, index: usize) -> Option<i64> {
+        self.0.data.section_counts.get(index).copied().filter(|&count| count >= 0)
     }
     pub fn source(self) -> Option<&'a (ServerId, super::SrcGroup)> {
         self.sources().get(self.0.source?)

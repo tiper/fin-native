@@ -100,6 +100,13 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Are the Related shelves of the title at `(sid, rk)` still to land? A catalog address's come from
+    /// their own read, after its record (`CatalogView::related_pending`); a server item's come with it,
+    /// and its tail windows are the page's own to wait for.
+    pub fn related_pending(&self, sid: ServerId, rk: &str) -> bool {
+        catalog_hex(sid, rk).is_some_and(|hex| self.catalog.is_some_and(|c| c.hex == Some(hex) && c.related_pending))
+    }
+
     pub fn detail_generation(&self) -> u32 {
         self.meta.detail_generation()
     }
@@ -150,7 +157,7 @@ mod catalog_source_tests {
     }
 
     fn view(load: &Load) -> CatalogView<'_> {
-        CatalogView { hex: Some(hex()), load, tile: None, membership: Membership::Unknown, art_server: None }
+        CatalogView { hex: Some(hex()), load, tile: None, membership: Membership::Unknown, art_server: None, related_pending: false }
     }
 
     /// **A catalog page's address is answered by the catalog, never by the metadata store**: even with

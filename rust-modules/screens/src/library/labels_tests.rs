@@ -96,6 +96,35 @@ fn episode_grid_art_and_focus_labels_use_the_landscape_card_contract() {
 }
 
 #[test]
+fn video_grid_uses_four_column_landscape_layout_and_contain_on_blur() {
+    use plx_ui::art_fit::ArtFit;
+    let item = PmsMovie {
+        kind: 0,
+        subtype: Some("clip".into()),
+        title: "Match Highlights".into(),
+        thumb: "/library/metadata/901/thumb/1".into(),
+        dur_ns: 18 * 60 * 1_000_000_000,
+        ..Default::default()
+    };
+    let plx_ui::widgets::Art::Video(Some(art)) = super::parts::grid_art_for(&item, true) else {
+        panic!("Other Videos primary grid must draw clean 16:9 Art::Video tiles");
+    };
+    assert_eq!(plx_ui::widgets::still_key(&art), "/library/metadata/901/thumb/1");
+    let layout = Layout::new(false, 40).with_videos(true);
+    assert_eq!(layout.cols(), 4);
+    assert!(layout.is_videos() && !layout.is_episodes());
+    let style = layout.style();
+    assert_eq!(style.fit, ArtFit::ContainOnBlur);
+    assert!(style.w > style.h, "video grid tiles are 16:9 landscape: {}x{}", style.w, style.h);
+    let rect = Rect::new(layout.cell_x(layout.cols() - 1), layout.row_y(0, 0.0), layout.card_w(), layout.card_h());
+    let (x, width) = ui_cards::label_band(Painter::root(), rect, &style);
+    assert!(x + width <= GRID_RIGHT + 0.01, "video focus label must keep the rail clear");
+    let label = super::parts::grid_label_for(&item, &plx_ui::caption_policy::CaptionPolicy::same(false, Default::default()), true);
+    assert_eq!(label.title.as_deref().and_then(|s| s.to_str().ok()), Some("Match Highlights"),
+        "video grid always shows the title even when Under posters Title is Off");
+}
+
+#[test]
 fn owned_library_overscan_probe_covers_every_legacy_edge() {
     let measure = FixtureMeasure;
     let rail = layout::rail_geom(64);

@@ -9,9 +9,12 @@
 //! [`ArtFit`] is that choice, declared on the row ([`crate::card_row::RowStyle::fit`]) and read by the
 //! shared card draw, never decided by a screen:
 //!
-//! - [`ArtFit::Cover`]: today's fit, for every row but Live TV's posters.
+//! - [`ArtFit::Cover`]: today's fit, for every row except Live TV's programme posters
+//!   ([`crate::card_row::RowStyle::PROGRAMME`]) and personal videos
+//!   ([`crate::card_row::RowStyle::VIDEO`]).
 //! - [`ArtFit::ContainOnBlur`]: a picture within [`POSTER_FIT_TOLERANCE`] of the tile's own aspect is
-//!   still covered (a 2:3 poster draws exactly as before). Any other picture is CONTAINED: the whole
+//!   still covered (a 2:3 poster in a poster tile, or a 16:9 frame in a personal-video tile, draws
+//!   exactly as before). Any other picture is CONTAINED: the whole
 //!   image, centred, its aspect kept, over a backdrop that is the same image cover-filled to the tile
 //!   and blurred, and dimmed ([`crate::theme::ART_BACKDROP_DIM`]) so the contained image reads. **A
 //!   picture with transparency (a channel's logo, a PNG with a clear ground) gets no blurred copy**: a
@@ -36,9 +39,10 @@
 //!
 //! **A request asks for the copy** ([`Derive::Copy`], carried by the request that names the art:
 //! [`crate::tex::Source::probe`]), so only art whose request declares a copy pays for one: a poster
-//! under a fit that contains ([`ArtFit::derive_request`]) and the Live TV art ground's programme still
-//! ([`crate::art_ground::SPEC`], a full-screen copy it draws as one quad). Never a logo or a headshot on a row, a
-//! backdrop, or a Cover row's poster. The copy rides in
+//! under a fit that contains ([`ArtFit::derive_request`]), a personal-video tile under
+//! `ContainOnBlur` ([`ArtFit::derive_request_still`], [`Derive::STILL`]), and the Live TV art
+//! ground's programme still ([`crate::art_ground::SPEC`], a full-screen copy it draws as one quad).
+//! Never a logo or a headshot on a row, a backdrop, or a Cover row's poster. The copy rides in
 //! [`crate::tex::Decoded::backdrop`], is uploaded with the image and lives and dies in the same
 //! cache entry ([`crate::tex::TexCache`]); drawing a tile is two textured quads (one pass when
 //! focused: [`crate::Painter::tex_carded_inset`]) and no render pass. The GPU upscales the copy
@@ -85,7 +89,8 @@ const TAPS_PER_AXIS: usize = 4;
 /// How a tile's art meets its box ([`crate::card_row::RowStyle::fit`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ArtFit {
-    /// Fill the tile and crop the overflow: every row but Live TV's posters.
+    /// Fill the tile and crop the overflow: every row but Live TV's programme posters and personal
+    /// videos.
     #[default]
     Cover,
     /// Cover a picture of the tile's own shape; contain any other over its own blurred copy, or over a
@@ -94,13 +99,23 @@ pub enum ArtFit {
 }
 
 impl ArtFit {
-    /// What a request for art drawn under this fit asks for: nothing under
-    /// [`Cover`](Self::Cover), a poster's blurred copy under [`ContainOnBlur`](Self::ContainOnBlur) (the only
-    /// tile that contains is a poster tile).
+    /// What a request for a 2:3 poster tile drawn under this fit asks for: nothing under
+    /// [`Cover`](Self::Cover), a poster's blurred copy ([`Derive::POSTER`]) under
+    /// [`ContainOnBlur`](Self::ContainOnBlur).
     pub const fn derive_request(self) -> Option<Derive> {
         match self {
             Self::Cover => None,
             Self::ContainOnBlur => Some(Derive::POSTER),
+        }
+    }
+
+    /// What a request for a 16:9 video tile drawn under this fit asks for: nothing under
+    /// [`Cover`](Self::Cover), a 16:9 still's blurred copy ([`Derive::STILL`], skipping pictures
+    /// within tolerance of 16:9) under [`ContainOnBlur`](Self::ContainOnBlur).
+    pub const fn derive_request_still(self) -> Option<Derive> {
+        match self {
+            Self::Cover => None,
+            Self::ContainOnBlur => Some(Derive::STILL),
         }
     }
 }

@@ -10,14 +10,17 @@ pub(crate) const NOTICE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Relay {
-    Local(String),
+    At(String),
     Public,
     Refused,
 }
 
-pub(crate) fn relay_for(developer_build: bool, trigger: Option<&str>, notice_accepted: bool) -> Relay {
+pub(crate) fn relay_for(developer_build: bool, trigger: Option<&str>, own: Option<&str>, notice_accepted: bool) -> Relay {
     if let Some(base) = trigger.filter(|base| !base.is_empty()) {
-        return Relay::Local(base.to_owned());
+        return Relay::At(base.to_owned());
+    }
+    if let Some(own) = own {
+        return plx_data::web_address::base(own).map_or(Relay::Refused, |address| Relay::At(address.into_parts().0));
     }
     if developer_build || !notice_accepted {
         return Relay::Refused;
@@ -46,6 +49,7 @@ pub(crate) enum Step {
     Open(Request),
     Room(Request),
     Notice,
+    Relay(Option<String>),
 }
 
 pub(crate) fn step_of(request: WatchPartyReq) -> Step {
@@ -63,6 +67,7 @@ pub(crate) fn step_of(request: WatchPartyReq) -> Step {
         WatchPartyReq::DeclineMismatch => Step::Room(Request::DeclineMismatch),
         WatchPartyReq::SearchAgain => Step::Room(Request::ResolveAgain),
         WatchPartyReq::AcceptNotice => Step::Notice,
+        WatchPartyReq::UseRelay { base } => Step::Relay(base),
         WatchPartyReq::Rejoin { code } => {
             Step::Open(Request::Join { code: plx_owp::code::normalize(&code).unwrap_or(code), create: true })
         }
@@ -86,11 +91,13 @@ impl Bridge<'_> {
         let request = match step_of(request) {
             Step::Room(request) => return self.watch_party.ask(now, asked, request),
             Step::Notice => return self.accept_watch_party_notice(),
+            Step::Relay(base) => return self.use_watch_party_relay(base),
             Step::Open(request) => request,
         };
         let Some(name) = self.seated_name() else { return self.watch_party.refuse(asked, "no_name") };
-        match relay_for(cfg!(feature = "devtriggers"), relay_trigger().as_deref(), self.watch_party_notice_accepted()) {
-            Relay::Local(base) => self.watch_party.open(now, &name, Some(&base), asked, request),
+        let own = self.watch_party_relay();
+        match relay_for(cfg!(feature = "devtriggers"), relay_trigger().as_deref(), own.as_deref(), self.watch_party_notice_accepted()) {
+            Relay::At(base) => self.watch_party.open(now, &name, Some(&base), asked, request),
             Relay::Public => self.watch_party.open(now, &name, None, asked, request),
             Relay::Refused => self.watch_party.refuse(asked, "no_relay"),
         }

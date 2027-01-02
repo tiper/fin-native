@@ -131,7 +131,8 @@ pub(crate) fn action(arg: &AppArg, covered: bool) -> Action {
         AppArg::Watchlist => Action::WatchlistRead,
         // The catalog page of a title no server holds owes the re-match for its guid: the plex.tv
         // list read again (a title newly on a server, or added elsewhere, re-derives its status
-        // line and bookmark face), and the record itself when the first read did not land.
+        // line and bookmark face), the record itself when the first read did not land, its Related
+        // shelves when their read failed or was partial, and the read-back of their server cards.
         AppArg::Content(ContentArg::Catalog { .. }) => Action::CatalogRead,
         AppArg::Search => Action::ReadBack,
         // The grid and the two pages its header pushes over it (Collections, Recommended) are one
@@ -173,6 +174,9 @@ pub(super) fn run(
                 bridge.watchlist_reread();
             }
             Action::CatalogRead => if let AppArg::Content(ContentArg::Catalog { hex }) = &arg {
+                // The server cards of its Related shelves are read back like any list page's.
+                let keys = bridge.held_keys(&arg);
+                bridge.owe_read_back(keys);
                 bridge.catalog_reread(*hex);
             },
             Action::DetailDeferred => if let Some(instance) = instance {

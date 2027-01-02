@@ -79,13 +79,19 @@ fn hub_listable(hub_type: &str) -> bool {
 
 /// Whether a hub is a library of personal videos' own row, by its locale-independent id: the
 /// whole-server `home.videos.*` family and a section's `video.*` family (`video.recent.<id>`,
-/// `video.inprogress.<id>`). Such a row is a Home row but never feeds the recently-added families'
-/// hero allowance and pool: a hero is a title worth leading Home with, and a recently added home
-/// clip is not (the hero pool and the refresh's hero allowance both read this ONE predicate). An
-/// in-progress clip of a visible library still reaches the hero through Continue Watching, the
-/// deck, as any resume does.
-fn personal_video_hub(hub_id: &str) -> bool {
+/// `video.inprogress.<id>`). Such a row is a Home row (drawn as 16:9 landscape video tiles, never
+/// portrait movie posters) and never feeds the recently-added families' hero allowance and pool: a
+/// hero is a title worth leading Home with, and a recently added home clip is not (the hero pool
+/// and the refresh's hero allowance both read this ONE predicate). An in-progress clip of a visible
+/// library still reaches the hero through Continue Watching, the deck, as any resume does.
+pub fn personal_video_hub(hub_id: &str) -> bool {
     hub_id.starts_with("home.videos.") || hub_id.starts_with("video.")
+}
+
+/// Whether a catalog row is a personal video clip (an Other Videos library's `movie` row of
+/// subtype `clip`, measured on PMS 1.43.5).
+pub fn is_video_clip(m: &PmsMovie) -> bool {
+    m.kind == 0 && m.subtype.as_deref() == Some("clip")
 }
 
 /// Items asked of each hub endpoint, per source. `/hubs?count=` is items-per-hub, so this bounds
@@ -807,11 +813,16 @@ struct HubRow {
     offset: usize,
     #[serde(default)]
     more: bool,
-    /// **This row is EPISODES, so Home draws it as landscape stills** (`RowStyle::EPISODE`) rather
-    /// than portrait posters (`RowStyle::HOME`) — matching the Library Recommended page's rule
+    /// **This row is drawn as 16:9 landscape tiles** (episodes or personal videos) rather than
+    /// portrait posters — matching the Library Recommended page's rule
     /// (`browse::section_hubs::Shelf::landscape`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     landscape: bool,
+    /// **This row is personal videos (Other Videos)** (`RowStyle::VIDEO` + `Art::Video`), decided
+    /// at projection alongside [`Self::landscape`] so promoted `custom.collection.*` clip hubs and
+    /// ring-evicted descriptors stay classified as personal videos.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    video: bool,
     /// The row's landing count ([`Shelf::epoch`]); not recorded.
     #[serde(skip)]
     epoch: u32,
@@ -940,9 +951,13 @@ pub struct HubRef<'a> {
     /// Server offset of the current window, used to request an earlier page.
     pub offset: usize,
     pub more: bool,
-    /// **This row is EPISODES, so Home draws it as landscape stills** rather than portrait posters
-    /// (`RowStyle::EPISODE` + `StillFooter::Shelf`), matching `browse::section_hubs::Shelf::landscape`.
+    /// **This row is drawn as 16:9 landscape tiles** (episodes or personal videos) rather than
+    /// portrait posters, matching `browse::section_hubs::Shelf::landscape`.
     pub landscape: bool,
+    /// **This row is personal videos (Other Videos)** (`RowStyle::VIDEO` + `Art::Video`), decided
+    /// at projection alongside [`Self::landscape`] so promoted `custom.collection.*` clip hubs and
+    /// ring-evicted descriptors stay classified as personal videos.
+    pub video: bool,
     /// Page reads landed on this row, one that changed nothing included: what tells the screen an
     /// ask was answered when `items` and `more` did not move (`plx_ui::cards::CardSource::page_epoch`).
     pub epoch: u32,
@@ -1034,7 +1049,7 @@ impl<'a> HubsView<'a> {
             return Some(HubRef {
                 identity: Some(HubIdentity::Identifier { sid: ServerId::UNSET, id: extra.id, key: "" }),
                 title: extra.title, source: "", total: extra.items.len(), items: extra.items,
-                offset: 0, more: false, landscape: false, epoch: extra.revision,
+                offset: 0, more: false, landscape: false, video: false, epoch: extra.revision,
             });
         }
         let row = self.data.hubs.get(self.catalog_hub_index(index)?.index())?;
@@ -1042,7 +1057,7 @@ impl<'a> HubsView<'a> {
         Some(HubRef {
             identity: stable_hub_identity(row, &self.data.items),
             title: &row.title, source: &row.source, total: row.total,
-            offset: row.offset, more: row.more, landscape: row.landscape, epoch: row.epoch,
+            offset: row.offset, more: row.more, landscape: row.landscape, video: row.video, epoch: row.epoch,
             items: self.data.items.get(row.start..end)?,
         })
     }
@@ -1318,58 +1333,75 @@ struct Shelf {
     /// ([`admit`] decides it).
     #[serde(default, skip_serializing_if = "ShelfLibrary::is_unknown")]
     library: ShelfLibrary,
-    /// Whether this row is an all-episodes shelf drawn as landscape stills ([`ShelfShape`]).
+    /// Whether this row is portrait posters, episode stills, or personal videos ([`ShelfShape`]).
     /// Decided at projection from the first page's items (before the ring can release the row) and
     /// preserved across ring release and page reads, like [`Self::library`].
     #[serde(default, skip_serializing_if = "ShelfShape::is_unknown")]
     shape: ShelfShape,
 }
 
-/// **Whether a Home row is EPISODES (landscape stills) or portrait posters**: three states, not a
-/// bare `bool`, so a recording that predates the field (`Unknown`) is distinguished from a row
+/// **Whether a Home row is portrait posters, episode stills, or personal videos**: four states, not
+/// bare `bool`s, so a recording that predates the field (`Unknown`) is distinguished from a row
 /// projection decided is portrait (`Portrait`) and never re-decided from a paged window.
 ///
-/// Decided by the shared [`is_episode_hub`] rule (which `browse::section_hubs::is_episode_shelf`
-/// also delegates to): `Recently Added` hubs are kept `Portrait` by hub identifier even when page 1
-/// holds only episodes, and every other non-empty hub is `Landscape` iff all of its first-page
-/// items are episodes (`KIND_EPISODE`).
+/// Decided by the shared [`hub_shape_flags`] rule (which `browse::section_hubs` also delegates to):
+/// personal-video hubs (`home.videos.*`, `video.*`) and non-empty all-`clip` rows (e.g. promoted
+/// Other Videos collections) are `Video`, TV `Recently Added` hubs stay `Portrait` by hub
+/// identifier even when page 1 holds only episodes, and every other non-empty hub is `Landscape`
+/// iff all of its first-page items are episodes (`KIND_EPISODE`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ShelfShape {
     #[default]
     Unknown,
     Portrait,
     Landscape,
+    Video,
 }
 
-/// **Is this hub an episode-only shelf (drawn as 16:9 landscape stills)?**
+/// **Classify a hub's card shape as `(landscape, video)`**.
 ///
 /// Shared by Home (`pms`) and Library > Recommended (`browse::section_hubs`):
-/// - `Recently Added` hubs (`home.television.recent`, `tv.recentlyadded.<id>`, …) stay portrait
-///   even when their first page happens to hold only single episodes, because PMS mixes shows,
-///   seasons and single episodes in them — a season on page 2 would otherwise land in a 16:9
-///   episode slot, and adding a season later would flip the row's shape.
-/// - Every other hub is landscape iff it is non-empty and ALL of its items are episodes
+/// - A personal-video hub (`home.videos.*`, `video.*`) or a non-empty hub whose items are ALL
+///   personal video clips (`is_video_clip`: `type: movie`, `subtype: clip`, e.g. a promoted
+///   collection of Other Videos) is `(true, true)` — including `home.videos.recent` and
+///   `video.recent.<id>`, which only hold personal videos whose server thumbnails are 16:9 frames.
+/// - TV `Recently Added` hubs (`home.television.recent`, `tv.recentlyadded.<id>`, …) stay portrait
+///   `(false, false)` even when their first page happens to hold only single episodes, because PMS
+///   mixes shows, seasons and single episodes in them — a season on page 2 would otherwise land in
+///   a 16:9 episode slot, and adding a season later would flip the row's shape.
+/// - Every other hub is `(true, false)` iff it is non-empty and ALL of its items are episodes
 ///   (`KIND_EPISODE`), so a mixed row never puts a movie or season poster in a landscape slot.
-pub(crate) fn is_episode_hub<'a>(hub_id: &str, items: impl IntoIterator<Item = &'a PmsMovie>) -> bool {
-    if plx_plex::plex::hub_title::is_recently_added_hub(hub_id) {
-        return false;
-    }
+pub(crate) fn hub_shape_flags<'a>(hub_id: &str, items: impl IntoIterator<Item = &'a PmsMovie>) -> (bool, bool) {
     let mut any = false;
+    let mut all_episodes = true;
+    let mut all_clips = true;
     for m in items {
         any = true;
         if m.kind != KIND_EPISODE {
-            return false;
+            all_episodes = false;
+        }
+        if !is_video_clip(m) {
+            all_clips = false;
         }
     }
-    any
+    if !any {
+        return (false, false);
+    }
+    if personal_video_hub(hub_id) || all_clips {
+        return (true, true);
+    }
+    if plx_plex::plex::hub_title::is_recently_added_hub(hub_id) {
+        return (false, false);
+    }
+    (all_episodes, false)
 }
 
 impl ShelfShape {
     fn projected(hub_id: &str, items: &[Arc<PmsMovie>]) -> Self {
-        if is_episode_hub(hub_id, items.iter().map(|m| &**m)) {
-            Self::Landscape
-        } else {
-            Self::Portrait
+        match hub_shape_flags(hub_id, items.iter().map(|m| &**m)) {
+            (true, true) => Self::Video,
+            (true, false) => Self::Landscape,
+            (false, _) => Self::Portrait,
         }
     }
     fn is_unknown(&self) -> bool { *self == Self::Unknown }
@@ -1443,9 +1475,16 @@ impl Shelf {
     }
     fn is_landscape(&self) -> bool {
         match self.shape {
-            ShelfShape::Landscape => true,
+            ShelfShape::Landscape | ShelfShape::Video => true,
             ShelfShape::Portrait => false,
-            ShelfShape::Unknown => is_episode_hub(&self.hub_id, self.items.iter().map(|m| &**m)),
+            ShelfShape::Unknown => hub_shape_flags(&self.hub_id, self.items.iter().map(|m| &**m)).0,
+        }
+    }
+    fn is_video(&self) -> bool {
+        match self.shape {
+            ShelfShape::Video => true,
+            ShelfShape::Portrait | ShelfShape::Landscape => false,
+            ShelfShape::Unknown => hub_shape_flags(&self.hub_id, self.items.iter().map(|m| &**m)).1,
         }
     }
 }
@@ -2484,7 +2523,7 @@ enum Shift {
     None,
     /// Only what a row says about itself (its listing total, its window), not what it shows.
     Meta,
-    /// A row added, removed, moved, or changed between portrait and landscape: the ground itself shifts.
+    /// A row added, removed, moved, or changed between portrait, episode, and video shape: the ground itself shifts.
     Structural,
     /// These rows hold different cards.
     Rows(Vec<usize>),
@@ -2495,8 +2534,8 @@ fn shift(old: &HomeCatalog, new: &HubBuild) -> Shift {
     let mut rows = Vec::new();
     let mut meta = false;
     for (k, (was, now)) in old.hubs.iter().zip(&new.1).enumerate() {
-        if (&was.hub_id, &was.key, &was.title, &was.source, was.landscape)
-            != (&now.hub_id, &now.key, &now.title, &now.source, now.landscape)
+        if (&was.hub_id, &was.key, &was.title, &was.source, was.landscape, was.video)
+            != (&now.hub_id, &now.key, &now.title, &now.source, now.landscape, now.video)
         {
             return Shift::Structural;
         }
@@ -3180,7 +3219,7 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
             total: 0,
             start: 0,
             len: new_cat.len(),
-            offset: deck_offset, more: deck_more, landscape: false, epoch: 0,
+            offset: deck_offset, more: deck_more, landscape: false, video: false, epoch: 0,
         });
     }
 
@@ -3233,7 +3272,7 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
             total: sh.total,
             start,
             len: new_cat.len() - start,
-            offset: sh.offset, more: sh.more, landscape: sh.is_landscape(), epoch: sh.epoch,
+            offset: sh.offset, more: sh.more, landscape: sh.is_landscape(), video: sh.is_video(), epoch: sh.epoch,
         });
     }
     // Row indices in the SERVER's order: the pool must not move with the profile's Library order.
