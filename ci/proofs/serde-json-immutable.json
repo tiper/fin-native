@@ -1,8 +1,8 @@
 {
   "archive": {
-    "bytes": 158079,
-    "sha256": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
-    "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.154.crate",
+    "bytes": 160492,
+    "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+    "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
     "verified_before_inspection": true
   },
   "declarations": {
@@ -325,36 +325,36 @@
     "closure": "least finite owned JSON tree; all recursive edges cross owned containers"
   },
   "package": {
-    "checksum": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+    "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
     "name": "serde_json",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
-    "version": "1.0.154"
+    "version": "1.0.157"
   },
   "schema": "plx.readonly.locked-json.v1",
   "source_files": {
     "Cargo.toml": {
       "bytes": 3142,
-      "sha256": "548aafeb7c702b69b9de950033f10b59f70baf38592d275d8ca8cff19f7750c3"
+      "sha256": "eb2ec9a4646cb8f29a48474fdcf89a88db77934ffc8ecc137dde42c0487b337a"
     },
     "build.rs": {
-      "bytes": 1206,
-      "sha256": "a681e754be844c7dbef957f5d2d00b01f37c5dca160ef1055a8d8f975697a881"
+      "bytes": 1883,
+      "sha256": "e87cf487b7637484c9740ff4c90be56e82dd72acadb10c8dd7d6b54e9f371c80"
     },
     "src/lib.rs": {
-      "bytes": 14369,
-      "sha256": "e3c3f2864cea66bac10c78dfc312ed8e1de43d2b7410d83bdd352a1c4b339104"
+      "bytes": 14527,
+      "sha256": "87bed1dfddf867fd5a86bbb260e5e12e1a1d1586b4841c7456ead5c7611a4769"
     },
     "src/map.rs": {
       "bytes": 35610,
       "sha256": "1ba8afd6c643740462171713fd523966920bd726af37963cb8f21e76e9beb69f"
     },
     "src/number.rs": {
-      "bytes": 25319,
-      "sha256": "1730b1c1a9b2a75f9e52b165191ca77cb3dbd82fec3b23f41f097f4f07f3410e"
+      "bytes": 25420,
+      "sha256": "5cf1e7e46001fd46860c906d9c353d950632af742cbb7c154049ca22d3925073"
     },
     "src/value/mod.rs": {
-      "bytes": 30963,
-      "sha256": "6331d59ea362a74b6cd3d302d08114a63a73a384ff56fef737de29edea2f8d91"
+      "bytes": 32032,
+      "sha256": "7d13455b3b90b837f85ecb8177c619efc77555f6e69b6a2f0518b231cfd13e29"
     }
   },
   "trust_boundary": [
@@ -371,7 +371,7 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "7d78f06739d59d08b32f137f28c2c18f428eb9d4ebba2948562e0eb0d529b232",
+    "lock_sha256": "7b6b60d5f9d22e20593d59c96115ba31e6c56c7f887ec1036ee346256435f425",
     "manifests": {
       "Cargo.toml": "2dd5e545999157e0df42cd785c91d5b398724f99ee4318084f08d23da3b3df77",
       "acb/Cargo.toml": "50ed194d11dcbc1591c4cc657b27bce314231740a1902ce1c944015c7f7f2ec3",
@@ -532,7 +532,7 @@
         ],
         "edition": "2021",
         "lib": "platform-tizen/src/lib.rs",
-        "lib_sha256": "44465294ec864d3958eb4a5aeacb5f351cb4edd97fac504895c6cc7e88db32f3"
+        "lib_sha256": "7c9e33c3b9af7a62bab7f99acd8e8ee110a3c9c41fab657405a53320be8f7e7d"
       },
       "platform-webos/Cargo.toml": {
         "dependency": [

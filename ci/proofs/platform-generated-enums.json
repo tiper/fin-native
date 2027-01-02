@@ -30,7 +30,7 @@
     }
   },
   "include": "include!(concat!(env!(\"OUT_DIR\"), \"/languages.rs\"));",
-  "lock": "7d78f06739d59d08b32f137f28c2c18f428eb9d4ebba2948562e0eb0d529b232",
+  "lock": "7b6b60d5f9d22e20593d59c96115ba31e6c56c7f887ec1036ee346256435f425",
   "machine_newtype": "reviewed local newtype macro emits pub struct Name(pub u32); doc attributes only",
   "manifests": {
     "Cargo.toml": "2dd5e545999157e0df42cd785c91d5b398724f99ee4318084f08d23da3b3df77",

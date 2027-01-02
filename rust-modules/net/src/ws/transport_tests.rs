@@ -125,10 +125,11 @@ impl Drop for Pem {
 }
 
 fn certificate(alpn: &[&[u8]]) -> (Arc<rustls::ServerConfig>, Pem) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder_with_provider(crate::net::ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert.der().clone()], rustls::pki_types::PrivateKeyDer::from(signing_key))
         .unwrap();
