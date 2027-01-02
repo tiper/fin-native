@@ -69,6 +69,8 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   by `install_roster` in `session/src/auth.rs`).
 - Personal videos (`personal_video_hub`, `data/src/pms.rs`): upstream keeps their Home row out of the hero. A
   Jellyfin video library's row is `movie.recentlyadded.<key>`, so it feeds the hero as a film library's does.
+- Inline collections (`includeCollections`, `data/src/browse/`, `screens/src/library/header.rs`): a Jellyfin
+  server is never asked for them (`titles_list_collections`), so a title listing's total is kept as the library's.
 - Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
 - Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
   profiles until two of its users are saved (`can_switch_profiles`).

@@ -11,7 +11,7 @@
 
 use plx_plex::plex::urlenc_str as enc;
 
-/// The Jellyfin types `translate::metadata` draws as films: films, and the standalone videos of a home video or
+/// The Jellyfin types `translate::metadata` plays as films: films, and the standalone videos of a home video or
 /// music video library.
 pub(super) const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
 
@@ -22,7 +22,7 @@ pub(super) const MOVIE_TYPES: &str = "Movie,Video,MusicVideo";
 pub const LIST_FIELDS: &str =
     "PrimaryImageAspectRatio,DateCreated,ChildCount,RecursiveItemCount,Overview,Genres,Width,Height,MediaStreams";
 
-/// [`LIST_FIELDS`] for a row drawn only as a poster (a library grid, search, a person's titles,
+/// [`LIST_FIELDS`] for a row drawn only as a card (a library grid, search, a person's titles,
 /// "more like this", a collection's titles): no `Overview`, which only the Home hero and an
 /// episode row read, and which is most of a row's bytes.
 pub const GRID_FIELDS: &str =
