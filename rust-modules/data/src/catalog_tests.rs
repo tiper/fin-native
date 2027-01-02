@@ -73,6 +73,12 @@ impl CatalogIo for Fake {
         assert!(!self.panics.load(Ordering::SeqCst), "scripted panic in the catalog read");
         self.answer.lock().unwrap().clone()
     }
+    fn related(&self, _: &WatchlistAuth, _: &str) -> Result<Vec<plx_plex::plex::watchlist::RelatedHub>, WatchlistError> {
+        Ok(Vec::new())
+    }
+    fn hub(&self, _: &WatchlistAuth, _: &str) -> Result<Vec<WatchItem>, WatchlistError> {
+        Ok(Vec::new())
+    }
     fn today(&self) -> Option<String> {
         Some("2026-10-15".into())
     }

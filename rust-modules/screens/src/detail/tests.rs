@@ -104,12 +104,14 @@ pub(super) struct TestCatalog {
     pub tile: Option<plx_data::catalog::CatalogStatus>,
     pub membership: plx_data::catalog::Membership,
     pub art_server: Option<ServerId>,
+    /// The title's Related read is still out (`CatalogView::related_pending`).
+    pub related_pending: bool,
 }
 
 impl TestCatalog {
     fn view(&self) -> plx_data::catalog::CatalogView<'_> {
         plx_data::catalog::CatalogView { hex: Some(self.hex), load: &self.load, tile: self.tile,
-            membership: self.membership, art_server: self.art_server }
+            membership: self.membership, art_server: self.art_server, related_pending: self.related_pending }
     }
 }
 
@@ -2101,7 +2103,12 @@ fn the_hero_chain_is_identical_whether_or_not_the_trailer_preview_has_faded_its_
 fn only_holdable_media_and_season_cards_request_the_item_menu() {
     let sid = ServerId::UNSET;
     let mut d = detail(sid, "show");
-    d.related = vec![Default::default()];
+    // a server's card, and a title no server holds (a catalog page's shelf card: no server, its
+    // catalog id as its key), which no item-menu row could act on
+    d.related = vec![
+        plx_data::pms::PmsMovie { rk: "9".into(), ..Default::default() },
+        plx_data::pms::PmsMovie { rk: "0123456789abcdef01234567".into(), ..Default::default() },
+    ];
     d.cast.push(plx_data::metadata::Cast {
         tag: "Actor".into(),
         role: "Role".into(),
@@ -2116,6 +2123,7 @@ fn only_holdable_media_and_season_cards_request_the_item_menu() {
         (episodes::elem(0, episodes::Row::Still).unwrap(), true),
         (episodes::elem(0, episodes::Row::Text).unwrap(), false),
         (related::elem(0).unwrap(), true),
+        (related::elem(1).unwrap(), false),
         (cast::elem(0).unwrap(), false),
     ] {
         let mut screen = bare(&_guard, sid, "show");

@@ -182,14 +182,17 @@ Every Settings drill-down is a family-stack push through `family::form_activate`
   bookmark tab. A screen flips nothing itself: the store's intent ledger flips the face and puts it
   back when plex.tv refuses, and the app hands the screen its new view-model either way. Never call
   `ChromeSnapshot::pulse` from here.
-- **The catalog page is not a Detail mode** (`catalog.rs`). It never reads `metadata::current()`
-  (a source test asserts it), has no Play, Restart, Also available, Mark watched, extras, seasons,
-  cast or Related, and holds ONE focus element, the primary pill (`Add to Watchlist` outline /
-  `On Watchlist` filled). Its view-model (`CatalogViewModel`, local `Membership`, `Status`, `Load`)
-  is the screen's own, with `From` impls from the data types, so it is drawn and tested without a
-  store. It shares hero geometry through `plx_appkit::hero_layout` (the same rung constants and pill
-  width the Detail action row spends); do not copy them, and do not name `detail` from here. The
-  Trailer button the board DetailNotOnServer draws is **omitted in v1**, an owner default (Q4).
+- **The catalog page is the regular Detail page of a title no server holds** (discussion #1659:
+  `ContentArg::Catalog { hex }` mounts `detail::DetailScreen::catalog_page`; `catalog.rs` keeps only the
+  rules it shares with the item menu and the app). It reads its title through `detail::Page` from the
+  catalog store and never `metadata::current()` (a source test asserts it), and has no Play, Restart,
+  Also available, Mark watched, extras or seasons: its hero row is the Watchlist pill (`Add to
+  Watchlist` outline / `On Watchlist` filled). Its Cast & Crew are the catalog record's, and its two
+  Related shelves (the collection and Related) the catalog store's related read: a title a server
+  holds is that server's own card, with its real watch state, and opens its server Detail; any other
+  is a catalog card (no server, its catalog id as key, no mark, no item menu) and opens its own catalog
+  page. The collection's heading there is a plain shelf heading, not a link (`detail::collection::linked`).
+  The Trailer button the board DetailNotOnServer draws is **omitted in v1**, an owner default (Q4).
 - **Unknown membership draws the Add face.** Detail, the item menu and the catalog page all treat
   `Membership::Unknown` (list unread, plex.tv unreachable) as Off, because the add is idempotent; an
   item-menu card with no `Face` offers no Watchlist row at all, and neither does an

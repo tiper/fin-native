@@ -97,6 +97,18 @@ pub struct CatalogItem {
     pub page: CatalogPage,
 }
 
+/// **One hub of a discover title's `/related` list** (discussion #1659): which hub it is
+/// (`hubIdentifier`: `similarTitles`, `collection-<id>`, `more-from-credits`, `extras`, `studio`, ...),
+/// the heading the service gives it, and the relative `key` its titles are read from. Measured live on
+/// 2026-12-30: the list carries no titles of its own (every hub is `size` 0 with `more`), so a hub
+/// shown is one more read of its `key` ([`AccountClient::catalog_hub`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelatedHub {
+    pub identifier: String,
+    pub title: String,
+    pub key: String,
+}
+
 /// **The rest of the discover record the Detail page draws**: the art, the clearLogo, the credits,
 /// the review scores and the copy lines. Every image is an ABSOLUTE https URL (image.tmdb.org,
 /// metadata-static.plex.tv) a reachable server's photo transcoder renders; a field the answer drifted
@@ -249,6 +261,28 @@ fn failure_line(method: &str, url: &str, outcome: Result<u16, ()>) -> String {
 /// A catalog id is exactly 24 hex digits. Anything else never reaches a URL.
 fn is_hex_id(s: &str) -> bool {
     s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A related hub's key as the service spells it: `/library/metadata/<24 hex>/<hub>`, the hub one
+/// path segment of letters, digits and `-` (`similarTitles`, `collection-5f1b3227bcb821004187accd`).
+fn is_hub_key(key: &str) -> bool {
+    let Some((hex, hub)) = key.strip_prefix("/library/metadata/").and_then(|rest| rest.split_once('/')) else {
+        return false;
+    };
+    is_hex_id(hex) && !hub.is_empty() && hub.len() <= 64 && hub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A `/related` body: every `Hub` that names itself and a key [`is_hub_key`] accepts, in wire order.
+fn related_from(response: &WatchResponse) -> Result<Vec<RelatedHub>, WatchlistError> {
+    let body = parse(response)?;
+    let hubs: &[Value] = container(&body)?.get("Hub").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+    Ok(hubs.iter()
+        .filter_map(|hub| Some(RelatedHub {
+            identifier: text(hub, "hubIdentifier")?,
+            title: text(hub, "title").unwrap_or_default(),
+            key: text(hub, "key").filter(|k| is_hub_key(k))?,
+        }))
+        .collect())
 }
 
 /// Run one request through the transport and map the status to a typed answer: 2xx yields the
@@ -589,6 +623,34 @@ impl AccountClient {
         search_from(&call(req, "GET", format!("{}{path}", discover()))?)
     }
 
+    /// The related hubs of the discover title `hex`: `GET /library/metadata/<hex>/related`, read
+    /// through `req` (production passes [`AccountClient::watchlist_transport`]). The list only names
+    /// the hubs ([`RelatedHub`]); a hub with no identifier or no usable key is dropped.
+    pub fn catalog_related(&self, hex: &str, req: WatchTransport) -> Result<Vec<RelatedHub>, WatchlistError> {
+        if !is_hex_id(hex) {
+            return Err(WatchlistError::BadRequest);
+        }
+        related_from(&call(req, "GET", format!("{}/library/metadata/{hex}/related", discover()))?)
+    }
+
+    /// The titles of one related hub, in the service's order: `GET <key>` on the discover provider,
+    /// where `key` is a [`RelatedHub::key`]. Only a key of the shape the list gives
+    /// (`/library/metadata/<hex>/<hub>`) is asked, so a drifted answer can never send the account's
+    /// token to another path. Movies and shows only, each once (the catalog search's rule).
+    pub fn catalog_hub(&self, key: &str, req: WatchTransport) -> Result<Vec<WatchItem>, WatchlistError> {
+        if !is_hub_key(key) {
+            return Err(WatchlistError::BadRequest);
+        }
+        let body = parse(&call(req, "GET", format!("{}{key}", discover()))?)?;
+        let entries: &[Value] = container(&body)?.get("Metadata").and_then(Value::as_array).map_or(&[], Vec::as_slice);
+        let mut seen = std::collections::HashSet::new();
+        Ok(entries.iter()
+            .filter_map(|entry| item_from(entry, None))
+            .filter(|item| matches!(item.kind, Some(WatchKind::Movie | WatchKind::Show)))
+            .filter(|item| seen.insert(item.hex.clone()))
+            .collect())
+    }
+
     /// `PUT /actions/addToWatchlist?ratingKey=<hex>`.
     pub fn watchlist_add(&self, hex: &str, req: WatchTransport) -> Result<(), WatchlistError> {
         self.write_action("addToWatchlist", hex, req)
@@ -883,6 +945,55 @@ mod tests {
         assert_eq!(item.duration_ms, Some(5_400_000));
         let (out, _) = run(vec![ok(r#"{"MediaContainer":{"size":0}}"#)], |c, t| c.catalog_item(HEX, t));
         assert_eq!(out, Err(WatchlistError::Unreadable));
+    }
+
+    /// **The related list names its hubs and nothing else**: each hub's identifier, heading and key
+    /// in wire order, and a hub whose key is not a `/library/metadata/<hex>/<hub>` path (absolute,
+    /// another hex, a query) or that names no identifier is dropped. A bad id asks nothing.
+    #[test]
+    fn catalog_related_reads_the_hub_list_and_drops_a_key_it_would_not_ask() {
+        let body = format!(r#"{{"MediaContainer":{{"size":5,"Hub":[
+            {{"hubIdentifier":"similarTitles","title":"Titles You Might Like","key":"/library/metadata/{HEX}/similarTitles","size":0}},
+            {{"hubIdentifier":"collection-5f1b3227bcb821004187accd","title":"Saga Collection","key":"/library/metadata/{HEX}/collection-5f1b3227bcb821004187accd"}},
+            {{"hubIdentifier":"studio","title":"S","key":"https://elsewhere.example/library/metadata/{HEX}/studio"}},
+            {{"hubIdentifier":"network","title":"N","key":"/library/metadata/{HEX}/network?x=1"}},
+            {{"title":"nameless","key":"/library/metadata/{HEX}/extras"}}]}}}}"#);
+        let (out, seen) = run(vec![ok(&body)], |c, t| c.catalog_related(HEX, t));
+        assert_eq!(seen[0].url, format!("{}/library/metadata/{HEX}/related", discover()));
+        assert_eq!(seen[0].method, "GET");
+        let hubs = out.unwrap();
+        assert_eq!(hubs.iter().map(|h| h.identifier.as_str()).collect::<Vec<_>>(),
+            ["similarTitles", "collection-5f1b3227bcb821004187accd"]);
+        assert_eq!(hubs[1].title, "Saga Collection");
+        assert_eq!(hubs[0].key, format!("/library/metadata/{HEX}/similarTitles"));
+        let (out, seen) = run(vec![], |c, t| c.catalog_related("../etc", t));
+        assert_eq!((out, seen.len()), (Err(WatchlistError::BadRequest), 0));
+    }
+
+    /// **A hub's titles are its movies and shows, once each, in the service's order**, and only a key
+    /// of the related list's own shape is ever asked (the account's token rides every request).
+    #[test]
+    fn catalog_hub_reads_movies_and_shows_and_asks_only_a_related_key() {
+        let key = format!("/library/metadata/{HEX}/similarTitles");
+        let body = format!(r#"{{"MediaContainer":{{"size":4,"Metadata":[
+            {{"ratingKey":"{HEX2}","guid":"plex://show/{HEX2}","type":"show","title":"B","year":2001,"thumb":"https://image.example/b.jpg"}},
+            {{"ratingKey":"{HEX}","guid":"plex://movie/{HEX}","type":"movie","title":"A"}},
+            {{"ratingKey":"{HEX2}","guid":"plex://show/{HEX2}","type":"show","title":"B again"}},
+            {{"ratingKey":"5d776824999c4a001f9a1b2e","type":"person","title":"P"}}]}}}}"#);
+        let (out, seen) = run(vec![ok(&body)], |c, t| c.catalog_hub(&key, t));
+        assert_eq!(seen[0].url, format!("{}{key}", discover()));
+        let items = out.unwrap();
+        assert_eq!(items.iter().map(|i| i.title.as_deref().unwrap()).collect::<Vec<_>>(), ["B", "A"]);
+        assert_eq!((items[0].kind, items[0].year, items[0].thumb.as_deref()),
+            (Some(WatchKind::Show), Some(2001), Some("https://image.example/b.jpg")));
+        for bad in [format!("https://elsewhere.example/library/metadata/{HEX}/similarTitles"),
+            format!("/library/metadata/{HEX}/similarTitles?token=x"), format!("/library/metadata/{HEX}/../x"),
+            "/library/metadata/12/similarTitles".to_string(), format!("/library/metadata/{HEX}/")] {
+            let (out, seen) = run(vec![], |c, t| c.catalog_hub(&bad, t));
+            assert_eq!((out, seen.len()), (Err(WatchlistError::BadRequest), 0), "{bad}");
+        }
+        let (out, _) = run(vec![status(401)], |c, t| c.catalog_hub(&key, t));
+        assert!(out.is_err(), "an anonymous read of a hub is refused by the service");
     }
 
     const COVER: &str = "https://metadata-static.plex.tv/a/plex/ab4a4e0e-798b-42dc-bc10-65219fdc54d7.jpg";

@@ -445,8 +445,9 @@ impl Stores {
                 }
                 ContentArg::Person { .. } | ContentArg::Filmography { .. } => add(self.person.held_keys(page)),
                 ContentArg::Collection(_) => add(self.collection.held_keys(page)),
-                // A title no server holds: no card of its own to owe a read-back.
-                ContentArg::Catalog { .. } => {}
+                // A title no server holds has no item of its own to owe a read; its Related
+                // shelves' server cards are patched from their facts (read quiet).
+                ContentArg::Catalog { hex } => add(self.catalog.held_keys(hex)),
             }
         }
         Held { cards, details }

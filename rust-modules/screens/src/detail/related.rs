@@ -29,16 +29,24 @@ pub fn locate(key: u32) -> Option<usize> {
 pub enum Action {
     None,
     OpenDetail(plx_plex::plex::ServerId, String),
+    /// A title no server holds (a catalog page's shelves, discussion #1659): its own catalog page.
+    OpenCatalog([u8; 12]),
 }
 
 pub fn action(d: &Detail, key: u32) -> Action {
-    let Some(m) = locate(key).and_then(|i| d.related.get(i)) else {
-        return Action::None;
-    };
+    locate(key).and_then(|i| d.related.get(i)).map_or(Action::None, open)
+}
+
+/// What OK on a shelf card opens: a card a server holds, that server's Detail page; one no server
+/// holds, its catalog page (`source::catalog_hex`); a card with no key, nothing.
+pub fn open(m: &PmsMovie) -> Action {
     if m.rk.is_empty() {
         return Action::None;
     }
-    Action::OpenDetail(m.sid, m.rk.clone())
+    match super::source::catalog_hex(m.sid, &m.rk) {
+        Some(hex) => Action::OpenCatalog(hex),
+        None => Action::OpenDetail(m.sid, m.rk.clone()),
+    }
 }
 
 pub fn item<'a>(d: &'a Detail, key: u32) -> Option<&'a PmsMovie> {

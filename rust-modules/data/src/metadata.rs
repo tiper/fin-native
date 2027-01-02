@@ -54,8 +54,7 @@ impl<'a> MetadataView<'a> {
     pub fn held_tiles(&self, sid: plx_plex::plex::ServerId, rk: &str) -> crate::stores::HeldKeys {
         let mut keys = crate::stores::HeldKeys::new();
         let Some(d) = self.current().filter(|d| plx_plex::plex::same_item((d.sid, &d.rk), (sid, rk))) else { return keys };
-        let members = d.collection.iter().flat_map(|c| c.members.iter());
-        for tile in d.related.iter().chain(members) {
+        for tile in shelf_tiles(d) {
             crate::stores::push_held(&mut keys, tile.sid, &tile.rk);
         }
         keys
@@ -2296,7 +2295,19 @@ fn set_watched_local(state: &mut MetadataState, at: &crate::viewstate::ViewAt, o
 /// agrees with what is drawn raises no notice; the shelves keep their order and length, so nothing
 /// moves under the cursor. Returns whether any tile changed. **MAIN THREAD.**
 fn patch_tiles(state: &mut MetadataState, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
-    let Some(d) = state.current.as_mut() else { return false };
+    state.current.as_mut().is_some_and(|d| patch_shelf_tiles(d, at, edit))
+}
+
+/// The cards of a page's two poster shelves, Related and then the collection's members: what a
+/// watch change reaches on the page and what the page holds for a read-back. A server page's
+/// (`MetadataView::held_tiles`) and a catalog page's (`stores::catalog`, discussion #1659), one rule.
+pub fn shelf_tiles(d: &Detail) -> impl Iterator<Item = &Related> {
+    d.related.iter().chain(d.collection.iter().flat_map(|c| c.members.iter()))
+}
+
+/// Patch every shelf card ([`shelf_tiles`]) the change covers and would alter. Returns whether one
+/// changed. **MAIN THREAD.**
+pub fn patch_shelf_tiles(d: &mut Detail, at: &crate::viewstate::ViewAt, edit: crate::viewstate::ViewEdit) -> bool {
     let members = d.collection.iter_mut().flat_map(|c| c.members.iter_mut());
     let mut hit = false;
     for m in d.related.iter_mut().chain(members) {

@@ -3,7 +3,8 @@
 //! the shared shapes, the I/O seam ([`CatalogIo`]: live in production, a script in tests) and the
 //! mapping from the service's item to a [`CatalogRecord`]; `stores::catalog::CatalogStore` owns
 //! the state, and its fetch is a job (`CatalogReq`, `finish_catalog_job`) that the application's
-//! runner starts.
+//! runner starts. The page's Related shelves are a second read (`catalog_related.rs`,
+//! [`read_related`]), a job of their own (`CatalogRelatedReq`, `finish_catalog_related_job`).
 //!
 //! No title text appears in a `Debug` of these types' owners; the `Load` itself derives `Debug`
 //! because the log scrubber treats `{:?}` of a page record as the screen's concern, so callers
@@ -13,7 +14,7 @@ use crate::metadata::Detail;
 use crate::watchlist::model::Kind;
 use crate::watchlist::WatchlistAuth;
 
-use plx_plex::plex::watchlist::{CatalogItem, WatchKind, WatchlistError};
+use plx_plex::plex::watchlist::{CatalogItem, RelatedHub, WatchItem, WatchKind, WatchlistError};
 
 /// Is the title on the signed-in profile's Watchlist? Read from `WatchlistStore` (never fetched by
 /// the catalog store itself). `Unknown` while the list has not landed or plex.tv is unreachable:
@@ -76,9 +77,20 @@ pub struct CatalogRecord {
     pub content_rating: Option<String>,
     pub duration_ms: Option<i64>,
     /// The record as the Detail page reads every item ([`catalog_detail`]), built once when the read
-    /// lands. A pure function of the fields above and the title's id, so it takes no part in
+    /// lands: a pure function of the fields above and the title's id, and, once the related read is
+    /// in too, the page's two Related shelves ([`CatalogRecord::set_related`]). It takes no part in
     /// equality or in `Debug`.
     pub detail: Detail,
+}
+
+impl CatalogRecord {
+    /// The title's Related shelves ([`related_rows`]), put on the page the record is read as: the
+    /// collection shelf and the Related row a server page draws from `/related`.
+    pub fn set_related(&mut self, rows: crate::metadata::RelatedRows) {
+        self.detail.collection = rows.collection;
+        self.detail.related = rows.related;
+        self.detail.related_tail = rows.tail;
+    }
 }
 
 impl PartialEq for CatalogRecord {
@@ -127,6 +139,9 @@ pub struct CatalogView<'a> {
     /// The reachable server whose photo transcoder fetches the record's images (the Watchlist's
     /// `art_server`: current, then owned, then roster order); `None` draws the neutral ground.
     pub art_server: Option<plx_plex::plex::ServerId>,
+    /// The title's Related shelves are still to land (their own read, after the record: a restore onto
+    /// one of them waits for it, `detail::Page::related_pending`). False when none was asked.
+    pub related_pending: bool,
 }
 
 impl<'a> CatalogView<'a> {
@@ -158,17 +173,34 @@ impl<'a> CatalogView<'a> {
     }
 }
 
-/// Everything the store asks of the outside world. Production is [`LiveCatalogIo`].
+/// Everything the store asks of plex.tv. Production is [`LiveCatalogIo`].
 pub trait CatalogIo: Send + Sync {
     /// WORKER THREAD: `GET discover /library/metadata/<hex>`.
     fn fetch(&self, auth: &WatchlistAuth, hex: &str) -> Result<CatalogItem, WatchlistError>;
+    /// WORKER THREAD: `GET discover /library/metadata/<hex>/related`, the hubs the title has.
+    fn related(&self, auth: &WatchlistAuth, hex: &str) -> Result<Vec<RelatedHub>, WatchlistError>;
+    /// WORKER THREAD: the titles of one related hub, `GET discover <key>` ([`RelatedHub::key`]).
+    fn hub(&self, auth: &WatchlistAuth, key: &str) -> Result<Vec<WatchItem>, WatchlistError>;
     /// Today as `YYYY-MM-DD` (UTC): what a release date is compared against.
     fn today(&self) -> Option<String>;
 }
 
+/// WORKER THREAD: which of `guids` (all of one `kind`) the server `sid` holds, each as
+/// `(guid, the server's own card)`: the Watchlist's guid lookup (`Client::rows_by_guids`), its rows
+/// read as every server row is (`pms::parse_item`). `Err` is a server that did not answer, never
+/// "holds none". Production is [`LiveHeldRows`]; a test passes a script.
+pub trait HeldRows {
+    fn rows(&self, sid: plx_plex::plex::ServerId, kind: plx_plex::plex::GuidKind, guids: &[String])
+        -> Result<Vec<(String, crate::pms::PmsMovie)>, plx_plex::plex::GuidLookupError>;
+}
+
 #[path = "catalog_ports.rs"]
 mod ports;
-pub use ports::LiveCatalogIo;
+pub use ports::{LiveCatalogIo, LiveHeldRows};
+
+#[path = "catalog_related.rs"]
+mod related;
+pub use related::{read_related, related_rows, RelatedAnswer, SIMILAR_HUB};
 
 /// The page's record from the service's item. The page opens for a title no reachable server
 /// holds, so a released title reads "not on any server" and one whose date is still ahead reads
@@ -208,7 +240,8 @@ pub fn record_of(item: &CatalogItem, today: Option<&str>) -> CatalogRecord {
 /// It names no server: `sid` is [`ServerId::UNSET`](plx_plex::plex::ServerId::UNSET) and `rk` is
 /// the title's 24-digit discover id, which no server's numeric rating key can equal, so nothing
 /// that addresses a server item by `(sid, rk)` can mistake it for one. It has no file (`part` is
-/// empty), no seasons, episodes, extras, Related or collection, and no watch state. Its images are
+/// empty), no seasons, episodes or extras, and no watch state; its Related shelves come from their
+/// own read, later ([`CatalogRecord::set_related`]). Its images are
 /// the service's absolute URLs, which the page renders through a reachable server's photo
 /// transcoder (`CatalogView::art_server`), never through `sid`.
 pub fn catalog_detail(hex: &str, guid: &str, record: &CatalogRecord) -> Detail {
@@ -263,3 +296,7 @@ pub fn catalog_detail(hex: &str, guid: &str, record: &CatalogRecord) -> Detail {
 #[cfg(test)]
 #[path = "catalog_tests.rs"]
 mod catalog_tests;
+
+#[cfg(test)]
+#[path = "catalog_related_tests.rs"]
+mod catalog_related_tests;

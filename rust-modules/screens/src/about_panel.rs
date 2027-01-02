@@ -975,6 +975,7 @@ pub(crate) mod tests {
                 tile: None,
                 membership: plx_data::catalog::Membership::Off,
                 art_server: None,
+                related_pending: false,
             })
         }
     }

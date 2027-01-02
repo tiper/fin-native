@@ -122,7 +122,21 @@ impl Client {
     /// A guid the server holds in two libraries is reported once (the first row); the caller wants
     /// "this server has it, under this key", not a per-library listing.
     pub fn find_by_guids(&self, kind: GuidKind, guids: &[String]) -> Result<Vec<GuidMatch>, GuidLookupError> {
-        let mut found: Vec<GuidMatch> = Vec::new();
+        Ok(self.rows_by_guids(kind, guids)?.into_iter().map(|item| GuidMatch {
+            facts: item.listing_facts(),
+            blur: item.ultra_blur_colors.and_then(|c| c.corners()),
+            library_section_id: (item.library_section_id != 0).then_some(item.library_section_id),
+            guid: item.guid,
+            rating_key: item.rating_key,
+        }).collect())
+    }
+
+    /// [`Self::find_by_guids`]'s answer as the server's own listing rows: the lookup, the chunks and
+    /// the rule (a guid named, a row with a key, the first row of a guid held twice) are that
+    /// function's, and the row is whole, watch state and artwork included, for a caller that shows the
+    /// copy as the server's own card (a catalog page's Related shelf, discussion #1659).
+    pub fn rows_by_guids(&self, kind: GuidKind, guids: &[String]) -> Result<Vec<Metadata>, GuidLookupError> {
+        let mut found: Vec<Metadata> = Vec::new();
         for (paths, chunk) in guid_lookup_paths(kind, guids) {
             let Some(mc) = self.get_json(&paths) else {
                 return Err(GuidLookupError::Unanswered);
@@ -132,13 +146,7 @@ impl Client {
                     && !item.rating_key.is_empty()
                     && !found.iter().any(|m| m.guid == item.guid)
                 {
-                    found.push(GuidMatch {
-                        facts: item.listing_facts(),
-                        blur: item.ultra_blur_colors.and_then(|c| c.corners()),
-                        library_section_id: (item.library_section_id != 0).then_some(item.library_section_id),
-                        guid: item.guid,
-                        rating_key: item.rating_key,
-                    });
+                    found.push(item);
                 }
             }
         }

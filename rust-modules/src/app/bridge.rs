@@ -2232,8 +2232,11 @@ impl Bridge<'_> {
             return Some(strip_menu_arg(plx_plex::plex::ServerId::UNSET, "",
                 ItemMenuKind::WatchlistAdd { hex }, entry, ret.focus, Some(rect)));
         }
-        if let Some(page) = screen.downcast_ref::<plx_screens::detail::DetailScreen>() {
-            let sid = match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => *sid, _ => return None };
+        // A catalog page (a title no server holds) has no hero menu, season or episode of a server's;
+        // its Related shelves' cards are the card path's below.
+        if let Some((page, sid)) = screen.downcast_ref::<plx_screens::detail::DetailScreen>()
+            .zip(match &e.arg { AppArg::Content(ContentArg::Detail { sid, .. }) => Some(*sid), _ => None })
+        {
             let rect = page.focused_rect::<AppHost>(ret.focus, &cx, At::Drawn);
             let meta = <AppHost as plx_screens::registry::MetadataLike>::metadata(&cx);
             if let Some((rk, kind)) = d.nav.instance_of(entry).and_then(|opener| page.hero_overflow(ret.focus, meta, opener)) {
@@ -2696,11 +2699,38 @@ impl Bridge<'_> {
     }
 
     /// The catalog page mounted (or read again) for `hex`: the store's `open` handed
-    /// `watchlist_input()`, then its read started in this call.
+    /// `watchlist_input()`, and its Related shelves read against the Watchlist's snapshot of the
+    /// servers when the title owes them one ([`Self::catalog_related_if_wanted`]: a title shown from
+    /// the store's recent records keeps its shelves), then every read emitted started in this call.
     pub(crate) fn catalog_open(&mut self, hex: [u8; 12]) {
         let input = self.catalog_input();
         { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.open(hex, &input); }
+        self.catalog_related_if_wanted();
         self.start_store_jobs_of(StoreId::Catalog);
+    }
+
+    /// Read the open catalog title's Related shelves (discussion #1659) against the servers the
+    /// Watchlist matches copies on ([`Self::catalog_servers`]) when the title owes them a read
+    /// (`CatalogStore::related_wanted`: none made, one owed again, or servers that moved since). The
+    /// job is started in this call.
+    fn catalog_related_if_wanted(&mut self) {
+        let servers = self.catalog_servers();
+        if self.stores.catalog.related_wanted(&servers) {
+            self.catalog_related_against(servers);
+        }
+    }
+
+    fn catalog_related_against(&mut self, servers: plx_data::stores::watchlist_job::Snapshot) {
+        { let _step = plx_base::step::StepScope::enter(); self.stores.catalog.read_related(servers); }
+        self.start_store_jobs_of(StoreId::Catalog);
+    }
+
+    /// The servers a catalog title's related cards are matched on: the same snapshot of the roster
+    /// the Watchlist's page reads (`watchlist_pump`), which says which servers are reachable and in what
+    /// order a copy is opened.
+    fn catalog_servers(&mut self) -> plx_data::stores::watchlist_job::Snapshot {
+        super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
+        self.store_runner.watchlist_snapshot(&self.retained.client_keys, &mut self.retained.watchlist_capture)
     }
 
     /// The identity the catalog page's read asks as. A controlled run (a recording, a replay, a capture
@@ -3105,6 +3135,8 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
             arg if arg.is_library_family() => self.stores.library_held_keys(),
             AppArg::Search => self.stores.search.held_keys(),
             AppArg::Watchlist => self.stores.watchlist.held_keys(),
+            // The catalog page of a title no server holds: the server cards of its Related shelves.
+            AppArg::Content(ContentArg::Catalog { hex }) => self.stores.catalog.held_keys(hex),
             AppArg::Content(content @ (ContentArg::Person { .. } | ContentArg::Filmography { .. })) =>
                 self.stores.person.held_keys(content),
             AppArg::Content(content @ ContentArg::Collection(_)) => self.stores.collection.held_keys(content),

@@ -61,9 +61,10 @@ pub(super) struct Cards<'a> {
     row_y: f32,
     entry: EntryId,
     press: PressRead<u32>,
-    /// The server whose photo transcoder renders the headshots: the item's own (`d.sid`) unless the
-    /// page says otherwise ([`Self::images_from`]: a catalog page's ranked art server), and `None` for
-    /// a catalog page with no server reachable, whose faces draw without a photo.
+    /// The server whose photo transcoder renders the headshots, and the posters of the cards no
+    /// server holds: the item's own (`d.sid`) unless the page says otherwise ([`Self::images_from`]: a
+    /// catalog page's ranked art server), and `None` for a catalog page with no server reachable,
+    /// whose faces and catalog posters draw without a picture.
     images: Option<plx_plex::plex::ServerId>,
 }
 
@@ -145,6 +146,20 @@ impl<'a> Cards<'a> {
         }
     }
 
+    /// A shelf card's poster. A card a server holds is fetched by that server; one no server holds (a
+    /// catalog page's title, discussion #1659) carries the service's absolute poster, which the page's
+    /// image server renders ([`Self::images`]), and with none reachable it draws no picture.
+    fn poster<'m>(&self, m: &'m PmsMovie) -> plx_ui::tile::TileFacts<'m> {
+        let mut facts = tile_facts::of(m);
+        if !m.sid.is_set() {
+            match self.images {
+                Some(server) => facts.src = server.raw(),
+                None => facts.thumb = "",
+            }
+        }
+        facts
+    }
+
     fn movies(&self) -> &'a [PmsMovie] {
         match self.which {
             Which::Related => &self.d.related,
@@ -188,7 +203,7 @@ impl<H: Host<Elem = u32>> CardSource<H> for Cards<'_> {
 
     fn art(&self, i: usize) -> Art<'_> {
         match self.which {
-            Which::Related | Which::Collection => Art::Poster(self.movies().get(i).map(tile_facts::of)),
+            Which::Related | Which::Collection => Art::Poster(self.movies().get(i).map(|m| self.poster(m))),
             Which::Extras => extras::art(self.d, i),
             Which::Cast => cast::art(self.d, i, self.images),
         }

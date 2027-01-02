@@ -559,15 +559,22 @@ impl Bridge<'_> {
         if changed { note_feed_landing(d, StoreId::Catalog); }
     }
 
-    /// The catalog page's re-read (`reread.rs`): the list again, which re-matches the title, and
-    /// the discover record when it never landed (a loaded record is kept, not blanked).
+    /// The catalog page's re-read (`reread.rs`): the list again, which re-matches the title, the
+    /// discover record when it never landed (a loaded record is kept, not blanked), and its Related
+    /// shelves when their read failed or was only part answered (a server that did not say which of
+    /// their titles it holds), or when the servers moved since they were matched (one came back, one
+    /// went away): a title a server holds is then that server's card again. The re-read is the page's
+    /// cover and resume moment, so no card changes under a viewer who is looking at it.
     pub(crate) fn catalog_reread(&mut self, hex: [u8; 12]) {
         self.watchlist_reread();
-        if self.stores.catalog.hex == Some(hex)
-            && !matches!(self.stores.catalog.load, plx_data::catalog::Load::Loaded(_))
-        {
-            self.catalog_open(hex);
+        if self.stores.catalog.hex != Some(hex) {
+            return;
         }
+        if !matches!(self.stores.catalog.load, plx_data::catalog::Load::Loaded(_)) {
+            self.catalog_open(hex);
+            return;
+        }
+        self.catalog_related_if_wanted();
     }
 
     /// Open the catalog page of `hex` (a title no server holds). Shared by the Watchlist tile's OK

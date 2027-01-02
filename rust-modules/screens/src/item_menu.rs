@@ -266,8 +266,11 @@ pub const SHAPE: &str =
 
 /// Is `m` an item the menu has anything to offer? A leaf or a show/season — i.e. everything the
 /// home shelves carry. Kept as a predicate so the caller can decline to present an empty panel.
+/// A card no server holds (a catalog page's Related shelves, discussion #1659: no server, its
+/// catalog id as its key) has no server item for any row to act on, so it has none.
 pub fn has_actions(m: &PmsMovie) -> bool {
-    m.kind != plx_data::pms::KIND_COLLECTION && !m.rk.is_empty()
+    let catalog = !m.sid.is_set() && plx_data::watchlist::decode_hex(&m.rk).is_some();
+    m.kind != plx_data::pms::KIND_COLLECTION && !m.rk.is_empty() && !catalog
 }
 
 /// A menu row's identity: which of the seven rows it is. Hand-assigned keys, never a position —
