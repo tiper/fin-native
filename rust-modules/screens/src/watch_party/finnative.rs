@@ -86,6 +86,8 @@ pub struct RoomsPage {
     listed: Rooms,
     note: Option<&'static str>,
     sent: bool,
+    /// Whether this visit has asked to join: a refusal from an earlier one is not its to say.
+    asked: bool,
     shown: Option<Failure>,
     joining: bool,
     left: bool,
@@ -105,7 +107,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
+        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, asked: false, shown: None, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -134,7 +136,7 @@ impl RoomsPage {
             fx.push(Fx::Nav(NavOp::Pop));
             return;
         }
-        let failure = view.failure.filter(|failure| failure.asked == Asked::Join);
+        let failure = view.failure.filter(|failure| failure.asked == Asked::Join && self.asked);
         if failure.is_some() && failure != self.shown {
             self.sent = false;
         }
@@ -173,6 +175,7 @@ impl RoomsPage {
         let Some(index) = self.form.index_of_key(RowKey(key)) else { return };
         if let Some(Activation::Action(group)) = self.form.activate(index) {
             self.sent = true;
+            self.asked = true;
             self.shown = None;
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code: group })));
         }
