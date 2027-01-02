@@ -28,15 +28,16 @@
 //! page's filmography, Detail's Related and collection shelves and the Collection screen's members
 //! (the screens build the focused block through `registry::captions`, and hand a
 //! [`crate::cards::Shelf`] / grid the policy so the room it reserves is [`band_h`] of the same value).
-//! **Landscape tiles and headshots are not posters and are not on it**: an episode still (the
-//! Library's Episodes listing, Search's Episode row, Recommended's landscape rows, Detail's Extras)
-//! and a cast or search-result headshot keep their own block, in their own height (the legacy band,
-//! `Grid::set_caption_policy(None)` for a grid), under every setting. The one exception is the
-//! Library's Episodes grid: while Sort value is On and the sort has a value for episodes it draws its
-//! sort value line under every still INSTEAD of that block (rows 60 px apart, the focused one opening
-//! 26 px), whatever its policy; the `None` policy sizes only the Off / no-value case (the legacy
-//! 114 px band). The types and the two function signatures are what the
-//! library, collection and settings packages compile against. [`band_h`] sizes the band;
+//! **Landscape tiles and headshots are not posters and are not on it**: an episode still or
+//! personal-video tile (the Library's Episodes and Other Videos primary listings, Search's Episode
+//! row, Home's and Recommended's landscape rows, Detail's Extras) and a cast or search-result
+//! headshot keep their own block, in their own height (the legacy band,
+//! `Grid::set_caption_policy(None)` for a grid), under every setting. The two exceptions are the
+//! Library's Episodes and Other Videos primary grids: while Sort value is On and the sort has a
+//! value for them they draw their sort value line under every tile INSTEAD of that block (rows
+//! 60 px apart, the focused one opening 26 px), whatever their policy; the `None` policy sizes only
+//! the Off / no-value case (the legacy 114 px band). The types and the two function signatures are
+//! what the library, collection and settings packages compile against. [`band_h`] sizes the band;
 //! [`caption_lines`] words the lines in the given locale, with the catalog's plurals.
 
 pub use plx_base::detail_parts::{DetailPart, DetailParts};

@@ -32,8 +32,19 @@ pub(super) const GRID_GROUP: GroupId = GroupId(0x4c49_4201);
 pub(super) const RAIL_GROUP: GroupId = GroupId(0x4c49_4202);
 const NO_HOLES: &[(usize, usize)] = &[];
 
+#[cfg(test)]
 pub(super) fn grid_art(item: &plx_data::pms::PmsMovie) -> Art<'_> {
-    if item.kind == 3 { Art::Still(Some(tile_facts::of(item))) } else { Art::Poster(Some(tile_facts::of(item))) }
+    grid_art_for(item, false)
+}
+
+pub(super) fn grid_art_for(item: &plx_data::pms::PmsMovie, videos: bool) -> Art<'_> {
+    if item.kind == 3 {
+        Art::Still(Some(tile_facts::of(item)))
+    } else if videos {
+        Art::Video(Some(tile_facts::of(item)))
+    } else {
+        Art::Poster(Some(tile_facts::of(item)))
+    }
 }
 
 /// The standard focused caption policy; a grid sorted by a value draws its value line instead.
@@ -42,10 +53,17 @@ pub(super) fn caption_policy() -> CaptionPolicy { crate::registry::captions::pol
 
 /// A grid card's label under `policy`: the focused caption band shows exactly what the Under
 /// posters setting chose, for every POSTER (a season is named for its show by the one builder, like
-/// a season on Home; a collection's details line is its size, and a name its face cuts rides it). An episode is a landscape still, not a poster, and keeps its own block in the
-/// legacy band ([`captions::still_label`](crate::registry::captions::still_label)).
+/// a season on Home; a collection's details line is its size, and a name its face cuts rides it). An episode or personal video is a 16:9 landscape tile, not a poster, and keeps its own block in the
+/// legacy band ([`captions::still_label`](crate::registry::captions::still_label) /
+/// [`captions::video_label`](crate::registry::captions::video_label)).
+#[cfg(test)]
 pub(super) fn grid_label(item: &plx_data::pms::PmsMovie, policy: &CaptionPolicy) -> ui_cards::TileLabel {
+    grid_label_for(item, policy, false)
+}
+
+pub(super) fn grid_label_for(item: &plx_data::pms::PmsMovie, policy: &CaptionPolicy, videos: bool) -> ui_cards::TileLabel {
     if item.kind == 3 { return crate::registry::captions::still_label(item, ""); }
+    if videos { return crate::registry::captions::video_label(item, ""); }
     crate::registry::captions::label(policy, &tile_facts::caption_facts(item), None)
 }
 
@@ -243,7 +261,7 @@ impl GridPart {
     pub(super) fn on<H: LibraryLike>(&mut self, ev: &ScreenEvent<H>, cx: &Cx<'_, H>,
         fx: &mut Effects<'_, H>, scroll: f32) -> f32 {
         self.grid.set_page(CONTENT_TOP + self.layout.grid_top(), scroll);
-        let src = GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions };
+        let src = GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), videos: self.layout.is_videos(), today: H::today(cx), captions: &self.captions };
         let _ = self.grid.on(ev, cx, &src, fx);
         if !matches!(ev, ScreenEvent::Tick(_)) { return 0.0; }
         // The re-list's landing started on this tick or has ended: once it is no longer playing
@@ -487,7 +505,7 @@ impl GridPart {
         let rows = len.div_ceil(cols).min(self.layout.rows);
         for index in super::lookahead::candidates(painted, cols, rows, len, ahead, self.rest.forward()) {
             let Some(item) = view.item(index) else { continue };
-            let Some(q) = plx_ui::widgets::card_art_request_fitted(&grid_art(item), self.layout.style().fit) else { continue };
+            let Some(q) = plx_ui::widgets::card_art_request_fitted(&grid_art_for(item, self.layout.is_videos()), self.layout.style().fit) else { continue };
             if plx_ui::tex::warm_ahead_on(q.srv, q.path, q.w, q.h, q.png, q.derive) != Warm::Known { return; }
         }
     }
@@ -528,7 +546,7 @@ impl GridPart {
 
     /// The grid's content, read off the published items. O(1) to build: borrows, no copy.
     fn source<'a, 'v, H: LibraryLike>(&'a self, cx: &Cx<'v, H>) -> GridSrc<'a, 'v> {
-        GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), today: H::today(cx), captions: &self.captions }
+        GridSrc { total: self.total, windows: &self.windows, indexes: &self.indexes, view: H::listing(cx), policy: crate::registry::captions::policy_for(H::screen_inputs(cx)), values: self.layout.value_line(), videos: self.layout.is_videos(), today: H::today(cx), captions: &self.captions }
     }
 
     /// The painter the grid draws and registers stops through: the page's alpha, and the stops
@@ -607,6 +625,8 @@ struct GridSrc<'a, 'v> {
     /// The grid draws a sort value line under every card rather than the Title/Details caption (an
     /// Episodes view's legacy two-line caption included).
     values: bool,
+    /// Other Videos primary listing: 16:9 clean video tiles (`Art::Video`) and `video_label`.
+    videos: bool,
     /// The calendar date the application handed in (`LibraryLike::today`).
     today: Option<[i32; 3]>,
     captions: &'a std::cell::RefCell<CaptionCache>,
@@ -634,7 +654,7 @@ impl GridSrc<'_, '_> {
             if entry.0 != owner { *entry = (owner, crate::registry::sort_info::label(item, key, self.today)); }
             return read(&entry.1);
         }
-        read(&grid_label(item, &self.policy))
+        read(&grid_label_for(item, &self.policy, self.videos))
     }
 }
 
@@ -643,7 +663,10 @@ impl<H: Host<Elem = u32>> CardSource<H> for GridSrc<'_, '_> {
     fn elem(&self, i: usize) -> u32 { window_elem(self.windows, i).unwrap_or(0) }
     fn index_of(&self, e: &u32) -> Option<usize> { self.indexes.index_of(*e) }
     fn art(&self, i: usize) -> Art<'_> {
-        self.view.item(i).map_or(Art::Poster(None), grid_art)
+        self.view.item(i).map_or_else(
+            || if self.videos { Art::Video(None) } else { Art::Poster(None) },
+            |item| grid_art_for(item, self.videos),
+        )
     }
     fn label(&self, i: usize) -> ui_cards::TileLabel { self.with_tile_label(i, Clone::clone) }
     fn with_label<R>(&self, i: usize, read: impl FnOnce(&ui_cards::TileLabel) -> R) -> R { self.with_tile_label(i, read) }
@@ -824,7 +847,7 @@ impl<H: LibraryLike> Part<H> for GridPart {
             // Under the cards that slide over their cells.
             let view = H::listing(f.cx);
             let sort = self.layout.value_line().then(|| sort_key(&view));
-            let ghosts = GhostSrc { items: self.grid.ghost_keys().map(|key| self.ghosts.get(&key)).collect(), policy: crate::registry::captions::policy_for(H::screen_inputs(f.cx)), sort, today: H::today(f.cx) };
+            let ghosts = GhostSrc { items: self.grid.ghost_keys().map(|key| self.ghosts.get(&key)).collect(), policy: crate::registry::captions::policy_for(H::screen_inputs(f.cx)), sort, videos: self.layout.is_videos(), today: H::today(f.cx) };
             self.grid.paint_ghosts(f, p, &ghosts);
         }
         let src = self.source(f.cx);
@@ -847,7 +870,7 @@ mod caption_cache_review_tests {
         let cache = std::cell::RefCell::new(CaptionCache::default());
         let indexes = GridIndexes::default();
         let mut src = GridSrc { total: 1, windows: &[], indexes: &indexes, view: listing.view(),
-            policy: CaptionPolicy::default(), values: true, today: Some([2026, 10, 30]), captions: &cache };
+            policy: CaptionPolicy::default(), values: true, videos: false, today: Some([2026, 10, 30]), captions: &cache };
         let pointer = |label: &ui_cards::TileLabel| label.value.as_ref().unwrap().text.as_ptr() as usize;
         let first = src.with_tile_label(0, pointer);
         assert_eq!(first, pointer(&cache.borrow().labels[&0].1), "read the cached CString itself");
@@ -905,7 +928,7 @@ mod caption_cache_review_tests {
         let indexes = GridIndexes::default();
         let src = GridSrc {
             total: 3, windows: &[], indexes: &indexes, view: snap.view(),
-            policy: CaptionPolicy::default(), values: false, today: None, captions: &cache,
+            policy: CaptionPolicy::default(), values: false, videos: false, today: None, captions: &cache,
         };
         let tile = Tile {
             rect: Rect::new(100.0, 200.0, 200.0, 300.0),
@@ -930,7 +953,7 @@ mod caption_cache_review_tests {
         let _guard = plx_base::testlock::serial();
         let _locale = language_on_this_thread_for_test(Preference::En);
         let item = PmsMovie { title: "Gone".into(), year: 1997, rating: "PG-13".into(), ..Default::default() };
-        let label = |sort| GhostSrc { items: vec![Some(&item)], policy: CaptionPolicy::default(), sort, today: None }.ghost_label(0);
+        let label = |sort| GhostSrc { items: vec![Some(&item)], policy: CaptionPolicy::default(), sort, videos: false, today: None }.ghost_label(0);
         let sort_info = |l: ui_cards::TileLabel| l.value.map(|v| v.text);
         assert_eq!(sort_info(label(Some("contentRating"))).as_deref(), Some("PG-13"), "the value line every card wears");
         assert_eq!(sort_info(label(None)), None, "without value lines, the focused band's label");
@@ -945,6 +968,7 @@ struct GhostSrc<'a> {
     /// The listing's sort key while the grid shows value lines: every ghost then keeps
     /// its own line, as every card does.
     sort: Option<&'a str>,
+    videos: bool,
     today: Option<[i32; 3]>,
 }
 
@@ -955,7 +979,7 @@ impl GhostSrc<'_> {
         let Some(item) = self.item(i) else { return Default::default() };
         match self.sort {
             Some(key) => crate::registry::sort_info::label(item, key, self.today),
-            None => grid_label(item, &self.policy),
+            None => grid_label_for(item, &self.policy, self.videos),
         }
     }
 }
@@ -965,7 +989,10 @@ impl<H: Host<Elem = u32>> CardSource<H> for GhostSrc<'_> {
     fn elem(&self, _i: usize) -> u32 { 0 }
     fn index_of(&self, _e: &u32) -> Option<usize> { None }
     fn art(&self, i: usize) -> Art<'_> {
-        self.item(i).map_or(Art::Poster(None), grid_art)
+        self.item(i).map_or_else(
+            || if self.videos { Art::Video(None) } else { Art::Poster(None) },
+            |item| grid_art_for(item, self.videos),
+        )
     }
     /// The focused card's ghost keeps its caption until the landing steps; with value lines
     /// every ghost keeps its own.

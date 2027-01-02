@@ -554,25 +554,31 @@ impl LibraryScreen {
         self.store(target, LibraryWork::Requery, fx);
     }
 
+    /// Whether the grid is currently showing an Other Videos primary listing (4-column 16:9
+    /// landscape tiles, not the 2:3 Collections page).
+    fn is_video_grid(&self) -> bool {
+        self.kind == SecKind::Video
+            && self.listed == plx_data::browse::LibraryType::Primary
+            && self.listing != Listing::Collections
+    }
+
     /// The caption policy the grid reserves its band for: the Under posters setting for every
     /// listing of POSTERS (the Collections page included; narrowed to the one kind it lists,
-    /// `CaptionPolicy::only`), and `None`, the legacy band, for the
-    /// Episodes listing, whose landscape stills are not on the policy like every other landscape
-    /// surface (`registry::captions::still_label` words their 92 px block in the 114 px legacy band,
-    /// which the policy's 80 / 40 px gap would run under the next row).
+    /// `CaptionPolicy::only`), and `None`, the legacy band, for landscape listings (Episodes and
+    /// Other Videos primary), whose 16:9 cards are not posters and always show their two-line block
+    /// in the 114 px legacy band.
     fn grid_policy(&self) -> Option<plx_ui::caption_policy::CaptionPolicy> {
         use plx_data::browse::LibraryType;
         // a grid lists ONE kind of tile, so its band is sized by that kind's own line (a TV shows
         // grid by the show line; Movies, Seasons and Collections by the movie line, `details_for`)
         let shows = self.listed == LibraryType::Primary && self.kind == SecKind::Show;
-        (self.listed != LibraryType::Episodes).then(|| self.caption_policy.only(shows))
+        (self.listed != LibraryType::Episodes && !self.is_video_grid()).then(|| self.caption_policy.only(shows))
     }
 
     fn sync<H: LibraryLike>(&mut self, cx: &Cx<'_, H>) {
         self.caption_policy = crate::registry::captions::policy_for(H::screen_inputs(cx));
         let listing = H::listing(cx);
         self.listed = listing.library_type();
-        self.layout = self.layout.with_episodes(self.listed == plx_data::browse::LibraryType::Episodes);
         let directory = H::directory(cx);
         let identity = listing.id().map(|id| LibrarySectionIdentity { sid: id.sid, key: id.section });
         let epoch = listing.id().map(|id| id.epoch).or(directory.epoch());
@@ -640,6 +646,11 @@ impl LibraryScreen {
                 self.wanted_kind = None;
             }
         }
+        // Update layout flags AFTER `self.kind` has adopted the current section so `project_grid`
+        // and `relayout` see the new column count (4 vs 6) and video-grid style on the same sync.
+        self.layout = self.layout
+            .with_episodes(self.listed == plx_data::browse::LibraryType::Episodes)
+            .with_videos(self.is_video_grid());
         let values = shows_sort_values(self.kind, self.listed, crate::registry::captions::sort_value_for(H::screen_inputs(cx)),
             listing.sorts().get(listing.sort_index()).map(|sort| sort.key.as_str()));
         // The rows' pitch changes with the value lines (60 <-> 40 px) under a grid that is already
@@ -734,14 +745,15 @@ impl LibraryScreen {
             self.layout.rows
         } else { rows };
         let episodes = self.layout.is_episodes();
+        let videos = self.layout.is_videos();
         let values = self.values;
         let band_h = if values { plx_ui::cards::SORT_VALUE_BAND_H }
             else { self.grid_policy().as_ref().map_or(plx_ui::cards::LEGACY_BAND_H, plx_ui::caption_policy::band_h) };
         self.layout = if self.readout == Readout::Failed {
             Layout::failed(true)
-        } else { Layout::new(true, rows) }.with_episodes(episodes).with_band_h(band_h).with_value_line(values)
+        } else { Layout::new(true, rows) }.with_episodes(episodes).with_videos(videos).with_band_h(band_h).with_value_line(values)
             .with_grid_bands(self.pair.detail.band_geometry());
-        self.target_layout = Layout::new(true, rows).with_episodes(episodes).with_band_h(band_h).with_value_line(values)
+        self.target_layout = Layout::new(true, rows).with_episodes(episodes).with_videos(videos).with_band_h(band_h).with_value_line(values)
             .with_grid_focus(grid_focus.map(|index| index / self.layout.cols()));
         if self.grid_reset_pending {
             self.scroll_target = self.target_layout.row_reveal(0);

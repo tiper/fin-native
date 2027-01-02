@@ -1679,6 +1679,7 @@ fn down_from_the_first_shelf_chooses_the_next_shelf_not_the_folded_hero() {
         elems: vec![second_elem],
         placeholders: false,
         landscape: false,
+        video: false,
         link: None,
         title: String::new(),
         cards: Vec::new(),
@@ -9282,4 +9283,61 @@ fn continue_watching_footer_hides_off_hero_when_another_row_is_focused() {
     s.restore_reveal = true;
     moved(&mut s, view, None, poster, By::Restore);
     assert_eq!(s.probe_deck_footer_alpha(), 0.0, "restore onto row 1 snaps footer straight to 0.0");
+}
+
+#[test]
+fn home_personal_video_hub_uses_landscape_video_row_style() {
+    let _guard = plx_base::testlock::serial();
+    let _lang = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    let body = r#"{"MediaContainer":{"Hub":[
+        {"type":"clip","hubIdentifier":"home.videos.recent",
+         "title":"Recently Added Videos","key":"/hubs/home/recentlyAdded?type=1&personal=1",
+         "Metadata":[
+             {"ratingKey":"901","librarySectionID":"3","librarySectionTitle":"Sport",
+              "type":"movie","subtype":"clip","title":"Derby Highlights",
+              "thumb":"/clip/901/thumb.jpg","art":"/clip/901/art.jpg",
+              "duration":1800000,"viewOffset":600000}
+         ]},
+        {"type":"clip","hubIdentifier":"custom.collection.3.9.9",
+         "title":"Match Replays","key":"/hubs/promoted?contentDirectoryID=3&identifier=custom.collection.3.9.9",
+         "Metadata":[
+             {"ratingKey":"902","librarySectionID":"3","librarySectionTitle":"Sport",
+              "type":"movie","subtype":"clip","title":"Final Whistle",
+              "thumb":"/clip/902/thumb.jpg","art":"/clip/902/art.jpg",
+              "duration":900000}
+         ]},
+        {"type":"movie","hubIdentifier":"home.movies.recent",
+         "title":"Recently Added Movies","key":"/hubs/home/recentlyAdded?type=1",
+         "Metadata":[
+             {"ratingKey":"101","librarySectionID":"1","type":"movie","title":"A Film",
+              "thumb":"/film/101.jpg","art":"/film/101-art.jpg","year":2024}
+         ]}
+    ]}}"#;
+    let mc = serde_json::from_str::<plx_plex::plex::Envelope>(body).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    s.layout_grid();
+    assert_eq!(s.rows.len(), 3);
+    assert!(matches!(s.rows[0].kind(), HomeRowKind::Video));
+    assert!(matches!(s.rows[1].kind(), HomeRowKind::Video), "promoted clip collection uses Video, not Episode");
+    assert!(matches!(s.rows[2].kind(), HomeRowKind::Poster));
+    assert!(*s.grid.shelves[0].style() == RowStyle::VIDEO);
+    assert!(*s.grid.shelves[1].style() == RowStyle::VIDEO);
+    assert_eq!(s.grid.shelves[0].style().fit, plx_ui::art_fit::ArtFit::ContainOnBlur);
+    assert_eq!(s.grid.shelves[1].style().fit, plx_ui::art_fit::ArtFit::ContainOnBlur);
+    assert!(*s.grid.shelves[2].style() == RowStyle::HOME);
+
+    for row in [0, 1] {
+        let src = s.cards(view, row);
+        assert!(matches!(CardSource::<TestHost>::art(&src, 0), plx_ui::widgets::Art::Video(Some(_))));
+    }
+    let src = s.cards(view, 0);
+    assert!(CardSource::<TestHost>::progress(&src, 0).is_some(), "video card keeps resume bar");
+    let label = CardSource::<TestHost>::label(&src, 0);
+    assert_eq!(label.title.as_deref().and_then(|t| t.to_str().ok()), Some("Derby Highlights"));
+    assert_eq!(label.caption.as_deref().and_then(|t| t.to_str().ok()), Some("20m left"));
 }

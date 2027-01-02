@@ -51,7 +51,26 @@ fn a_clip_hub_whose_items_are_movies_is_a_home_row() {
     assert_eq!(hubs.len(), 1, "the clip hub reaches Home");
     assert_eq!(hubs[0].title, "Recently Added Videos");
     assert_eq!(hubs[0].hub_id, "home.videos.recent");
+    assert!(hubs[0].landscape && hubs[0].video, "Other Videos hubs draw as 16:9 landscape video tiles");
     assert_eq!(items.iter().map(|m| (m.rk.as_str(), m.sec)).collect::<Vec<_>>(), [("901", 3), ("902", 3)]);
+}
+
+/// A promoted Other Videos collection (`custom.collection.<sec>...`) whose items are all `clip`
+/// videos is projected as `ShelfShape::Video` (`landscape && video`) — and keeps that shape even
+/// after ring eviction clears its card payload.
+#[test]
+fn a_promoted_other_videos_collection_keeps_video_shape_even_when_released() {
+    let body = answer(&[clip_hub("custom.collection.3.9.9", "/hubs/promoted?contentDirectoryID=3&pinnedContentDirectoryID=3&identifier=custom.collection.3.9.9")]);
+    let mut build = project(&container(&body), &plx_plex::plex::MediaContainer::default(), sid(0));
+    assert_eq!(build.shelves.len(), 1);
+    assert_eq!(build.shelves[0].shape, ShelfShape::Video);
+    let (_, hubs, _) = merge(&[src(0, "", HubState::Ready, Some(build.clone()))]);
+    assert!(hubs[0].landscape && hubs[0].video, "live promoted clip collection is landscape video");
+    // Simulate ring release: items cleared, shown preserved.
+    build.shelves[0].shown = build.shelves[0].items.len();
+    build.shelves[0].items.clear();
+    let (_, released_hubs, _) = merge(&[src(0, "", HubState::Ready, Some(build))]);
+    assert!(released_hubs[0].landscape && released_hubs[0].video, "released promoted clip collection retains video shape");
 }
 
 /// A clip-typed ITEM is an extra (a trailer, a behind-the-scenes), not a card: the item rule stays

@@ -277,10 +277,10 @@ Home's shelves, Recommended's poster shelves, **Search's poster rows** (Movies, 
 household's own is credited after its details line, `CaptionFacts::source`), **the person page's filmography**, **Detail's Related and
 collection shelves** and **the Collection screen's members** (an episode member's poster already prints its "S3 · E4" mark, so its caption names the show instead: `CaptionFacts::address_on_art`). The Library's movie, TV show, Other Videos, season and episode grids are the exception while they show their sort value (Sort value On, sorted by something that has a value for that kind of row): it draws the one value line described below instead. A grid page otherwise hands its grid the policy through `StackPage::caption_policy`
 (Stack hands it to a `Body::Shelf` as well as a `Body::Grid`); Detail owns its shelves and sets the policy on Related and the
-collection each step. **Landscape tiles and headshots are not posters and do not read it**: the Library's Episodes listing, Search's Episode stills and Person
-headshots, Detail's Extras and Cast, and Home's and Recommended's landscape EPISODE rows (not their Continue Watching decks, below) keep the legacy block under every setting (the Episodes listing's grid is handed
-`None` for its policy, so its band is the legacy 114 px one the two-line label needs; the one thing that replaces that block is the Episodes view's
-sort value line while it shows one, below; every landscape block is made by `captions::still_block`: `still_label` words an episode's, Extras hand theirs in). A shelf is
+collection each step. **Landscape tiles and headshots are not posters and do not read it**: the Library's Episodes and Other Videos primary listings, Search's Episode stills and Person
+headshots, Detail's Extras and Cast, and Home's and Recommended's landscape EPISODE and personal-video rows (not their Continue Watching decks, below) keep the legacy block under every setting (both landscape grids are handed
+`None` for their policy, so their band is the legacy 114 px one the two-line label needs; the one thing that replaces that block is the
+sort value line while either view shows one, below; every landscape block is made by `captions::still_block`: `still_label` words an episode's, `video_label` words a personal video's, Extras hand theirs in). A shelf is
 handed the policy (`Shelf::set_caption_policy`) and reserves,
 opens and reveals its band from `caption_policy::band_h`; a tile that carries a state keeps it (a Recommended poster deck's
 time left is its details line, a filmography poster's character is its details line, a Watchlist title's release date or

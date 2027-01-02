@@ -1327,7 +1327,7 @@ mirrored in `img.rs`'s decode-budget note.
 | UI element | request (all `minSize=1`) | source aspect differs from the box → |
 |---|---|---|
 | Poster card | `width=250&height=375`, `url=thumb` | long side overshoots; cropped at draw (`art_uv`), except on Live TV's On now shelf (`RowStyle::PROGRAMME`), where art more than 8% off 2:3 is contained whole over its own blurred copy (`art_fit::place`), or, for a programme image with transparency, over the flat Recent-plate ground instead of a blur (`art_fit::CopySpec::ground`); Live TV's Channels shelf and Home's Recent channels row are not poster rows, they draw the 250 x 140 channel plate |
-| Landscape still (episode / shelf) | `width=420&height=236`, still → show art → poster | cropped at draw (`art_uv`) |
+| Landscape still (episode / personal video / shelf) | `width=420&height=236`, still → show art → poster | cropped at draw (`art_uv`), except on personal-video rows and the Other Videos primary grid (`RowStyle::VIDEO`, `Art::Video`), where art more than 8% off 16:9 is contained whole over its own blurred copy (`art_fit::Derive::STILL`, `art_fit::place`), or over the flat plate ground for transparent images (`art_fit::CopySpec::ground`) |
 | Person headshot, profile avatar | `width=300&height=300`, `url=thumb` | cropped at draw, headshots riding high (`Crop::Headshot`) |
 | Profile chip avatar | `width=128&height=128` | cropped at draw |
 | Player info panel still | `width=480&height=270` | cropped to its 320×180 box at draw |

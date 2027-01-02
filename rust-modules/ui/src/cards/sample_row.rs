@@ -210,7 +210,7 @@ impl SampleRow {
     fn hash_art(art: &Art<'_>, h: &mut impl Hasher) {
         std::mem::discriminant(art).hash(h);
         match art {
-            Art::Poster(m) | Art::Still(m) => m
+            Art::Poster(m) | Art::Still(m) | Art::Video(m) => m
                 .map(|m| {
                     (
                         (m.src, m.thumb, m.still, m.art, m.kind as u8, m.title),

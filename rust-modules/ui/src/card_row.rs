@@ -81,10 +81,11 @@ pub struct RowStyle {
     /// [`RowStyle::pitch_fixed`], so the shelf column, the rest scroll and every settled top follow it.
     pub under_tile: f32,
     /// **How the tile's art meets its box** ([`ArtFit`]): [`ArtFit::Cover`] (fill and crop) for every
-    /// row but Live TV's programme posters ([`RowStyle::PROGRAMME`]), whose non-poster art is
-    /// contained over its own blurred copy (or, with transparency, a flat ground). Read by the shared card draw, never by a screen; only the
-    /// shelf tile draws (`draw_tile_led`, `draw_focused_tile_led`) honour it, and
-    /// [`ArtFit::ContainOnBlur`] is only valid for 2:3 tiles (the copy is made against 2:3).
+    /// row but Live TV's programme posters ([`RowStyle::PROGRAMME`]) and personal videos
+    /// ([`RowStyle::VIDEO`]), whose mismatched-aspect art is contained over its own blurred copy (or,
+    /// with transparency, a flat ground). Read by the shared card draw, never by a screen; only the
+    /// shelf/grid tile draws (`draw_tile_led`, `draw_focused_tile_led`) honour it (`Art::Poster`
+    /// derives against 2:3, `Art::Video` against 16:9).
     pub fit: ArtFit,
 }
 
@@ -208,6 +209,11 @@ impl RowStyle {
         under_tile: 0.0,
         fit: ArtFit::Cover,
     };
+    /// **A shelf of personal videos (Other Videos)**: [`RowStyle::EPISODE`]'s 16:9 landscape tile
+    /// and motion, with [`ArtFit::ContainOnBlur`] so non-16:9 thumbnails (vertical 9:16 phone
+    /// clips, 4:3 footage, manually uploaded 2:3 posters, inline collection fans) fit whole over
+    /// their own blurred backdrop while standard 16:9 frames cover edge-to-edge unchanged.
+    pub const VIDEO: RowStyle = RowStyle { fit: ArtFit::ContainOnBlur, ..RowStyle::EPISODE };
     /// **The Continue Watching row's landscape tile** (the owner's 2026-11 handoff, "Continue
     /// Watching and episode footer"): the episode strip's own cell (420x236, [`RowStyle::EPISODE`])
     /// at [`theme::STILL_RADIUS`] and [`theme::STILL_GAP`] (40: pitch 460; the strip keeps its 28),

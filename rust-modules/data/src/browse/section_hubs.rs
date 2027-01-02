@@ -127,11 +127,16 @@ pub struct Shelf {
     /// A Continue Watching row scoped to this section. **Not `home.continue`**, which is
     /// `pms`'s whole-server id and does not appear here — see [`shelf_is_continue`].
     pub is_continue: bool,
-    /// **This row is EPISODES, so it is drawn as landscape stills** rather than portrait posters —
-    /// see [`is_episode_shelf`] (which delegates to [`crate::pms::is_episode_hub`]) for why all
-    /// items must be episodes and why `Recently Added` hubs are still kept portrait by hub
-    /// identifier.
+    /// **This row is drawn as 16:9 landscape tiles** (episodes or personal videos) rather than
+    /// portrait posters — see [`shelf_shape_flags`] (which delegates to [`crate::pms::hub_shape_flags`])
+    /// for why personal-video rows and all-episode rows are landscape while TV `Recently Added`
+    /// hubs stay portrait by hub identifier.
     pub landscape: bool,
+    /// **This row is personal videos (Other Videos)** (`RowStyle::VIDEO` + `Art::Video`, or
+    /// `RowStyle::STILL` when `is_continue`), decided at parse time alongside [`Self::landscape`]
+    /// so ARC ring eviction and reload preserve the row's classification even for promoted
+    /// `custom.collection.*` hubs.
+    pub video: bool,
     /// The window of the hub's listing the row holds: at most [`MAX_SHELF_ITEMS`] cards. Empty for a
     /// row the ring has given up (`shown > 0`), which the page draws as that many placeholders.
     pub items: Vec<PmsMovie>,
@@ -1155,10 +1160,10 @@ fn carry_windows(old: &[Shelf], new: &mut [Shelf]) -> HashSet<SecRowKey> {
     for shelf in new {
         let Some(was) = old.iter().find(|was| was.is(&shelf.id, &shelf.key)) else { continue };
         let total = shelf.total;
-        let (title, link, landscape) = (shelf.title.clone(), shelf.link.clone(), shelf.landscape);
+        let (title, link, landscape, video) = (shelf.title.clone(), shelf.link.clone(), shelf.landscape, shelf.video);
         if shelf.released() && !was.released() {
             *shelf = was.clone();
-            (shelf.title, shelf.link, shelf.landscape, shelf.total) = (title, link, landscape, total);
+            (shelf.title, shelf.link, shelf.landscape, shelf.video, shelf.total) = (title, link, landscape, video, total);
             preserved.insert((shelf.id.clone(), shelf.key.clone()));
             continue;
         }
@@ -1172,7 +1177,7 @@ fn carry_windows(old: &[Shelf], new: &mut [Shelf]) -> HashSet<SecRowKey> {
             continue;
         }
         *shelf = was.clone();
-        (shelf.title, shelf.link, shelf.landscape, shelf.total) = (title, link, landscape, total);
+        (shelf.title, shelf.link, shelf.landscape, shelf.video, shelf.total) = (title, link, landscape, video, total);
         preserved.insert((shelf.id.clone(), shelf.key.clone()));
     }
     preserved
@@ -1356,7 +1361,7 @@ pub fn land_row_for_owner_test(state: &mut super::BrowseState, sec: usize, row: 
     let ask = RowAsk { id: current.id.clone(), key: current.key.clone(), before: false, reload: current.released() };
     let epoch = current.epoch;
     let next = Shelf {
-        id: current.id.clone(), key: current.key.clone(), title: current.title.clone(), landscape: current.landscape,
+        id: current.id.clone(), key: current.key.clone(), title: current.title.clone(), landscape: current.landscape, video: current.video,
         items: (0..count).map(|index| PmsMovie { rk: format!("{}-e{epoch}-{index}", current.id), ..Default::default() }).collect(),
         positions: (0..count).collect(), end: count, total: count,
         ..Default::default()
@@ -1776,9 +1781,11 @@ fn parse_window(state: &mut ParseState, hubs: &[plx_plex::plex::Hub], sid: Serve
         if !pageable && (hub.more || hub.total() > hub.metadata.len()) {
             if let Some(line) = paging::unpaged_line(&hub.hub_identifier, &hub.key) { plx_base::eventlog::log(&line); }
         }
+        let (landscape, video) = crate::pms::hub_shape_flags(&hub.hub_identifier, items.iter());
         window.push(Shelf { epoch: 0,
             is_continue: shelf_is_continue(&hub.hub_identifier, &hub.key),
-            landscape: is_episode_shelf(&hub.hub_identifier, &items),
+            landscape,
+            video,
             id: hub.hub_identifier.clone(),
             key: hub.key.clone(),
             link: plx_plex::plex::collections::promoted_collection_link(
@@ -1879,12 +1886,14 @@ impl std::fmt::Debug for Shelf {
     }
 }
 
-/// **Is this row EPISODES?** — delegates to the shared [`crate::pms::is_episode_hub`] rule so
-/// Recommended and Home classify episode shelves identically: all items must be episodes, and
-/// `Recently Added` hubs (`tv.recentlyadded.<id>`, `home.television.recent`) stay portrait because
-/// PMS mixes shows, seasons and episodes in them across pages.
-fn is_episode_shelf(hub_id: &str, items: &[PmsMovie]) -> bool {
-    crate::pms::is_episode_hub(hub_id, items.iter())
+/// **Classify this row's card shape as `(landscape, video)`** — delegates to the shared
+/// [`crate::pms::hub_shape_flags`] rule so Recommended and Home classify episode and personal-video
+/// shelves identically: personal-video hubs (`video.*`, `home.videos.*`, or all-`clip` rows such as
+/// a promoted collection of Other Videos) are `(true, true)`, all-episode hubs are `(true, false)`,
+/// and TV `Recently Added` hubs (`tv.recentlyadded.<id>`, `home.television.recent`) stay portrait
+/// `(false, false)` because PMS mixes shows, seasons and episodes in them across pages.
+fn shelf_shape_flags(hub_id: &str, items: &[PmsMovie]) -> (bool, bool) {
+    crate::pms::hub_shape_flags(hub_id, items.iter())
 }
 
 /// Is this the section's own Continue Watching row?
@@ -2280,25 +2289,72 @@ mod tests {
             ..Default::default()
         };
         // several episodes of ONE show — the hard case, and the one that looks broken today
-        assert!(is_episode_shelf(
-            "tv.recentlyreleased.2",
-            &[ep("Caminandes"), ep("Caminandes"), ep("Caminandes")]
-        ));
+        assert_eq!(
+            shelf_shape_flags(
+                "tv.recentlyreleased.2",
+                &[ep("Caminandes"), ep("Caminandes"), ep("Caminandes")]
+            ),
+            (true, false)
+        );
         // …and of different shows
-        assert!(is_episode_shelf("tv.recentlyviewedepisodes.2", &[ep("A"), ep("B")]));
+        assert_eq!(shelf_shape_flags("tv.recentlyviewedepisodes.2", &[ep("A"), ep("B")]), (true, false));
 
         // Recently Added TV stays portrait even when page 1 happens to be all single episodes:
         // PMS mixes shows, seasons and episodes in it, so page 2 (or the next season added) would
         // otherwise land in a 16:9 slot or flip the row's shape.
-        assert!(!is_episode_shelf("tv.recentlyadded.2", &[ep("A"), ep("B")]));
-        assert!(!is_episode_shelf("home.television.recent", &[ep("A"), ep("B")]));
+        assert_eq!(shelf_shape_flags("tv.recentlyadded.2", &[ep("A"), ep("B")]), (false, false));
+        assert_eq!(shelf_shape_flags("home.television.recent", &[ep("A"), ep("B")]), (false, false));
 
         // ALL of them, though: one film in the row would be letterboxed into a landscape slot, and
         // a row that changes shape when a single item lands is worse than a consistently portrait one
-        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[ep("A"), film.clone()]));
-        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[film.clone()]));
+        assert_eq!(shelf_shape_flags("tv.recentlyreleased.2", &[ep("A"), film.clone()]), (false, false));
+        assert_eq!(shelf_shape_flags("tv.recentlyreleased.2", &[film.clone()]), (false, false));
         // …and an empty row is not a landscape row, it is a row that gets dropped
-        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[]));
+        assert_eq!(shelf_shape_flags("tv.recentlyreleased.2", &[]), (false, false));
+
+        // Personal-video (Other Videos) hubs and promoted collections of clips are always 16:9
+        // landscape video shelves, including video.recent.<id> and home.videos.recent.
+        let clip = PmsMovie { kind: 0, subtype: Some("clip".into()), ..Default::default() };
+        assert_eq!(shelf_shape_flags("video.recent.3", &[clip.clone()]), (true, true));
+        assert_eq!(shelf_shape_flags("video.inprogress.3", &[clip.clone()]), (true, true));
+        assert_eq!(shelf_shape_flags("video.unwatched.random.3", &[clip.clone()]), (true, true));
+        assert_eq!(shelf_shape_flags("home.videos.recent", &[clip.clone()]), (true, true));
+        assert_eq!(shelf_shape_flags("custom.collection.3.9.9", &[clip.clone()]), (true, true));
+        assert_eq!(shelf_shape_flags("custom.collection.1.9.9", &[film.clone()]), (false, false));
+        assert_eq!(shelf_shape_flags("video.recent.3", &[]), (false, false));
+    }
+
+    #[test]
+    fn video_shelf_flag_survives_ring_release_and_carry_windows() {
+        let clip = PmsMovie { rk: "901".into(), kind: 0, subtype: Some("clip".into()), ..Default::default() };
+        let mut shelf = Shelf {
+            id: "custom.collection.3.9.9".into(),
+            key: "/library/collections/9/children".into(),
+            title: "Trips".into(),
+            landscape: true,
+            video: true,
+            items: vec![clip],
+            positions: vec![0],
+            end: 1,
+            total: 1,
+            ..Default::default()
+        };
+        assert!(release_shelf(&mut shelf));
+        assert!(shelf.released() && shelf.landscape && shelf.video, "ring release preserves video flag");
+
+        let old = vec![Shelf {
+            id: shelf.id.clone(),
+            key: shelf.key.clone(),
+            title: "Trips".into(),
+            landscape: true,
+            video: true,
+            offset: 20,
+            end: 40,
+            ..Default::default()
+        }];
+        let mut fresh = vec![shelf];
+        carry_windows(&old, &mut fresh);
+        assert!(fresh[0].landscape && fresh[0].video, "carry_windows preserves video flag");
     }
 
     // ---- the publication machine, on the pure struct -----------------------------------------
