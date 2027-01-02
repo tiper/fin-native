@@ -1080,6 +1080,7 @@ pub(super) fn listing_includes_collections(
         && !unwatched
         && !has_genre
         && sort.is_none_or(|s| s.is_title_order(library_type))
+        && plx_plex::plex::titles_list_collections()
 }
 
 /// The main-thread state of Browse. Worker mailboxes and their single-flight atomics live in the

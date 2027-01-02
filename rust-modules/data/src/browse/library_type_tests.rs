@@ -286,6 +286,17 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// FinNative: a server that cannot be asked for inline collections is not, so its title listing's
+    /// total stays the library's own (the "N of M" read-out's M).
+    #[test]
+    fn a_server_that_lists_titles_alone_is_asked_for_no_collections() {
+        let _guard = plx_base::testlock::serial();
+        let _titles = plx_plex::plex::AltAnswer::titles_alone();
+        let state = SecState::default();
+        assert!(!state.includes_collections() && !state.title_includes_collections());
+        assert!(state.query_filters(SecKind::Movie).is_empty() && state.letters_filters(SecKind::Movie).is_empty());
+    }
+
     #[test]
     fn primary_unfiltered_title_listings_send_include_collections() {
         let _guard = plx_base::testlock::serial();

@@ -55,6 +55,17 @@ pub fn rows_resolve_by_key() -> bool {
     alt_installed()
 }
 
+/// Whether a library's title listing can be asked to carry its collections among the titles, as a Plex
+/// server is (`includeCollections`), which makes its total more than the library's titles. An
+/// alternative backend is never asked: what its listing holds is the same under every sort.
+pub fn titles_list_collections() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if TITLES_ALONE.get() {
+        return false;
+    }
+    !alt_installed()
+}
+
 /// Whether a conversion started at an offset keeps the file's timestamps, so its first keyframe
 /// carries film time ([`backend::Backend::conversion_keeps_file_time`]); a Plex transcode restarts
 /// them at 0. Cheap: no request.
@@ -217,6 +228,7 @@ pub fn end_session() {
 thread_local! {
     static CARRIES_SUBTITLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VIDEO_ONLY_COPIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TITLES_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// An alternative backend's answer, `true` on this thread while it lives, for a test of what the
@@ -233,6 +245,10 @@ impl AltAnswer {
     /// [`video_only_copied`].
     pub fn video_only_copied() -> Self {
         Self::hold(&VIDEO_ONLY_COPIED)
+    }
+    /// The opposite of [`titles_list_collections`].
+    pub fn titles_alone() -> Self {
+        Self::hold(&TITLES_ALONE)
     }
     fn hold(answer: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Self {
         answer.set(true);

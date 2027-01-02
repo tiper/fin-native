@@ -267,7 +267,7 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
     let extra = i.extra_type.as_deref().unwrap_or("");
     let kind = match (i.kind.as_str(), extra) {
         // A video that is no film's extra is a library's own (a home video, a music video): the
-        // app shows and plays it as a film.
+        // app plays it as a film.
         ("Video" | "MusicVideo", "") => "movie",
         (t, _) => kind_of(t)?,
     };
@@ -336,6 +336,9 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
         if m.subtype == "trailer" {
             m.extra_type = 1;
         }
+    } else if kind_of(&i.kind) == Some("clip") {
+        // As Plex marks a title of its Other Videos: a row of only these is drawn in 16:9 (`pms::hub_shape_flags`).
+        m.subtype = "clip".to_string();
     }
 
     match kind {
@@ -1032,7 +1035,13 @@ mod tests {
     #[test]
     fn a_video_of_a_library_s_own_is_a_film_and_an_extra_stays_a_clip() {
         let ctx = Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" };
-        let kind = |json: &str| metadata(&serde_json::from_str(json).unwrap(), &ctx).unwrap().kind;
+        let read = |json: &str| metadata(&serde_json::from_str(json).unwrap(), &ctx).unwrap();
+        let kind = |json: &str| read(json).kind;
+        let subtype = |json: &str| read(json).subtype;
+        assert_eq!(subtype(r#"{"Id":"v1","Type":"Video"}"#), "clip", "drawn in 16:9");
+        assert_eq!(subtype(r#"{"Id":"v2","Type":"MusicVideo"}"#), "clip");
+        assert_eq!(subtype(r#"{"Id":"v3","Type":"Video","ExtraType":"BehindTheScenes"}"#), "behindTheScenes");
+        assert_eq!(subtype(r#"{"Id":"m1","Type":"Movie"}"#), "", "a film keeps its poster");
         assert_eq!(kind(r#"{"Id":"v1","Type":"Video"}"#), "movie", "a home video");
         assert_eq!(kind(r#"{"Id":"v2","Type":"MusicVideo"}"#), "movie", "a music video");
         assert_eq!(kind(r#"{"Id":"v3","Type":"Video","ExtraType":"BehindTheScenes"}"#), "clip");
