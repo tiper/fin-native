@@ -600,6 +600,26 @@ class BuildGcTests(unittest.TestCase):
             live.stdin.close()
             live.wait(timeout=5)
 
+    def test_a_builder_that_exited_and_was_not_reaped_yet_is_no_reason_to_refuse(self):
+        # `kill -0` still succeeds on it and it has no working directory to read, which is how a build
+        # that is alive and cannot be placed looks. A short-lived `make` elsewhere on the machine, seen
+        # before its parent waited for it, used to make the script refuse.
+        pidfile = self.root / "exited.pid"
+        fixture = self.fixture(0, 0, pgrep_body=self.pid_file_stub(pidfile))
+        exited = subprocess.Popen([sys.executable, "-c", ""], cwd=self.root)
+        try:
+            while not subprocess.run(["ps", "-o", "stat=", "-p", str(exited.pid)],
+                                     capture_output=True, text=True).stdout.startswith("Z"):
+                time.sleep(0.01)
+            pidfile.write_text("%d\n" % exited.pid)
+            result = self.run_gc(fixture, "--all")
+        finally:
+            exited.wait(timeout=5)
+        diagnostic = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, diagnostic)
+        for idle in fixture[2]:
+            self.assertFalse(idle.exists(), "idle tree left behind: " + diagnostic)
+
     def test_live_external_lane_tree_survives_even_with_its_worktree_gone(self):
         # `fleet-plan` points a worker's CARGO_TARGET_DIR at $PLX_FLEET_DIR/<lane>, and the
         # documented teardown order is: remove the worktrees, then `--orphans`. A lane whose last

@@ -1055,6 +1055,13 @@ owner_is_alive() {   # $1 = lock directory
   [ "$_pgid" -gt 0 ] && pgrep -g "$_pgid" >/dev/null 2>&1 && return 0
   return 1
 }
+# Is this pid still a process that can be writing anything? `kill -0` alone says yes to one that has
+# EXITED and that its parent has not waited for yet, and such a process has no working directory left
+# to read. A `ps` that fails leaves the `kill -0` answer, the safe one.
+still_running() {   # $1 = pid
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null
+}
 # Split out because the two halves are answerable at DIFFERENT GRANULARITIES. A compiler runs in
 # some checkout, so "which checkout" is a question with an answer (see `live_checkouts`). A held
 # FFmpeg lock is about the SHARED cache, which belongs to no checkout at all — there is no finer
@@ -1194,12 +1201,12 @@ live_checkouts() {
   # Per pid, and the distinction matters: a builder that EXITED between the `pgrep` above and the
   # `lsof` here is not a builder this run has to respect, while one that is still alive but whose
   # working directory cannot be read is exactly the ignorance this function fails closed on. An
-  # empty answer alone cannot tell those apart — asking `kill -0` can.
+  # empty answer alone cannot tell those apart — asking `still_running` can.
   for p in $_pids; do
     _c=$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p') || true
     if [ -n "$_c" ]; then
       printf '%s\n' "$_c" >> "$_cwds"
-    elif kill -0 "$p" 2>/dev/null; then
+    elif still_running "$p"; then
       rm -f "$_cwds"; LIVE_CWDS=; LIVE_LIST=; return 1
     fi
   done
@@ -1250,7 +1257,8 @@ in_live_checkout() {
 # `live_checkouts` tracks active compilers so builds are never corrupted; this tracks interactive
 # sessions (`claude`, `codex`, `node`, `zsh`, `bash`, `fish`) so an unattended `--auto --worktrees`
 # sweep does not delete a clean checkout out from under a user or agent that is reading, planning,
-# or paused between turns. Uses one `lsof` across all candidate pids and zero `ps` calls.
+# or paused between turns. Uses one `lsof` across all candidate pids, and a `ps` only for a
+# pid whose cwd it could not read.
 # Fails closed (returns 1) when `lsof` or `pgrep` is unavailable, `pgrep` errors, or a live
 # same-user session's cwd cannot be read — matching `live_checkouts` ("fails closed on ignorance").
 active_session_checkouts() {
@@ -1307,7 +1315,7 @@ active_session_checkouts() {
     case "$_seen" in
       *" $_sq "*) continue ;;
     esac
-    if kill -0 "$_sq" 2>/dev/null; then
+    if still_running "$_sq"; then
       : > "$SESSION_LIST"
       return 1
     fi
