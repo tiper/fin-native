@@ -46,6 +46,7 @@ on:
       - 'rust-modules/appkit/src/hud_format/**'
       - 'rust-modules/data/src/hudpacks.rs'
       - 'rust-modules/data/src/hudpacks/**'
+      - 'rust-modules/data/src/web_address.rs'
       - 'rust-modules/ui/src/rec/strict_json.rs'
       - 'rust-modules/net/src/ws.rs'
       - 'rust-modules/net/src/ws/**'

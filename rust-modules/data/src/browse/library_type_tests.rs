@@ -285,4 +285,129 @@ mod tests {
         assert!(requests[4].contains("/library/sections/2/firstCharacter?type=4"));
         server.join().unwrap();
     }
+
+    #[test]
+    fn primary_unfiltered_title_listings_send_include_collections() {
+        let _guard = plx_base::testlock::serial();
+        let title_sort = SortEntry {
+            key: "titleSort".into(), desc_key: "titleSort:desc".into(),
+            title: "Title".into(), default_desc: false,
+        };
+        let added_sort = SortEntry {
+            key: "addedAt".into(), desc_key: "addedAt:desc".into(),
+            title: "Date added".into(), default_desc: true,
+        };
+        let mut state = SecState::default();
+        // Before sorts land (default order): primary unfiltered includes collections.
+        assert!(state.includes_collections());
+        assert_eq!(state.query_filters(SecKind::Movie), vec![("includeCollections".into(), "1".into())]);
+        assert_eq!(state.query_filters(SecKind::Video), vec![("includeCollections".into(), "1".into())]);
+        assert_eq!(state.query_filters(SecKind::Show),
+            vec![("type".into(), "2".into()), ("includeCollections".into(), "1".into())]);
+
+        // Ascending and descending titleSort both keep `includeCollections=1`.
+        state.sorts = Arc::new(vec![title_sort, added_sort]);
+        state.sort_idx = 0;
+        state.sort_desc = false;
+        assert!(state.includes_collections());
+        assert_eq!(state.query_filters(SecKind::Movie), vec![("includeCollections".into(), "1".into())]);
+        state.sort_desc = true;
+        assert!(state.includes_collections());
+        assert_eq!(state.query_filters(SecKind::Movie), vec![("includeCollections".into(), "1".into())]);
+
+        // Switching to a non-title sort drops `includeCollections=1` on `/all`, while `/firstCharacter`
+        // (which always describes the title-sorted rail) keeps it.
+        state.sort_idx = 1;
+        assert!(!state.includes_collections());
+        assert!(state.title_includes_collections());
+        assert!(state.query_filters(SecKind::Movie).is_empty());
+        assert_eq!(state.letters_filters(SecKind::Movie), vec![("includeCollections".into(), "1".into())]);
+        assert_eq!(state.query_filters(SecKind::Show), vec![("type".into(), "2".into())]);
+        assert_eq!(state.letters_filters(SecKind::Show),
+            vec![("type".into(), "2".into()), ("includeCollections".into(), "1".into())]);
+
+        // Unwatched, genre and non-primary listings omit `includeCollections=1` from both `/all` and `/firstCharacter`.
+        state.sort_idx = 0;
+        state.unwatched = true;
+        assert!(!state.includes_collections() && !state.title_includes_collections());
+        assert_eq!(state.query_filters(SecKind::Movie), vec![("unwatched".into(), "1".into())]);
+        assert_eq!(state.letters_filters(SecKind::Movie), vec![("unwatched".into(), "1".into())]);
+
+        state.unwatched = false;
+        state.genre = Some(Arc::new(GenreEntry { id: "7".into(), title: "Drama".into() }));
+        assert!(!state.includes_collections() && !state.title_includes_collections());
+        assert_eq!(state.query_filters(SecKind::Movie), vec![("genre".into(), "7".into())]);
+        assert_eq!(state.letters_filters(SecKind::Movie), vec![("genre".into(), "7".into())]);
+
+        state.genre = None;
+        for non_primary in [LibraryType::Seasons, LibraryType::Episodes, LibraryType::Collections] {
+            state.library_type = non_primary;
+            assert!(!state.includes_collections() && !state.title_includes_collections(), "{non_primary:?}");
+            assert!(!state.query_filters(SecKind::Show).iter().any(|(k, _)| k == "includeCollections"), "{non_primary:?}");
+            assert!(!state.letters_filters(SecKind::Show).iter().any(|(k, _)| k == "includeCollections"), "{non_primary:?}");
+        }
+    }
+
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn discovery_restore_keeps_or_strips_include_collections_to_match_resolved_query() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let _guard = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let _cleanup = test_support::RegisteredCleanup;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port() as i32;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let meta = r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"type":"collection","ratingKey":"50001","title":"Cars","childCount":3}],"Meta":{"Type":[{"active":true,"Sort":[{"key":"titleSort","descKey":"titleSort:desc","title":"Title","defaultDirection":"asc"},{"key":"addedAt","descKey":"addedAt:desc","title":"Date added","defaultDirection":"desc"}]}]}}}"#;
+        let page = r#"{"MediaContainer":{"totalSize":2,"Metadata":[{"type":"movie","ratingKey":"11","title":"Alpha"}]}}"#;
+        let genres = r#"{"MediaContainer":{"Directory":[{"key":"7","title":"Drama"}]}}"#;
+        let server = std::thread::spawn(move || {
+            // 1-2: restored addedAt:desc (discovery + sorted re-ask)
+            // 3-4: restored titleSort:desc (discovery + sorted re-ask)
+            // 5-6: restored genre=7 (genre list + filtered discovery)
+            for body in [meta, page, meta, page, genres, page] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                tx.send(request).unwrap();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let sid = plx_plex::plex::register_for_test("collections-restore-fixture", "127.0.0.1", port, "", "fixture");
+        let client = plx_plex::plex::client_for(sid).unwrap();
+        let state = SecState::default();
+        let filters = state.query_filters(SecKind::Movie);
+        let base = SectionQuery { section_key: 1, sort: "", filters: &filters, start: 0, size: 60, include_meta: true };
+
+        let restore_added = Restore {
+            sort: Some(("addedAt".into(), true)), genre: None,
+            kind: SecKind::Movie, library_type: LibraryType::Primary,
+        };
+        let _ = fetch_listing_page(client, sid, &base, false, Some(&restore_added));
+
+        let restore_title_desc = Restore {
+            sort: Some(("titleSort".into(), true)), genre: None,
+            kind: SecKind::Movie, library_type: LibraryType::Primary,
+        };
+        let _ = fetch_listing_page(client, sid, &base, false, Some(&restore_title_desc));
+
+        let restore_genre = Restore {
+            sort: None, genre: Some("7".into()),
+            kind: SecKind::Movie, library_type: LibraryType::Primary,
+        };
+        let _ = fetch_listing_page(client, sid, &base, false, Some(&restore_genre));
+
+        let requests: Vec<String> = (0..6).map(|_| rx.recv().unwrap()).collect();
+        assert!(requests[0].contains("includeCollections=1"), "discovery carries it: {}", requests[0]);
+        assert!(!requests[1].contains("includeCollections=1") && requests[1].contains("sort=addedAt%3Adesc"),
+            "restored non-title sort strips includeCollections: {}", requests[1]);
+        assert!(requests[2].contains("includeCollections=1"), "discovery carries it: {}", requests[2]);
+        assert!(requests[3].contains("includeCollections=1") && requests[3].contains("sort=titleSort%3Adesc"),
+            "restored titleSort:desc keeps includeCollections: {}", requests[3]);
+        assert!(requests[4].contains("/library/sections/1/genre"), "fetches genre list first: {}", requests[4]);
+        assert!(!requests[5].contains("includeCollections=1") && requests[5].contains("genre=7"),
+            "restored genre strips includeCollections before discovery: {}", requests[5]);
+        server.join().unwrap();
+    }
 }

@@ -166,6 +166,8 @@ Every Settings drill-down is a family-stack push through `family::form_activate`
   ordinal accessibility ids; every other row names itself.
 - **A row's detail is one line in every language**: what does not fit goes to the page's sentence
   (`FollowCopy`), which the fit test in `watch_party_tests.rs` holds for all fourteen catalogs.
+- **A typed address is an `AddressField`** (`address_field.rs`, shared with the Player HUD page): the field owns the
+  text, the caret and the keyboard's raise and close; the page decides what an accepted or refused address does.
 - **A new sentence goes into `sentences`**: the left column hangs under the longest one the page can show, and
   `every_sentence_the_page_can_show_is_one_the_left_column_hangs_under` fails for one left out.
 
@@ -180,14 +182,17 @@ Every Settings drill-down is a family-stack push through `family::form_activate`
   bookmark tab. A screen flips nothing itself: the store's intent ledger flips the face and puts it
   back when plex.tv refuses, and the app hands the screen its new view-model either way. Never call
   `ChromeSnapshot::pulse` from here.
-- **The catalog page is not a Detail mode** (`catalog.rs`). It never reads `metadata::current()`
-  (a source test asserts it), has no Play, Restart, Also available, Mark watched, extras, seasons,
-  cast or Related, and holds ONE focus element, the primary pill (`Add to Watchlist` outline /
-  `On Watchlist` filled). Its view-model (`CatalogViewModel`, local `Membership`, `Status`, `Load`)
-  is the screen's own, with `From` impls from the data types, so it is drawn and tested without a
-  store. It shares hero geometry through `plx_appkit::hero_layout` (the same rung constants and pill
-  width the Detail action row spends); do not copy them, and do not name `detail` from here. The
-  Trailer button the board DetailNotOnServer draws is **omitted in v1**, an owner default (Q4).
+- **The catalog page is the regular Detail page of a title no server holds** (discussion #1659:
+  `ContentArg::Catalog { hex }` mounts `detail::DetailScreen::catalog_page`; `catalog.rs` keeps only the
+  rules it shares with the item menu and the app). It reads its title through `detail::Page` from the
+  catalog store and never `metadata::current()` (a source test asserts it), and has no Play, Restart,
+  Also available, Mark watched, extras or seasons: its hero row is the Watchlist pill (`Add to
+  Watchlist` outline / `On Watchlist` filled). Its Cast & Crew are the catalog record's, and its two
+  Related shelves (the collection and Related) the catalog store's related read: a title a server
+  holds is that server's own card, with its real watch state, and opens its server Detail; any other
+  is a catalog card (no server, its catalog id as key, no mark, no item menu) and opens its own catalog
+  page. The collection's heading there is a plain shelf heading, not a link (`detail::collection::linked`).
+  The Trailer button the board DetailNotOnServer draws is **omitted in v1**, an owner default (Q4).
 - **Unknown membership draws the Add face.** Detail, the item menu and the catalog page all treat
   `Membership::Unknown` (list unread, plex.tv unreachable) as Off, because the add is idempotent; an
   item-menu card with no `Face` offers no Watchlist row at all, and neither does an
@@ -272,10 +277,10 @@ Home's shelves, Recommended's poster shelves, **Search's poster rows** (Movies, 
 household's own is credited after its details line, `CaptionFacts::source`), **the person page's filmography**, **Detail's Related and
 collection shelves** and **the Collection screen's members** (an episode member's poster already prints its "S3 · E4" mark, so its caption names the show instead: `CaptionFacts::address_on_art`). The Library's movie, TV show, Other Videos, season and episode grids are the exception while they show their sort value (Sort value On, sorted by something that has a value for that kind of row): it draws the one value line described below instead. A grid page otherwise hands its grid the policy through `StackPage::caption_policy`
 (Stack hands it to a `Body::Shelf` as well as a `Body::Grid`); Detail owns its shelves and sets the policy on Related and the
-collection each step. **Landscape tiles and headshots are not posters and do not read it**: the Library's Episodes listing, Search's Episode stills and Person
-headshots, Detail's Extras and Cast, and Home's and Recommended's landscape EPISODE rows (not their Continue Watching decks, below) keep the legacy block under every setting (the Episodes listing's grid is handed
-`None` for its policy, so its band is the legacy 114 px one the two-line label needs; the one thing that replaces that block is the Episodes view's
-sort value line while it shows one, below; every landscape block is made by `captions::still_block`: `still_label` words an episode's, Extras hand theirs in). A shelf is
+collection each step. **Landscape tiles and headshots are not posters and do not read it**: the Library's Episodes and Other Videos primary listings, Search's Episode stills and Person
+headshots, Detail's Extras and Cast, and Home's and Recommended's landscape EPISODE and personal-video rows (not their Continue Watching decks, below) keep the legacy block under every setting (both landscape grids are handed
+`None` for their policy, so their band is the legacy 114 px one the two-line label needs; the one thing that replaces that block is the
+sort value line while either view shows one, below; every landscape block is made by `captions::still_block`: `still_label` words an episode's, `video_label` words a personal video's, Extras hand theirs in). A shelf is
 handed the policy (`Shelf::set_caption_policy`) and reserves,
 opens and reveals its band from `caption_policy::band_h`; a tile that carries a state keeps it (a Recommended poster deck's
 time left is its details line, a filmography poster's character is its details line, a Watchlist title's release date or

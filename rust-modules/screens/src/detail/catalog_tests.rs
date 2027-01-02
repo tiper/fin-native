@@ -36,7 +36,7 @@ fn record() -> plx_data::catalog::CatalogRecord {
 }
 
 fn publish(load: Load, membership: Membership) {
-    set_test_catalog(Some(TestCatalog { hex: hex(), load, tile: None, membership, art_server: None }));
+    set_test_catalog(Some(TestCatalog { hex: hex(), load, tile: None, membership, art_server: None, related_pending: false }));
 }
 
 fn page() -> DetailScreen {
@@ -200,7 +200,7 @@ fn a_catalog_pages_failure_says_the_catalog_could_not_be_reached() {
 fn the_status_follows_the_tile_and_else_the_date() {
     let _guard = plx_base::testlock::serial();
     let load = Load::Loaded(Box::new(record()));
-    let view = |tile| plx_data::catalog::CatalogView { hex: Some(hex()), load: &load, tile, membership: Membership::Off, art_server: None };
+    let view = |tile| plx_data::catalog::CatalogView { hex: Some(hex()), load: &load, tile, membership: Membership::Off, art_server: None, related_pending: false };
     assert_eq!(view(None).status(&hex()), CatalogStatus::ComingSoon, "2027-01-13 is after 2026-12-30");
     assert_eq!(view(Some(CatalogStatus::ServerOffline)).status(&hex()), CatalogStatus::ServerOffline, "the tile wins");
     done();
@@ -280,7 +280,7 @@ fn a_catalog_pages_images_follow_the_art_server_and_never_ask_unset() {
     let art = ServerId::from_raw(3);
     for (server, expect) in [(Some(art), Some(art)), (None, None)] {
         set_test_catalog(Some(TestCatalog { hex: hex(), load: Load::Loaded(Box::new(record())), tile: None,
-            membership: Membership::Off, art_server: server }));
+            membership: Membership::Off, art_server: server, related_pending: false }));
         let screen = page();
         let meta = Page::of(&cx(&measure, None));
         let d = screen.detail(meta).expect("the record");
@@ -324,7 +324,7 @@ fn the_facts_line_ends_with_the_catalog_status() {
     let _language = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
     let measure = plx_ui::widgets::LegacyMeasure;
     let words = |load: Load, tile: Option<CatalogStatus>| {
-        set_test_catalog(Some(TestCatalog { hex: hex(), load, tile, membership: Membership::Off, art_server: None }));
+        set_test_catalog(Some(TestCatalog { hex: hex(), load, tile, membership: Membership::Off, art_server: None, related_pending: false }));
         let screen = page();
         let fixture = plx_ui::fixture::FixtureMeasure;
         let meta = Page::of(&cx(&fixture, None));
@@ -433,5 +433,178 @@ fn down_from_the_catalog_pill_reaches_the_cast_after_the_record_lands() {
         }
         other => panic!("DOWN from the pill must reach Cast & Crew, got {other:?}"),
     }
+    done();
+}
+
+const LIKE: &str = "bbbbbbbbbbbbbbbbbbbbbb01";
+
+/// The record with its Related shelves on (discussion #1659): the collection (the page's own title, a
+/// catalog card, then a sequel server 1 holds) and the Related row (a title no server holds, then
+/// one server 2 holds).
+fn related_record() -> plx_data::catalog::CatalogRecord {
+    use plx_data::pms::PmsMovie;
+    let catalog = |hex: &str, title: &str| PmsMovie { sid: ServerId::UNSET, rk: hex.into(), title: title.into(),
+        guid: plx_data::watchlist::decode_hex(hex), thumb: format!("https://image.example/{hex}.jpg"), ..Default::default() };
+    let held = |sid: u16, rk: &str, title: &str| PmsMovie { sid: ServerId::from_raw(sid), rk: rk.into(), title: title.into(),
+        thumb: format!("/library/metadata/{rk}/thumb"), watched: true, ..Default::default() };
+    let mut r = record();
+    r.set_related(plx_data::metadata::RelatedRows {
+        collection: Some(plx_data::metadata::CollectionShelf { title: "Saga Collection".into(), section: 0, tag: 0,
+            members: vec![catalog(HEX, "Catalog Title"), held(1, "42", "Sequel")], count: 2 }),
+        related: vec![catalog(LIKE, "Like"), held(2, "7", "Held")],
+        tail: Default::default(),
+    });
+    r
+}
+
+/// The page with the record landed the way the page hears it: the catalog store's own notice.
+fn landed(art_server: Option<ServerId>) -> DetailScreen {
+    set_test_catalog(Some(TestCatalog { hex: hex(), load: Load::Loaded(Box::new(related_record())), tile: None,
+        membership: Membership::Off, art_server, related_pending: false }));
+    let mut screen = page();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    let mut fx = plx_machine::machine::Effects::new(&mut out, plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+    Machine::<TestHost>::step(&mut screen, &ScreenEvent::StoreChanged(StoreId::Catalog.ord(), 1), &c, &mut fx);
+    screen
+}
+
+/// What OK on the card at `local` pushes.
+fn pushed_by(screen: &mut DetailScreen, local: u32) -> Vec<ContentArg> {
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let key = screen.engine_key(local).expect("the card is interned by the landing");
+    let context = cx(&measure, Some(key));
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    {
+        let mut sink = plx_machine::machine::Effects::new(&mut out,
+            plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+        Machine::<TestHost>::step(screen, &ScreenEvent::Activate(key), &context, &mut sink);
+    }
+    assert!(out.iter().all(|e| server_effect(e).is_none()), "OK on a card asks no server of the page");
+    out.iter().filter_map(|e| match &e.fx {
+        Fx::App(AppFx::Content(ContentReq::Push(arg))) => Some(arg.clone()),
+        _ => None,
+    }).collect()
+}
+
+/// **A title a server holds opens its server's Detail page; one no server holds opens its catalog
+/// page** (the owner's rule on #1659), from the Related row and the collection shelf alike.
+#[test]
+fn a_catalog_pages_cards_open_a_held_title_on_its_server_and_any_other_as_its_catalog_page() {
+    let _guard = plx_base::testlock::serial();
+    let mut screen = landed(None);
+    let like = plx_data::watchlist::decode_hex(LIKE).unwrap();
+    for (local, want) in [
+        (related::elem(0).unwrap(), ContentArg::Catalog { hex: like }),
+        (related::elem(1).unwrap(), ContentArg::Detail { sid: ServerId::from_raw(2), rk: "7".into() }),
+        (collection::elem(1).unwrap(), ContentArg::Detail { sid: ServerId::from_raw(1), rk: "42".into() }),
+        (collection::elem(0).unwrap(), ContentArg::Catalog { hex: hex() }),
+    ] {
+        assert_eq!(pushed_by(&mut screen, local), [want.clone()], "{want:?}");
+    }
+    done();
+}
+
+/// **The collection heading of a catalog page is a plain shelf heading**: nothing shows Plex's own
+/// collection, so it is no focus stop, declares no group, projects no id and opens nothing, while its
+/// members are cards as on a server page, whose heading stays the link it was.
+#[test]
+fn a_catalog_pages_collection_heading_is_plain_and_takes_no_focus() {
+    use plx_ui::a11y::A11yPath;
+    let _guard = plx_base::testlock::serial();
+    let screen = landed(None);
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+    let d = screen.detail(Page::of(&c)).expect("the record");
+    assert!(d.collection.is_some() && !collection::linked(d) && collection::target(d).is_none());
+    let find = |id: &str| Focusable::<TestHost>::a11y_find(&screen, &A11yPath::parse_relative(id).unwrap(), &c);
+    assert_eq!(find("collection.heading"), None, "no heading to focus");
+    assert!(find("collection.card.1").is_some(), "the members are cards");
+    assert!(Focusable::<TestHost>::a11y(&screen, &collection::HEADING_ELEM, &c).is_none());
+    let mut groups = Vec::new();
+    Focusable::<TestHost>::groups(&screen, &c, &mut groups);
+    assert!(groups.iter().all(|g| g.id != collection::HEADING_GROUP), "the heading declares no group");
+    assert!(groups.iter().any(|g| g.id == collection::COLLECTION_GROUP), "the members' group is declared");
+    let server = plx_data::metadata::Detail { sid: ServerId::from_raw(1), rk: "42".into(), collection: d.collection.clone(), ..Default::default() };
+    assert!(collection::linked(&server) && collection::target(&server).is_some(), "a server page's heading is a link");
+    done();
+}
+
+/// **A card no server holds is drawn through the page's image server**: its poster is the service's
+/// absolute URL, rendered by the catalog view's art server, and with none reachable it asks for no
+/// picture at all (never of `UNSET`). A server's card is its server's, whichever server renders the rest.
+#[test]
+fn a_catalog_pages_cards_no_server_holds_draw_through_the_art_server() {
+    let _guard = plx_base::testlock::serial();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let art = ServerId::from_raw(3);
+    for server in [Some(art), None] {
+        let screen = landed(server);
+        let meta = Page::of(&cx(&measure, None));
+        let d = screen.detail(meta).expect("the record");
+        let cards = screen.cards(cards::Which::Related, d).images_from(screen.image_source(meta));
+        let poster = |i: usize| match plx_ui::cards::CardSource::<TestHost>::art(&cards, i) {
+            plx_ui::widgets::Art::Poster(Some(f)) => (f.src, f.thumb.to_string()),
+            _ => panic!("a shelf card is a poster"),
+        };
+        match server {
+            Some(art) => assert_eq!(poster(0), (art.raw(), format!("https://image.example/{LIKE}.jpg"))),
+            None => assert_eq!(poster(0).1, "", "no server: no picture is asked for"),
+        }
+        assert_eq!(poster(1), (2, "/library/metadata/7/thumb".to_string()), "the held copy's own server");
+    }
+    done();
+}
+
+/// The catalog store's notice, as the page hears a landing.
+fn land(screen: &mut DetailScreen) {
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let c = cx(&measure, None);
+    let mut out = Vec::new();
+    let mut present = plx_machine::present::Present::new();
+    let mut fx = plx_machine::machine::Effects::new(&mut out, plx_machine::machine::MachineId::Instance(plx_machine::machine::InstanceId(1)), &mut present);
+    Machine::<TestHost>::step(screen, &ScreenEvent::StoreChanged(StoreId::Catalog.ord(), 1), &c, &mut fx);
+}
+
+/// **BACK onto a catalog page seats the card the viewer left, not the section above it** (#1659
+/// review): the page's shelves land from their own read after its record, so a restore onto the
+/// Related or collection shelf waits while that read is out, then seats the card; a read that settled
+/// with no such shelf lets go to the page's default, as any restore onto a section the item lost does.
+#[test]
+fn a_restore_onto_a_catalog_pages_shelf_waits_for_its_read_and_seats_the_card() {
+    let _guard = plx_base::testlock::serial();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let publish_with = |record: plx_data::catalog::CatalogRecord, related_pending: bool| {
+        set_test_catalog(Some(TestCatalog { hex: hex(), load: Load::Loaded(Box::new(record)), tile: None,
+            membership: Membership::Off, art_server: None, related_pending }));
+    };
+    let onto = |section: section::SectionId, col: i32| RestoreIntent {
+        spot: plx_data::metadata::Spot { section: section.raw(), col, ..Default::default() },
+        episode: None, season_requested: false, seek: Default::default(),
+    };
+    for (section, col, local) in [(section::SectionId::Related, 1, related::elem(1).unwrap()), (section::SectionId::Collections, 1, collection::elem(1).unwrap())] {
+        publish_with(record(), true);
+        let mut screen = page();
+        land(&mut screen);
+        screen.restore_intent = Some(onto(section, col));
+        screen.return_pending = true;
+        assert!(screen.return_waiting(Page::of(&cx(&measure, None))), "{section:?}: the return waits while the shelves are out");
+        screen.return_pending = false;
+        assert_eq!(screen.restore_focus(&cx(&measure, None)), None, "{section:?}: the record alone is not the page the viewer left");
+
+        publish_with(related_record(), false);
+        land(&mut screen);
+        let card = screen.engine_key(local).expect("the card is interned by the landing");
+        assert_eq!(screen.restore_focus(&cx(&measure, None)), Some(card), "{section:?}: the card the viewer left");
+    }
+    // A read that settled with no shelves: nothing to wait for, the section is gone.
+    publish_with(record(), false);
+    let mut screen = page();
+    land(&mut screen);
+    screen.restore_intent = Some(onto(section::SectionId::Related, 1));
+    assert!(screen.restore_focus(&cx(&measure, None)).is_some(), "the restore lets go to the page's default");
     done();
 }

@@ -71,7 +71,9 @@ use plx_data::metadata::{
     DetailReq, MetaEpisodesPort, MetaEpisodesReq, MetaRelatedPort, MetaRelatedReq, MetaSeasonPort, MetaSeasonReq,
 };
 use plx_data::person::{finish_person_job, PersonPort, PersonReq};
-use plx_data::stores::catalog::{finish_catalog_job, CatalogPort, CatalogReq};
+use plx_data::stores::catalog::{
+    finish_catalog_job, finish_catalog_related_job, CatalogPort, CatalogRelatedPort, CatalogRelatedReq, CatalogReq,
+};
 use plx_data::stores::viewreconcile::{finish_reconcile_job, ReconcilePort, ReconcileReq};
 use plx_data::pms::{launch_hubs_job, HubRequest, HubsPort};
 use plx_data::stores::{Admission, StoreJob};
@@ -397,6 +399,7 @@ impl StoreRunner {
             StoreJob::Person(job, port) => self.start_person(job, port),
             StoreJob::Hubs(job, port) => self.start_hubs(job, port),
             StoreJob::Catalog(job, port) => self.start_catalog(job, port),
+            StoreJob::CatalogRelated(job, port) => self.start_catalog_related(job, port),
             StoreJob::SubtitleSearch(job, port) => self.start_subsearch(job, port),
             StoreJob::ViewReconcile(job, port) => self.start_reconcile(job, port),
             StoreJob::BrowseHubs(job, port) => self.start_browse_hubs(job, port),
@@ -457,6 +460,7 @@ impl StoreRunner {
                 | StoreJob::LiveTv(..)
                 | StoreJob::Person(..)
                 | StoreJob::Catalog(..)
+                | StoreJob::CatalogRelated(..)
                 | StoreJob::SubtitleSearch(..)
                 | StoreJob::ViewReconcile(..)
                 | StoreJob::BrowseHubs(..)
@@ -561,6 +565,7 @@ impl StoreRunner {
                     | StoreJob::Person(..)
                     | StoreJob::Hubs(..)
                     | StoreJob::Catalog(..)
+                    | StoreJob::CatalogRelated(..)
                     | StoreJob::SubtitleSearch(..)
                     | StoreJob::ViewReconcile(..)
                     | StoreJob::BrowseHubs(..)
@@ -741,6 +746,33 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
             #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Catalog(job, port));
+                true
+            }
+        }
+    }
+
+    fn start_catalog_related(&mut self, job: Job<CatalogRelatedReq>, port: CatalogRelatedPort) {
+        let addr = job.addr;
+        let refusal = port.clone();
+        if !self.launch_catalog_related(job, port) {
+            refusal.refused(addr);
+        }
+    }
+
+    /// The related read of a catalog page: plex.tv, then the guid lookup through the clients the
+    /// request's snapshot keyed (`client_for` is the registry read it is handed, as Search's
+    /// catalog lane's is).
+    fn launch_catalog_related(&mut self, job: Job<CatalogRelatedReq>, port: CatalogRelatedPort) -> bool {
+        match self {
+            Self::Live => {
+                let Job { addr, req } = job;
+                plx_base::task::spawn_small("catalog-related", move || {
+                    finish_catalog_related_job(&port, addr, plx_plex::plex::client_for, req);
+                })
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Held { parked: held, .. } => {
+                held.push(StoreJob::CatalogRelated(job, port));
                 true
             }
         }
@@ -1427,6 +1459,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     }
                 }
                 StoreJob::Catalog(job, port) => finish_catalog_job(&port, job.addr, job.req),
+                StoreJob::CatalogRelated(job, port) =>
+                    finish_catalog_related_job(&port, job.addr, plx_plex::plex::client_for, job.req),
                 StoreJob::LiveTv(job, port) => {
                     let (sid, key) = job.req.server();
                     match resolve(sid, key) {
@@ -3162,6 +3196,12 @@ mod tests {
                 cover_art: None,
             })
         }
+        fn related(&self, _: &WatchlistAuth, _: &str) -> Result<Vec<plx_plex::plex::watchlist::RelatedHub>, WatchlistError> {
+            Ok(Vec::new())
+        }
+        fn hub(&self, _: &WatchlistAuth, _: &str) -> Result<Vec<WatchItem>, WatchlistError> {
+            Ok(Vec::new())
+        }
         fn today(&self) -> Option<String> {
             None
         }
@@ -3360,8 +3400,9 @@ mod tests {
         assert_eq!(runner.run_held(), 1, "the detail job parked after it is still there for its own test");
     }
 
-    /// The Bridge's catalog entry points start the read they emitted in the same call, the pump's
-    /// re-open under a new profile included, so the frame check finds nothing on an outbox.
+    /// The Bridge's catalog entry points start the reads they emitted in the same call (the record's
+    /// and its Related shelves'), the pump's re-open under a new profile included, so the frame check
+    /// finds nothing on an outbox.
     #[test]
     fn the_bridge_catalog_entry_points_start_the_read_they_emitted_in_the_same_call() {
         let _serial = plx_base::testlock::serial();
@@ -3373,14 +3414,67 @@ mod tests {
 
         bridge.catalog_open(HEX);
         bridge.assert_no_store_jobs_left_for_test();
-        assert_eq!(bridge.run_held_store_jobs_for_test(), 1, "the open's read was parked by the runner");
+        assert_eq!(bridge.run_held_store_jobs_for_test(), 2, "the open's two reads were parked by the runner");
         // The app seats another profile: the pass drops the old profile's landing and owes the title a
         // read, which the same call opens under the identity read now.
         bridge.seat_watchlist_account_for_test(true);
         assert!(bridge.catalog_pump(), "the landing is for a profile that is gone: the page asks again");
         bridge.assert_no_store_jobs_left_for_test();
-        assert_eq!(bridge.run_held_store_jobs_for_test(), 1, "the pump's re-open was started in the pump's own call");
+        assert_eq!(bridge.run_held_store_jobs_for_test(), 2, "the pump's re-open was started in the pump's own call");
         assert!(bridge.catalog_pump());
+        assert!(matches!(bridge.catalog_for_test().load, plx_data::catalog::Load::Loaded(_)));
+        bridge.assert_no_store_jobs_left_for_test();
+    }
+
+    /// **The catalog page's re-read matches its Related shelves again only when the servers moved**
+    /// (#1960 review): a read that settled complete is not asked again over the same servers, and is
+    /// once a server joins the roster the Watchlist matches on, so a title that server holds becomes
+    /// its card. The record, which has landed, is not read again.
+    #[test]
+    fn the_catalog_reread_matches_the_related_shelves_again_once_the_servers_move() {
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let io = Scripted::new();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+        *bridge.catalog_for_test() = CatalogStore::with_io(io.clone());
+        bridge.seat_watchlist_account_for_test(true);
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2, "the record and its shelves");
+        assert!(bridge.catalog_pump());
+        assert!(matches!(bridge.catalog_for_test().load, plx_data::catalog::Load::Loaded(_)));
+
+        bridge.catalog_reread(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 0,
+            "complete, over the same servers: nothing is asked again");
+        plx_plex::plex::register_for_test("catalog-reread", "127.0.0.1", 9, "synthetic", "fixture");
+        bridge.catalog_reread(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 1,
+            "a server joined: the shelves are matched again, the record is not read again");
+        assert_eq!(io.reads.load(Ordering::SeqCst), 1, "the record was read once");
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// **BACK onto a catalog page the store still holds asks plex.tv nothing** (the recent records,
+    /// #1958): its record and its Related shelves are held, and the servers have not moved, so the open
+    /// emits no read at all.
+    #[test]
+    fn back_onto_a_held_catalog_page_reads_neither_its_record_nor_its_shelves() {
+        let _serial = plx_base::testlock::serial();
+        plx_plex::plex::reset_servers_for_test();
+        let io = Scripted::new();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+        *bridge.catalog_for_test() = CatalogStore::with_io(io.clone());
+        bridge.seat_watchlist_account_for_test(true);
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2);
+        assert!(bridge.catalog_pump());
+        bridge.catalog_open([8; 12]);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 2, "another title: both reads");
+        bridge.catalog_pump();
+        bridge.catalog_open(HEX);
+        assert_eq!(bridge.run_held_store_jobs_of_for_test(plx_data::stores::StoreId::Catalog), 0, "BACK: nothing read");
         assert!(matches!(bridge.catalog_for_test().load, plx_data::catalog::Load::Loaded(_)));
         bridge.assert_no_store_jobs_left_for_test();
     }

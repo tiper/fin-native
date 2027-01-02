@@ -216,6 +216,8 @@ pub struct ProfilePrefs {
     pub marker_grants: Option<crate::plex::account::MarkerAccess>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub watch_party_notice: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub watch_party_relay: Option<String>,
     /// **What servers, sections, and Live TV presence this profile last saw** (seed only; live discovery re-reads and
     /// reconciles). Empty when nothing has landed yet so older sessions round-trip unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "de_soft_server_catalog")]
@@ -395,6 +397,24 @@ pub fn put_own_watch_party_notice(records: &mut Vec<ProfilePrefsRecord>, user: &
     true
 }
 
+pub fn put_own_watch_party_relay(records: &mut Vec<ProfilePrefsRecord>, user: &str, stamp: &str, relay: Option<String>) -> bool {
+    if stamp.is_empty() || own_prefs(records, user, stamp).and_then(|p| p.watch_party_relay.as_ref()) == relay.as_ref() {
+        return false;
+    }
+    records.prune_foreign(stamp);
+    let at = records.position_of(user, stamp).unwrap_or_else(|| {
+        records.push(ProfilePrefsRecord { user: user.to_string(), account: stamp.to_string(), ..Default::default() });
+        records.len() - 1
+    });
+    records[at].prefs.watch_party_relay = relay;
+    records.prune_empty();
+    true
+}
+
+pub fn stored_watch_party_relay(session: &Session, seat: &Seat) -> Option<String> {
+    own_for(session, seat).and_then(|p| p.watch_party_relay.clone())
+}
+
 pub fn stored_watch_party_notice(session: &Session, seat: &Seat) -> Option<u32> {
     own_for(session, seat).and_then(|p| p.watch_party_notice)
 }
@@ -482,7 +502,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice, watch_party_relay,
         server_catalog,
     } = src;
     macro_rules! keep {
@@ -495,7 +515,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice, watch_party_relay,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
         dest.server_catalog = server_catalog.clone();
@@ -599,6 +619,11 @@ pub fn persist_profile_grants(w: &ProfileWrite, grants: crate::plex::account::Ma
 pub fn persist_profile_watch_party_notice(w: &ProfileWrite, version: u32) -> bool {
     let user = w.user.clone();
     persist_profile_with(w, move |records, stamp| put_own_watch_party_notice(records, &user, stamp, version))
+}
+
+pub fn persist_profile_watch_party_relay(w: &ProfileWrite, relay: Option<String>) -> bool {
+    let user = w.user.clone();
+    persist_profile_with(w, move |records, stamp| put_own_watch_party_relay(records, &user, stamp, relay))
 }
 
 /// [`persist_profile_pref`] for the cached server catalog: the one durable write of the settled catalog, under the same

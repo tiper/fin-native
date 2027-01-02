@@ -156,18 +156,25 @@ spec's "Media Queries" section documents the full query language.
   `X-Plex-Container-Start` offset into the titleSort listing. (Spec's plural `/firstCharacters`
   404s.) `titleSort<=`/`>=` behave as a lexicographic range, not begins/ends-with.
   **`firstCharacter` takes the same terms as `/all`** (`type`, `unwatched`, `unwatchedLeaves`,
-  `genre`, composed): its counts describe the filtered listing, so they sum to that listing's
+  `genre`, `includeCollections=1`, composed): its counts describe the filtered listing, so they sum to that listing's
   `totalSize`, a letter with no title left is omitted, and a filter that matches nothing answers
   an empty `Directory` (no error). The prefix-summed offsets still land on the first title of each
   letter in `/all?sort=titleSort` with the same terms (and over the reversed letter list for
   `sort=titleSort:desc`). Measured 2026-10-25 on PMS 1.43.5: movies (none, `unwatched`, `genre`, both,
   and `unwatched` descending), shows (`type=2` with `unwatchedLeaves`, with `genre`, with both);
-  every letter's offset checked, none off. Seasons and episodes advertise no plain `titleSort`
+  every letter's offset checked, none off. Re-measured on PMS 1.43.6 for `includeCollections=1`:
+  on a Movies section with `collectionMode=2` (69 movies + 6 collections), both `/all?includeCollections=1`
+  (`titleSort:asc` and `titleSort:desc`) and `/firstCharacter?includeCollections=1` total 75 with
+  zero prefix-sum mismatches across all 18 buckets, and inline collection rows are byte-identical
+  to `type=18` rows; without `type=1` on Movies PMS does not strip inline collections on non-title
+  sorts or `unwatched=1`, so the client gates `includeCollections=1` to unfiltered primary listings
+  in title order (and sends `includeCollections=1` on unfiltered primary `/firstCharacter` even when
+  asked while on a value sort, so cached letters match the grid on return to Title order). Seasons and episodes advertise no plain `titleSort`
   sort but a composite Title key, which the letters land on (measured 2026-10-31, "Count probes for
   seasons and episodes" below): the app offers the title-sort A-Z rail for the section's own listing
   and collections by the literal `titleSort`, and for seasons and episodes by the declared Title entry
   (`SortEntry::is_title_order`), ascending, sending that entry's `key` and never `titleSort`.
-  The app sends `firstCharacter` the very terms of the grid's page request and shows the counts only
+  The app sends `firstCharacter` the title-ordered view's terms (`SecState::letters_filters`) and shows the counts only
   while they describe it (`data/src/browse/letters.rs`). A VALUE sort's bands come from count
   probes instead (next section): the data job asks them for every banded sort (critic rating,
   duration, unplayed, plays, date added, date viewed, last episode added, release date) on a movie, Other Videos or
@@ -1320,7 +1327,7 @@ mirrored in `img.rs`'s decode-budget note.
 | UI element | request (all `minSize=1`) | source aspect differs from the box → |
 |---|---|---|
 | Poster card | `width=250&height=375`, `url=thumb` | long side overshoots; cropped at draw (`art_uv`), except on Live TV's On now shelf (`RowStyle::PROGRAMME`), where art more than 8% off 2:3 is contained whole over its own blurred copy (`art_fit::place`), or, for a programme image with transparency, over the flat Recent-plate ground instead of a blur (`art_fit::CopySpec::ground`); Live TV's Channels shelf and Home's Recent channels row are not poster rows, they draw the 250 x 140 channel plate |
-| Landscape still (episode / shelf) | `width=420&height=236`, still → show art → poster | cropped at draw (`art_uv`) |
+| Landscape still (episode / personal video / shelf) | `width=420&height=236`, still → show art → poster | cropped at draw (`art_uv`), except on personal-video rows and the Other Videos primary grid (`RowStyle::VIDEO`, `Art::Video`), where art more than 8% off 16:9 is contained whole over its own blurred copy (`art_fit::Derive::STILL`, `art_fit::place`), or over the flat plate ground for transparent images (`art_fit::CopySpec::ground`) |
 | Person headshot, profile avatar | `width=300&height=300`, `url=thumb` | cropped at draw, headshots riding high (`Crop::Headshot`) |
 | Profile chip avatar | `width=128&height=128` | cropped at draw |
 | Player info panel still | `width=480&height=270` | cropped to its 320×180 box at draw |

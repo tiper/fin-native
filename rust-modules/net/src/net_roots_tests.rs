@@ -595,7 +595,7 @@ DKrIb2EKk5NpOpE6/XttQYZV/3gilB9l+Cc/DOVwmyg=\n\
     }
 
     fn verifies(roots: &rustls::RootCertStore, leaf: &str, intermediate: &str) -> Result<(), rustls::Error> {
-        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let algs = crate::net::ring_provider().signature_verification_algorithms;
         let ee = CertificateDer::from(der_of(leaf));
         let parsed = rustls::server::ParsedCertificate::try_from(&ee)?;
         rustls::client::verify_server_cert_signed_by_trust_anchor(

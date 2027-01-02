@@ -400,6 +400,13 @@ pub enum Art<'a> {
     /// LAST resort — several episodes of one show all substituting the same poster is the picture
     /// this variant exists to stop drawing.
     Still(Option<TileFacts<'a>>),
+    /// **A clean 16:9 tile of a personal video (Other Videos)** — fetched at [`STILL_RES`] through
+    /// [`still_key`] (`thumb`, falling back to `art`), drawn WITHOUT an episode's dark bottom scrim,
+    /// honouring [`ArtFit::ContainOnBlur`] via [`Derive::STILL`] so non-16:9 frames (9:16 phone
+    /// videos, 4:3 footage, manual 2:3 posters, inline collection fans) fit whole over a blurred
+    /// backdrop while standard 16:9 frames cover edge-to-edge, and wearing the poster state language
+    /// (top-right amber watched disc + bottom-edge resume bar via `CardSource::progress`).
+    Video(Option<TileFacts<'a>>),
     /// `sid` is the raw id of the server `key` is a path on — an image-transcode path embeds a
     /// server-local ratingKey, so a still or a poster fetched from another machine is a 404 or,
     /// worse, a different item's picture. Every variant here carries one for that reason.
@@ -453,7 +460,11 @@ impl Art<'_> {
             Self::Thumb { sid, key, .. } => (key.as_ptr() as usize, *sid, *key, 2),
             Self::Person { sid, key, .. } => (key.as_ptr() as usize, *sid, *key, 3),
             Self::Channel { sid, logo, .. } => (logo.as_ptr() as usize, *sid, *logo, 4),
-            Self::Poster(None) | Self::Still(None) => return None,
+            Self::Video(Some(m)) => {
+                let (srv, path) = resolved.unwrap_or_else(|| (m.src, still_key(m)));
+                (m.owner, srv, path, 5)
+            }
+            Self::Poster(None) | Self::Still(None) | Self::Video(None) => return None,
         };
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (sid, key, kind).hash(&mut hash);
@@ -976,7 +987,7 @@ pub fn art_uv(art: &Art, tw: f32, th: f32, r: Rect) -> [f32; 4] {
 pub fn art_crop(art: &Art) -> crate::Crop {
     match art {
         Art::Person { .. } => crate::Crop::Headshot,
-        Art::Poster(_) | Art::Still(_) | Art::Thumb { .. } | Art::Channel { .. } => crate::Crop::Centre,
+        Art::Poster(_) | Art::Still(_) | Art::Video(_) | Art::Thumb { .. } | Art::Channel { .. } => crate::Crop::Centre,
     }
 }
 
@@ -1063,18 +1074,20 @@ pub fn card_art_request<'a>(art: &Art<'a>) -> Option<ArtRequest<'a>> {
 }
 
 /// [`card_art_request`] for a tile that draws its art under `fit`: a POSTER's request names the
-/// blurred copy `fit` contains over, and a CHANNEL's its logo's ink box ([`Derive::INK`]); no other
-/// art asks for anything (a still, a headshot are never contained, whatever the row says). A screen that warms art for a row warms with the row's `fit`,
-/// so the warm and the draw name one key.
+/// 2:3 blurred copy `fit` contains over (`Derive::POSTER`), a VIDEO's names the 16:9 blurred copy
+/// (`Derive::STILL`), and a CHANNEL's its logo's ink box ([`Derive::INK`]); no other art asks for
+/// anything (an episode still or headshot is never contained, whatever the row says). A screen that
+/// warms art for a row warms with the row's `fit`, so the warm and the draw name one key.
 pub fn card_art_request_fitted<'a>(art: &Art<'a>, fit: ArtFit) -> Option<ArtRequest<'a>> {
     let (srv, path, (w, h), png) = match art {
         Art::Poster(m) => { let m = (*m)?; (m.src, m.thumb, POSTER_RES, false) }
-        Art::Still(m) => { let m = (*m)?; (m.src, still_key(&m), STILL_RES, false) }
+        Art::Still(m) | Art::Video(m) => { let m = (*m)?; (m.src, still_key(&m), STILL_RES, false) }
         Art::Thumb { sid, key, res } | Art::Person { sid, key, res } => (*sid, *key, *res, false),
         Art::Channel { sid, logo, .. } => (*sid, *logo, channel_tile::LOGO_RES, true),
     };
     let derive = match art {
         Art::Poster(_) => fit.derive_request(),
+        Art::Video(_) => fit.derive_request_still(),
         Art::Channel { .. } => Some(Derive::INK),
         _ => None,
     };
@@ -1161,10 +1174,11 @@ fn paint_poster_art(p: Painter, pa: Painter, placement: Placement, t: u32, backd
 }
 
 /// [`card_named_led`] for a row that declares how its art meets the tile ([`RowStyle::fit`], which
-/// `card_row`'s tile draws pass). Only a poster's art is fitted: [`ArtFit::ContainOnBlur`] contains a
-/// picture that is not within [`crate::art_fit::POSTER_FIT_TOLERANCE`] of the tile's shape over its own
-/// blurred copy ([`crate::art_fit::place`]); every other art, and a poster that came without a
-/// copy, is covered as it always was.
+/// `card_row`'s tile draws pass). Poster (`Art::Poster`) and personal-video (`Art::Video`) art is
+/// fitted: [`ArtFit::ContainOnBlur`] contains a picture that is not within
+/// [`crate::art_fit::POSTER_FIT_TOLERANCE`] of the tile's shape over its own blurred copy
+/// ([`crate::art_fit::place`]); every other art, and art that came without a copy, is covered as it
+/// always was.
 #[allow(clippy::too_many_arguments)]
 pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, rad: f32, focused: bool,
     scale: f32, f: f32, led: Option<ArtImage>, fit: ArtFit) {
@@ -1182,7 +1196,7 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
     let shown = image.shown;
     let pa = p.alpha(shown);
     match art {
-        Art::Poster(m) => {
+        Art::Poster(m) | Art::Video(m) => {
             // **The ROW's server, not the current one.** A `thumb` path is a key on the server that
             // issued it — image-transcode paths embed a server-local ratingKey — so a bare
             // current-server `resolve_tex` (since removed) fetched every tile's art from
@@ -1190,6 +1204,7 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
             // also re-pointed `current`; the moment that stopped, the Library grid of a friend's
             // library drew skeletons for most tiles and OUR films for the few ratingKeys that
             // happen to collide — both servers number from 1, so collisions are the normal case.
+            let is_video = matches!(art, Art::Video(_));
             let ArtImage { tex: t, w: tw, h: th, backdrop, .. } = image;
             if let Some(name) = neutral_collection_name(m.as_ref()) {
                 // A collection with no artwork of its own: nothing will ever resolve, so a skeleton
@@ -1201,17 +1216,25 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
             let blur = m.and_then(|m| m.blur);
             if t != 0 {
                 if shown < 1.0 { crate::placeholder::skeleton_under(p, r, rad, blur); }
-                paint_poster_art(p, pa, place(fit, art_crop(&art), tw, th, r, backdrop != 0), t, backdrop, r, rad, f);
+                let placement = place(fit, art_crop(&art), tw, th, r, backdrop != 0);
+                paint_poster_art(p, pa, placement, t, backdrop, r, rad, f);
                 // A collection whose thumb is the server's composite is drawn as our baked fan,
-                // which leaves its name to be set live — on every tile, focused or not.
+                // which leaves its name to be set live — on every tile, focused or not. Inside a
+                // contained 16:9 video slot, place the fan name inside the contained 2:3 rect.
                 if let Some(m) = m.filter(|m| m.kind == TileKind::Collection && m.composite_thumb) {
-                    crate::collection_tile::draw_fan_name(pa, frame, r, m.title);
+                    let (fan_rest, fan_r) = match placement {
+                        Placement::Contained { inner, .. } => (frame.contain(tw, th), inner),
+                        Placement::Cover { .. } => (frame, r),
+                    };
+                    crate::collection_tile::draw_fan_name(pa, fan_rest, fan_r, m.title);
                 }
             } else {
-                // Counted where it is DRAWN: `Art::Poster(None)` (a not-yet-loaded index) and an
-                // empty thumb path reach here with no resolve at all, as does a miss.
+                // Counted where it is DRAWN: `Art::Poster(None)` / `Art::Video(None)` (a
+                // not-yet-loaded index) and an empty path reach here with no resolve at all, as does
+                // a miss.
+                let path = m.map_or("", |m| if is_video { still_key(&m) } else { m.thumb });
                 crate::placeholder::skeleton(p, crate::placeholder::Reason::CardSkeleton,
-                    m.map_or("", |m| m.thumb), r, rad, blur);
+                    path, r, rad, blur);
             }
             // The ONE state language on every poster, drawn in this shared composite so Home
             // shelves + the Library grid + Search + the person page + the detail page's Related
@@ -1241,7 +1264,8 @@ pub fn card_fitted(p: Painter, frame: Rect, art: Art, fan_name: Option<&str>, ra
             // three states for a still, and its table is the authority for all of them).
             if let Some(m) = m {
                 if poster_mark(&m) == PosterMark::Watched {
-                    watched_mark(p, r, rad);
+                    let unit_w = watched_mark_unit_w(is_video, r.w, focused, scale);
+                    corner_mark_sized(p, r, rad, unit_w, crate::icons::Icon::Check);
                 }
             }
         }
@@ -1554,14 +1578,33 @@ pub fn watched_mark(p: Painter, card: Rect, rad: f32) {
 /// own glyph, so every corner mark shares one veil, one inset, one size and one shadow
 /// (TileStates board: "one bare mark in the watched tick's slot over a darker corner shadow").
 pub fn corner_mark(p: Painter, card: Rect, rad: f32, icon: crate::icons::Icon) {
-    let v = card.w * VEIL_RATIO;
+    corner_mark_sized(p, card, rad, card.w, icon);
+}
+
+/// Width basis for the watched corner mark on a card: poster cards scale with `r_w`, while wider
+/// 16:9 personal-video cards (`Art::Video`) keep poster physical size (`CARD_W`, scaled with the
+/// focus pop) matching [`versions_mark`].
+fn watched_mark_unit_w(is_video: bool, r_w: f32, focused: bool, scale: f32) -> f32 {
+    if is_video {
+        crate::consts::CARD_W * if focused { scale } else { 1.0 }
+    } else {
+        r_w
+    }
+}
+
+/// [`corner_mark`] scaled from `unit_w` rather than `card.w` (matching [`versions_mark`]): on a
+/// 420×236 16:9 video tile, passing `CARD_W * scale` keeps the watched tick and corner veil at
+/// poster physical size (~26 px tick, ~104 px veil) instead of scaling up to 44 px / 175 px.
+pub fn corner_mark_sized(p: Painter, card: Rect, rad: f32, unit_w: f32, icon: crate::icons::Icon) {
+    let v = unit_w * VEIL_RATIO;
+    let veil = if p.is_recording() { 0 } else { veil_tex() };
     p.tex(
-        veil_tex(),
+        veil,
         Rect::new(card.x + card.w - v, card.y, v, v),
         rad,
         theme::TILE_MARK_VEIL,
     );
-    let (d, ins) = tick_box(card.w);
+    let (d, ins) = tick_box(unit_w);
     let tick = Rect::new(card.x + card.w - ins - d, card.y + ins, d, d);
     p.shadow(
         tick,

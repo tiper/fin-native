@@ -4,12 +4,14 @@
 //! line under every card, `registry::sort_info`): the Library grid, the Collections
 //! page, the Watchlist, Home's shelves, the Library's Recommended poster shelves, Search's poster rows,
 //! the person page's filmography, Detail's Related and collection shelves and the Collection screen's
-//! members. (A landscape still or a headshot is not a poster and is not on the policy: the Library's
-//! Episodes listing, Search's Episode and Person rows, Detail's Extras and Cast, and Home's and
-//! Recommended's landscape episode rows keep the legacy block, [`still_label`] / [`still_block`], except while the
-//! Library's Episodes view shows its sort value, which reads `sort_info::label` instead. The ONE
-//! landscape row off both is the Continue Watching STILL deck, Home's and Recommended's alike: its
-//! footer stands on the tile and nothing hangs under it, [`NOTHING_UNDER_STILLS`].)
+//! members. (A landscape still, personal-video tile or headshot is not a poster and is not on the
+//! policy: the Library's Episodes and Other Videos primary listings, Search's Episode and Person
+//! rows, Detail's Extras and Cast, and Home's and Recommended's landscape episode and
+//! personal-video rows keep the legacy block, [`still_label`] / [`video_label`] / [`still_block`],
+//! except while the Library's Episodes or Other Videos primary view shows its sort value, which
+//! reads `sort_info::label` instead. The ONE landscape row off both is the Continue Watching STILL
+//! deck, Home's and Recommended's alike: its footer stands on the tile and nothing hangs under it,
+//! [`NOTHING_UNDER_STILLS`].)
 //!
 //! - [`policy_for`] maps this host's retained effective preference to [`CaptionPolicy`].
 //!   Labels and geometry consume that same owner/frame value. Test pins are fixture inputs only.
@@ -247,10 +249,46 @@ pub fn still_label(item: &plx_data::pms::PmsMovie, credit: &str) -> TileLabel {
     still_block(&name, &plx_ui::caption_policy::join(facts).unwrap_or_default())
 }
 
+/// **A 16:9 personal video's focused block** (Other Videos — Home, Library grid and Recommended):
+/// NOT a poster and so off the Under posters policy, in the legacy 114 px band like [`still_label`]
+/// and Detail's Extras (video frames carry no baked-in title, so the title always shows on focus).
+/// Line 1 is the item's title; line 2 joins its release date (when set), its remaining time (when in
+/// progress with at least a minute left) or duration (minutes when >= 1m, clock `0:SS` for shorter
+/// clips), and any shared-server `credit`. An inline collection shows its item count instead.
+pub fn video_label(item: &plx_data::pms::PmsMovie, credit: &str) -> TileLabel {
+    let mut parts: Vec<String> = Vec::new();
+    if item.kind == plx_data::pms::KIND_COLLECTION {
+        let count = if item.child_count > 0 {
+            plx_ui::fmt::collection_count(item.subtype.as_deref(), i64::from(item.child_count))
+        } else {
+            plx_os::i18n::msg::browse_collection_kind().to_owned()
+        };
+        parts.push(count);
+    } else {
+        if !item.aired.is_empty() || item.year > 0 {
+            let date = plx_ui::fmt::pretty_date(&item.aired, i64::from(item.year));
+            if !date.is_empty() { parts.push(date); }
+        }
+        let dur_ms = item.dur_ns / 1_000_000;
+        let left_ms = item.resume_frac().map(|_| (dur_ms - item.resume_ms).max(0));
+        if let Some(left) = left_ms.filter(|&ms| ms >= 60_000) {
+            parts.push(plx_ui::fmt::time_left(left));
+        } else if dur_ms >= 60_000 {
+            parts.push(plx_ui::fmt::duration(dur_ms));
+        } else if dur_ms >= 1_000 {
+            parts.push(plx_ui::fmt::clock(dur_ms));
+        }
+    }
+    if !credit.is_empty() {
+        parts.push(credit.to_owned());
+    }
+    still_block(&item.title, &plx_ui::caption_policy::join(parts).unwrap_or_default())
+}
+
 /// **The one place a landscape block's two lines are made** (shadowed like every caption, a line
-/// with no words absent and never drawn empty): [`still_label`] words an episode's, and Detail's
-/// Extras (a clip's name over its kind) hand theirs here, so no landscape row hand-builds a label
-/// that looks different from its neighbours.
+/// with no words absent and never drawn empty): [`still_label`] words an episode's, [`video_label`]
+/// words a personal video's, and Detail's Extras (a clip's name over its kind) hand theirs here, so
+/// no landscape row hand-builds a label that looks different from its neighbours.
 pub fn still_block(title: &str, fact: &str) -> TileLabel {
     let line = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
     TileLabel::from_lines([line(title), line(fact)])
@@ -442,4 +480,45 @@ fn the_sort_value_switch_reads_the_same_thread_override_as_policy() {
             crate::registry::caption_policy_of(UnderPosters { sort_value: !enabled, ..setting }));
     }
     TEST_UNDER_POSTERS.with(|cell| cell.set(None));
+}
+
+#[cfg(test)]
+#[test]
+fn video_label_words_title_date_duration_progress_and_collections() {
+    use plx_data::pms::{PmsMovie, KIND_COLLECTION};
+    use plx_os::i18n::{language_on_this_thread_for_test, Preference};
+    let _guard = plx_base::testlock::serial();
+    let _lang = language_on_this_thread_for_test(Preference::En);
+    let text = |l: TileLabel| (
+        l.title.map(|s| s.to_string_lossy().into_owned()),
+        l.caption.map(|s| s.to_string_lossy().into_owned()),
+    );
+    let clip = PmsMovie {
+        title: "Match Highlights".into(),
+        year: 2026,
+        dur_ns: 42 * 60 * 1_000_000_000,
+        ..Default::default()
+    };
+    assert_eq!(text(video_label(&clip, "")), (Some("Match Highlights".into()), Some("2026 · 42m".into())));
+    assert_eq!(text(video_label(&clip, "Friend")), (Some("Match Highlights".into()), Some("2026 · 42m · Friend".into())));
+
+    let short = PmsMovie { title: "Goal Clip".into(), dur_ns: 45 * 1_000_000_000, ..Default::default() };
+    assert_eq!(text(video_label(&short, "")), (Some("Goal Clip".into()), Some("0:45".into())));
+
+    let started = PmsMovie {
+        title: "Full Replay".into(),
+        dur_ns: 90 * 60 * 1_000_000_000,
+        resume_ms: 30 * 60 * 1_000,
+        ..Default::default()
+    };
+    assert_eq!(text(video_label(&started, "")), (Some("Full Replay".into()), Some("1h 0m left".into())));
+
+    let coll = PmsMovie {
+        kind: KIND_COLLECTION,
+        title: "Season Finals".into(),
+        child_count: 5,
+        subtype: Some("movie".into()),
+        ..Default::default()
+    };
+    assert_eq!(text(video_label(&coll, "")), (Some("Season Finals".into()), Some("5 films".into())));
 }

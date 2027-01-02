@@ -5,16 +5,16 @@ fn outside() -> PartyView {
 }
 
 fn keys(form: &Form<RowId, Act, SettingsPage>) -> Vec<RowId> {
-    [RowId::Create, RowId::Join, RowId::Leave].into_iter().filter(|id| form.contains(id)).collect()
+    [RowId::Create, RowId::Join, RowId::Relay, RowId::Leave].into_iter().filter(|id| form.contains(id)).collect()
 }
 
 #[test]
 fn outside_a_room_the_page_offers_create_and_join_and_neither_while_connecting() {
-    assert_eq!(keys(&party_form(&outside(), "")), [RowId::Create, RowId::Join]);
+    assert_eq!(keys(&party_form(&outside(), "")), [RowId::Create, RowId::Join, RowId::Relay]);
     let connecting = PartyView { phase: Phase::Connecting, ..outside() };
-    assert_eq!(keys(&party_form(&connecting, "")), [], "both rows stay drawn but take no focus");
+    assert_eq!(keys(&party_form(&connecting, "")), [], "the rows stay drawn but take no focus");
     let ended = PartyView { phase: Phase::Ended(plx_appkit::watch_party::Ending::Expired), ..outside() };
-    assert_eq!(keys(&party_form(&ended, "")), [RowId::Create, RowId::Join]);
+    assert_eq!(keys(&party_form(&ended, "")), [RowId::Create, RowId::Join, RowId::Relay]);
 }
 
 #[test]
@@ -33,6 +33,16 @@ fn the_sentence_says_what_the_page_is_doing() {
     let joined = Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound });
     assert_eq!(sentence(&PartyView { failure: joined, ..outside() }), msg::watch_party_copy(), "the join page says its own");
     assert_eq!(sentence(&PartyView { failure: full, phase: Phase::Room, ..outside() }), msg::watch_party_room_copy_guest(), "a refused create says nothing in a room");
+}
+
+#[test]
+fn a_relay_that_could_not_be_saved_is_said_on_every_row_outside_a_room() {
+    let unsaved = Some(Failure { asked: Asked::Relay, refusal: Refusal::Other });
+    let view = PartyView { failure: unsaved, ..outside() };
+    assert_eq!(sentence(&view), msg::settings_playback_save_failed());
+    assert_eq!(row_sentence(&view, Some(RowId::Relay)), None, "its own row does not cover it");
+    assert_eq!(row_sentence(&outside(), Some(RowId::Relay)).as_deref(), Some(msg::watch_party_relay_sentence()));
+    assert_eq!(sentence(&PartyView { phase: Phase::Room, ..view }), msg::watch_party_room_copy_guest());
 }
 
 #[test]
@@ -62,6 +72,10 @@ fn outside_a_room_the_left_column_names_the_profile_and_the_relays() {
     let pairs: Vec<(&str, &str)> = named.iter().map(|fact| (fact.label, fact.value.as_str())).collect();
     assert_eq!(pairs, [(msg::watch_party_fact_name(), "Sam"), (msg::watch_party_fact_relay(), msg::watch_party_relay_public())]);
     assert!(named.iter().all(|fact| !fact.dot && fact.ink == theme::TEXT_SECONDARY));
+    let relay = |own: &str| facts::outside(&PartyView { relay: Some(own.to_owned()), ..outside() })[1].value.clone();
+    assert_eq!(relay("https://relay.example.com:8443/owp"), "relay.example.com", "an own relay is its host");
+    assert_eq!(relay("http://192.168.1.20:8080"), "192.168.1.20");
+    assert_eq!(relay("not an address"), "not an address", "a stored address that cannot be used is not passed off as the public relays");
     let nameless = facts::outside(&PartyView::default());
     assert_eq!(nameless.iter().map(|fact| fact.label).collect::<Vec<_>>(), [msg::watch_party_fact_relay()], "no empty name line");
 }
@@ -122,7 +136,8 @@ fn every_row_fits_its_column_and_the_code_fits_the_table_in_every_language() {
             assert!(width <= slot.w, "{}: {:?} {:?} is {width}px in a {}px column", language.tag(), fact.label, fact.value, slot.w);
         }
         let rooms = [room_page::room(true, plx_appkit::watch_party::Here::Mismatch { delta_ms: -134_000 }), room_page::room(false, plx_appkit::watch_party::Here::Away)];
-        for view in [outside(), PartyView { phase: Phase::Room, ..outside() }].into_iter().chain(rooms) {
+        let own = PartyView { relay: Some("https://relay.example.com".to_owned()), ..outside() };
+        for view in [outside(), own, PartyView { phase: Phase::Room, ..outside() }].into_iter().chain(rooms) {
             let mut form = FormTable::page(BAND);
             form.set(party_form(&view, "1:23:45"), None);
             out.extend(form.table.app_fit_failures(frame_w, language.tag()));
@@ -153,11 +168,22 @@ fn every_sentence_the_page_can_show_is_one_the_left_column_hangs_under() {
     ];
     let mut views = vec![outside(), PartyView { phase: Phase::Connecting, ..outside() }];
     views.extend(refusals.map(|refusal| PartyView { failure: Some(Failure { asked: Asked::Create, refusal }), ..outside() }));
+    views.push(PartyView { failure: Some(Failure { asked: Asked::Relay, refusal: Refusal::Other }), ..outside() });
     for host in [true, false] {
         for here in [Here::NoMedia, Here::Looking, Here::Watching, Here::Away, Here::Mismatch { delta_ms: -134_000 }, Here::NoCopy] {
             views.push(room_page::room(host, here));
             views.push(PartyView { phase: Phase::Reconnecting, ..room_page::room(host, here) });
         }
+    }
+    for why in [
+        WebAddressError::Form,
+        WebAddressError::Malformed,
+        WebAddressError::NoHost,
+        WebAddressError::Userinfo,
+        WebAddressError::BadPort,
+        WebAddressError::HttpNotPrivate,
+    ] {
+        assert!(sentences(&outside()).contains(&relay_refusal(why).to_owned()), "{why:?}");
     }
     for view in views {
         let mut table = FormTable::page(BAND);
@@ -488,6 +514,199 @@ mod join_page {
         }
         tick_once(&mut page, crowd);
         assert!((page.form.table.scroll_pos() - scrolled).abs() < 1.0, "{scrolled} then {}", page.form.table.scroll_pos());
+    }
+
+    fn step_on(page: &mut PartyPage, view: &PartyView, event: ScreenEvent<InnerHost>) -> Vec<Fx<InnerHost>> {
+        let cx = cx_of(view.clone());
+        let mut out = Vec::new();
+        let mut present = Present::new();
+        page.step(&event, &cx, &mut Effects::new(&mut out, MachineId::Instance(InstanceId(0)), &mut present));
+        out.into_iter().map(|stamped| stamped.fx).collect()
+    }
+
+    fn typed_in(kind: InputKind<u32>) -> ScreenEvent<InnerHost> {
+        ScreenEvent::Input(InputEvent { at: Tick::default(), source: plx_machine::machine::Source::Script, kind })
+    }
+
+    fn text(edit: TextEdit) -> ScreenEvent<InnerHost> {
+        typed_in(InputKind::Text(edit))
+    }
+
+    fn press(key: Key) -> ScreenEvent<InnerHost> {
+        typed_in(InputKind::Key { key, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false })
+    }
+
+    fn keyboards(emitted: &[Fx<InnerHost>]) -> Vec<bool> {
+        emitted.iter().filter_map(|fx| match fx { Fx::Deliver(_, Delivery::Keyboard { up }) => Some(*up), _ => None }).collect()
+    }
+
+    fn relays(emitted: &[Fx<InnerHost>]) -> Vec<Option<String>> {
+        emitted
+            .iter()
+            .filter_map(|fx| match fx {
+                Fx::App(AppFx::WatchParty(WatchPartyReq::UseRelay { base })) => Some(base.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn relay_detail(page: &PartyPage) -> String {
+        let row = page.form.index_of(&RowId::Relay).expect("the relay row");
+        page.form.table.sections.iter().flat_map(|section| section.rows.iter()).nth(row).expect("its row").detail.clone()
+    }
+
+    fn page_on_relay(view: &PartyView) -> PartyPage {
+        let mut page = PartyPage::new(EntryId(0), &{
+            let mut inputs = crate::registry::publication_fixture().clone();
+            inputs.watch_party = std::sync::Arc::new(view.clone());
+            inputs
+        });
+        let elem = row_key(&page, RowId::Relay);
+        let to = FocusKey { entry: EntryId(0), elem };
+        page.form.table.sel = page.form.index_of(&RowId::Relay).expect("the relay row") as i32;
+        page.state.sel = RowKey(to.elem);
+        page.follow_row();
+        page
+    }
+
+    #[test]
+    fn the_relay_row_types_an_address_and_ok_sends_it() {
+        let view = outside();
+        let mut page = page_on_relay(&view);
+        assert_eq!(relay_detail(&page), msg::watch_party_relay_hint());
+        let row = row_key(&page, RowId::Relay);
+        assert_eq!(keyboards(&step_on(&mut page, &view, ScreenEvent::Activate(row))), [true]);
+        assert_eq!(relay_detail(&page), "|");
+        step_on(&mut page, &view, text(TextEdit::Commit("https://relay.example.com/".into())));
+        assert_eq!(relay_detail(&page), "https://relay.example.com/|");
+        tick_once(&mut page, PartyView { name: "Ann".to_owned(), ..view.clone() });
+        assert_eq!(relay_detail(&page), "https://relay.example.com/|", "a view that changes meanwhile keeps the text");
+        let emitted = step_on(&mut page, &view, press(Key::Ok));
+        assert_eq!(keyboards(&emitted), [false]);
+        assert_eq!(relays(&emitted), [Some("https://relay.example.com".to_owned())]);
+        let own = PartyView { relay: Some("https://relay.example.com".to_owned()), ..view };
+        tick_once(&mut page, own);
+        assert_eq!(relay_detail(&page), "https://relay.example.com");
+    }
+
+    #[test]
+    fn an_address_that_could_not_be_saved_is_still_in_the_field_to_try_again() {
+        let view = outside();
+        let mut page = page_on_relay(&view);
+        let row = row_key(&page, RowId::Relay);
+        step_on(&mut page, &view, ScreenEvent::Activate(row));
+        step_on(&mut page, &view, text(TextEdit::Commit("https://relay.example.com".into())));
+        step_on(&mut page, &view, press(Key::Ok));
+        let unsaved = PartyView { failure: Some(Failure { asked: Asked::Relay, refusal: Refusal::Other }), ..outside() };
+        tick_once(&mut page, unsaved.clone());
+        assert_eq!(page.follow.text(), msg::settings_playback_save_failed());
+        assert_eq!(relay_detail(&page), msg::watch_party_relay_hint(), "the row shows what is stored");
+        step_on(&mut page, &unsaved, ScreenEvent::Activate(row));
+        assert_eq!(relay_detail(&page), "https://relay.example.com|");
+        assert_eq!(relays(&step_on(&mut page, &unsaved, press(Key::Ok))), [Some("https://relay.example.com".to_owned())]);
+    }
+
+    #[test]
+    fn an_empty_address_goes_back_to_the_public_relays() {
+        let view = PartyView { relay: Some("https://relay.example.com".to_owned()), ..outside() };
+        let mut page = page_on_relay(&view);
+        let row = row_key(&page, RowId::Relay);
+        step_on(&mut page, &view, ScreenEvent::Activate(row));
+        assert_eq!(relay_detail(&page), "https://relay.example.com|", "the field opens on the address in use");
+        step_on(&mut page, &view, text(TextEdit::Clear));
+        assert_eq!(relays(&step_on(&mut page, &view, press(Key::Ok))), [None]);
+    }
+
+    #[test]
+    fn a_refused_address_says_why_and_keeps_the_keyboard_up_to_correct_it() {
+        let view = outside();
+        for (typed, said) in [
+            ("relay.example.com", msg::watch_party_relay_form()),
+            ("http://relay.example.com", msg::settings_hud_address_lan()),
+        ] {
+            let mut page = page_on_relay(&view);
+            let row = row_key(&page, RowId::Relay);
+            step_on(&mut page, &view, ScreenEvent::Activate(row));
+            step_on(&mut page, &view, text(TextEdit::Commit(typed.into())));
+            let emitted = step_on(&mut page, &view, press(Key::Ok));
+            assert!(keyboards(&emitted).is_empty() && relays(&emitted).is_empty(), "{typed}: nothing is stored, the field stays open");
+            assert_eq!(page.relay_error.map(relay_refusal), Some(said));
+            assert_eq!(relay_detail(&page), format!("{typed}|"));
+            step_on(&mut page, &view, text(TextEdit::Backspace));
+            assert_eq!(page.relay_error, None, "an edit clears it");
+            step_on(&mut page, &view, press(Key::Ok));
+            step_on(&mut page, &view, typed_in(InputKind::SystemKeyboard(false)));
+            assert!(page.relay_error.is_some(), "the television's own close leaves the reason on screen");
+            assert_eq!(relay_detail(&page), msg::watch_party_relay_hint());
+            let create = FocusKey { entry: EntryId(0), elem: row_key(&page, RowId::Create) };
+            step_on(&mut page, &view, ScreenEvent::FocusMoved { from: None, to: create, by: plx_machine::machine::By::Dir });
+            assert_eq!(page.relay_error, None);
+        }
+    }
+
+    #[test]
+    fn an_address_is_the_viewer_s_text_and_the_hint_the_app_s() {
+        use plx_ui::table::Origin;
+        let origin = |page: &PartyPage| {
+            let row = page.form.index_of(&RowId::Relay).expect("the relay row");
+            page.form.table.sections.iter().flat_map(|section| section.rows.iter()).nth(row).expect("its row").detail_origin
+        };
+        let mut page = page_on_relay(&outside());
+        assert_eq!(origin(&page), Origin::App);
+        let row = row_key(&page, RowId::Relay);
+        step_on(&mut page, &outside(), ScreenEvent::Activate(row));
+        assert_eq!(origin(&page), Origin::Server);
+        let own = PartyView { relay: Some("https://relay.example.com".to_owned()), ..outside() };
+        assert_eq!(origin(&page_on_relay(&own)), Origin::Server);
+    }
+
+    #[test]
+    fn a_pointer_press_while_typing_only_puts_the_keyboard_down() {
+        let view = PartyView { notice_due: false, ..outside() };
+        let mut page = page_on_relay(&view);
+        let row = row_key(&page, RowId::Relay);
+        let create = row_key(&page, RowId::Create);
+        step_on(&mut page, &view, ScreenEvent::Activate(row));
+        step_on(&mut page, &view, text(TextEdit::Commit("relay.example.com".into())));
+        step_on(&mut page, &view, press(Key::Ok));
+        let emitted = step_on(&mut page, &view, ScreenEvent::Activate(row));
+        assert!(keyboards(&emitted).is_empty(), "the open field is not raised again");
+        assert!(page.relay_error.is_some() && relay_detail(&page) == "relay.example.com|", "its text and the reason stay");
+        let to = FocusKey { entry: EntryId(0), elem: create };
+        step_on(&mut page, &view, ScreenEvent::FocusMoved { from: None, to, by: plx_machine::machine::By::Dir });
+        let creates = |emitted: &[Fx<InnerHost>]| emitted.iter().any(|fx| matches!(fx, Fx::App(AppFx::WatchParty(WatchPartyReq::Create))));
+        let emitted = step_on(&mut page, &view, ScreenEvent::Activate(create));
+        assert_eq!(keyboards(&emitted), [false]);
+        assert!(!creates(&emitted) && relays(&emitted).is_empty(), "no room on a relay other than the one being typed");
+        assert_eq!((relay_detail(&page).as_str(), page.form.selected_id()), (msg::watch_party_relay_hint(), Some(&RowId::Create)));
+        assert!(creates(&step_on(&mut page, &view, ScreenEvent::Activate(create))), "the next press creates");
+    }
+
+    #[test]
+    fn back_a_page_that_goes_and_a_room_put_the_keyboard_down_and_store_nothing() {
+        let view = outside();
+        let room = super::room_page::room(false, Here::Away);
+        type Close = fn(&mut PartyPage, &PartyView) -> Vec<Fx<InnerHost>>;
+        let ways: [(&str, Close); 4] = [
+            ("back", |page, view| step_on(page, view, press(Key::Back))),
+            ("suspend", |page, view| step_on(page, view, ScreenEvent::Suspend)),
+            ("cover", |page, view| step_on(page, view, ScreenEvent::Cover)),
+            ("room", |page, view| step_on(page, view, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }))),
+        ];
+        for (way, close) in ways {
+            let mut page = page_on_relay(&view);
+            let row = row_key(&page, RowId::Relay);
+            step_on(&mut page, &view, ScreenEvent::Activate(row));
+            step_on(&mut page, &view, text(TextEdit::Commit("https://relay.example.com".into())));
+            let emitted = close(&mut page, if way == "room" { &room } else { &view });
+            assert_eq!((keyboards(&emitted), relays(&emitted)), (vec![false], vec![]), "{way}");
+            assert!(!page.state.relay.is_open(), "{way}");
+        }
+        let mut page = page_on_relay(&view);
+        let row = row_key(&page, RowId::Relay);
+        step_on(&mut page, &view, ScreenEvent::Activate(row));
+        let emitted = step_on(&mut page, &view, typed_in(InputKind::SystemKeyboard(false)));
+        assert!(keyboards(&emitted).is_empty() && !page.state.relay.is_open(), "the television's own close is not echoed back");
     }
 
     #[test]

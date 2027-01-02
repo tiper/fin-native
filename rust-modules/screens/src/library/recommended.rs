@@ -95,6 +95,9 @@ pub(super) struct Row {
     /// on the tile, nothing under the stills: `registry::captions::NOTHING_UNDER_STILLS`), so its
     /// band is 0. Derived from the publication; not canon.
     still_deck: bool,
+    /// **A personal-video (Other Videos) landscape shelf**: [`RowStyle::VIDEO`] (`ArtFit::ContainOnBlur`),
+    /// clean `Art::Video` tiles with `captions::video_label` and no episode scrim. Derived; not canon.
+    video: bool,
     /// Opacity fade of a landscape Continue Watching deck's below-art footers (shown while focus
     /// rests on this row, hidden once focus moves elsewhere): paint state, not canon.
     footer_fade: plx_ui::still_footer::FooterFade,
@@ -116,7 +119,9 @@ impl Row {
     }
 
     /// Is this the row `shelf` publishes: the same hub, drawn the same way?
-    fn is(&self, shelf: &HubShelf) -> bool { self.id == shelf.id && self.landscape == shelf.landscape }
+    fn is(&self, shelf: &HubShelf) -> bool {
+        self.id == shelf.id && self.landscape == shelf.landscape && self.video == is_video_shelf(shelf)
+    }
 }
 
 /// **What a row's keys were registered from**, kept so a publication can be told from the last by
@@ -134,6 +139,7 @@ impl Row {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Basis {
     landscape: bool,
+    video: bool,
     linked: bool,
     slots: usize,
     /// Any col keyed as a placeholder: the keys then carry `query`.
@@ -153,7 +159,7 @@ pub(super) struct Basis {
 impl Basis {
     fn of(shelf: &HubShelf, query: u32) -> Self {
         Self {
-            landscape: shelf.landscape, linked: shelf.link.is_some(), slots: shelf.slots(),
+            landscape: shelf.landscape, video: shelf.video, linked: shelf.link.is_some(), slots: shelf.slots(),
             slot_form: shelf.items.is_empty() || shelf.items.iter().any(|item| item.rk.is_empty()),
             query,
             items: shelf.items.iter().map(|item| (item.sid, item.rk.clone())).collect(),
@@ -162,7 +168,8 @@ impl Basis {
     }
 
     fn matches(&self, shelf: &HubShelf, query: u32) -> bool {
-        self.landscape == shelf.landscape && self.linked == shelf.link.is_some() && self.slots == shelf.slots()
+        self.landscape == shelf.landscape && self.video == shelf.video
+            && self.linked == shelf.link.is_some() && self.slots == shelf.slots()
             && (!self.slot_form || self.query == query)
             && self.items.len() == shelf.items.len()
             && self.items.iter().zip(&shelf.items).all(|((sid, rk), item)| item.sid == *sid && item.rk == *rk)
@@ -339,24 +346,33 @@ pub(super) fn shelf_pitch(style: &RowStyle, band_h: f32, expanded: f32) -> f32 {
 }
 
 /// The style a hub's row is drawn in: poster cards ([`RowStyle::HOME`]), the Continue Watching still
-/// deck Home's stills ([`RowStyle::STILL`]), any other landscape (episode) row the episode strip's.
-fn hub_style(landscape: bool, still_deck: bool) -> &'static RowStyle {
-    match (landscape, still_deck) {
-        (false, _) => &RowStyle::HOME,
-        (true, true) => &RowStyle::STILL,
-        (true, false) => &RowStyle::EPISODE,
+/// deck Home's stills ([`RowStyle::STILL`]), a personal-video row [`RowStyle::VIDEO`] (16:9 with
+/// `ArtFit::ContainOnBlur`), and an all-episodes row the episode strip's ([`RowStyle::EPISODE`]).
+fn hub_style(landscape: bool, still_deck: bool, video: bool) -> &'static RowStyle {
+    match (landscape, still_deck, video) {
+        (false, _, _) => &RowStyle::HOME,
+        (true, true, _) => &RowStyle::STILL,
+        (true, false, true) => &RowStyle::VIDEO,
+        (true, false, false) => &RowStyle::EPISODE,
     }
 }
 
-fn row_style(row: &Row) -> &'static RowStyle { hub_style(row.landscape, row.still_deck) }
+fn row_style(row: &Row) -> &'static RowStyle { hub_style(row.landscape, row.still_deck, row.video) }
 
 /// Is `shelf` the landscape Continue Watching deck: the one object Home also draws.
 fn is_still_deck(shelf: &HubShelf) -> bool { shelf.is_continue && shelf.landscape }
 
+/// Is `shelf` a non-deck 16:9 personal-video row (Other Videos `video.*` hub, or a promoted
+/// collection whose items are all personal video clips)? Reads the parse-time `shelf.video` flag
+/// so ARC ring eviction (`shelf.items` cleared) keeps the row's style and horizontal scroll intact.
+fn is_video_shelf(shelf: &HubShelf) -> bool {
+    !shelf.is_continue && shelf.landscape && shelf.video
+}
+
 /// A hub row's card section. Cards a screen's width off to either side still paint: a popped
 /// card's shadow reaches onto the screen from beyond its edge.
-fn hub_cards(entry: EntryId, landscape: bool, still_deck: bool) -> ui_cards::Shelf {
-    ui_cards::Shelf::new(entry, *hub_style(landscape, still_deck)).cull_margin(32.0)
+fn hub_cards(entry: EntryId, landscape: bool, still_deck: bool, video: bool) -> ui_cards::Shelf {
+    ui_cards::Shelf::new(entry, *hub_style(landscape, still_deck, video)).cull_margin(32.0)
 }
 
 /// The panel the rows' cards are placed and hit-tested in: everything under the top bar.
@@ -517,7 +533,7 @@ impl RecommendedScreen {
         let incremental = !std::mem::take(&mut self.rows_stale) && ids_distinct(shelves);
         let before = self.cards_held();
         let before_rows = self.shelves.len();
-        let mut seats: RowSeats<Row, (String, bool)> = RowSeats::new(std::mem::take(&mut self.shelves), shelves.len());
+        let mut seats: RowSeats<Row, (String, bool, bool)> = RowSeats::new(std::mem::take(&mut self.shelves), shelves.len());
         // What changed rows gave up: the previous publication's keys that this one may not hold.
         let mut departed: Vec<u32> = Vec::new();
         let mut departed_controls = Vec::new();
@@ -525,8 +541,8 @@ impl RecommendedScreen {
         if let Some(section) = identity {
             for (index, shelf) in shelves.iter().enumerate() {
                 let same_place = seats.at(index).is_some_and(|old| old.is(shelf));
-                let looked = (!same_place).then(|| (shelf.id.clone(), shelf.landscape));
-                let from = seats.locate(index, same_place, looked.as_ref(), |old| (old.id.clone(), old.landscape));
+                let looked = (!same_place).then(|| (shelf.id.clone(), shelf.landscape, is_video_shelf(shelf)));
+                let from = seats.locate(index, same_place, looked.as_ref(), |old| (old.id.clone(), old.landscape, old.video));
                 if let Some(at) = from.filter(|&at| incremental && seats.at(at).is_some_and(|old| old.basis.matches(shelf, query))) {
                     let mut row = seats.keep(at);
                     if at != index { self.reseat_row(&mut row, section, shelf, index); }
@@ -601,8 +617,9 @@ impl RecommendedScreen {
             self.keys.register(identity, group, col)
         }).collect();
         let still_deck = is_still_deck(shelf);
+        let video = is_video_shelf(shelf);
         let cards = cards.unwrap_or_else(|| {
-            let mut cards = hub_cards(self.entry, shelf.landscape, still_deck);
+            let mut cards = hub_cards(self.entry, shelf.landscape, still_deck, video);
             let saved = self.viewports.iter().find(|view| Some(view.epoch) == epoch && view.section == *section)
                 .and_then(|view| view.shelves.iter().find(|(id, _)| *id == shelf.id));
             if let Some((_, x)) = saved { cards.restore_scroll(*x, shelf.slots()); }
@@ -615,7 +632,7 @@ impl RecommendedScreen {
             plx_ui::still_footer::FooterFade::at(!still_deck || on_row || (self.initial && index == 0))
         });
         Row { id: shelf.id.clone(), group, heading, elems, landscape: shelf.landscape, deck: shelf.is_continue && !shelf.landscape,
-            still_deck, footer_fade, cards, basis: Basis::of(shelf, query) }
+            still_deck, video, footer_fade, cards, basis: Basis::of(shelf, query) }
     }
 
     /// A kept row that stands at another index now: its group and heading keys remember the index
@@ -1546,7 +1563,7 @@ impl LogicalState for RecommendedScreen {
         c.seq(self.shelves.len());
         for row in &self.shelves {
             // `basis` is what the keys were registered from: derived from the publication, not canon.
-            let Row { id, group, heading, elems, landscape, deck: _, still_deck: _, footer_fade: _, cards, basis: _ } = row;
+            let Row { id, group, heading, elems, landscape, deck: _, still_deck: _, video: _, footer_fade: _, cards, basis: _ } = row;
             c.str(id).u32(group.0);
             c.option(*heading, |c, (group, elem)| { c.u32(group.0).u32(elem); });
             c.bool(*landscape).seq(elems.len());
@@ -1621,6 +1638,7 @@ impl<H: plx_machine::machine::Host<Elem = u32>> CardSource<H> for HubSrc<'_> {
     fn more_before(&self) -> bool { self.shelf.is_some_and(|shelf| shelf.offset > 0) }
     fn art(&self, i: usize) -> Art<'_> {
         match (self.item(i), self.shelf) {
+            (Some(_), Some(shelf)) if is_video_shelf(shelf) => Art::Video(self.facts(i)),
             (Some(_), Some(shelf)) if shelf.landscape => Art::Still(self.facts(i)),
             (Some(item), _) => Art::Poster(Some(tile_facts::of(item))),
             _ => Art::Poster(None),
@@ -1630,17 +1648,20 @@ impl<H: plx_machine::machine::Host<Elem = u32>> CardSource<H> for HubSrc<'_> {
         self.shelf.map_or_else(ui_cards::TileLabel::default, |shelf| shelf_label_with_policy(shelf, i, &self.policy))
     }
     fn progress(&self, i: usize) -> Option<f32> {
-        self.shelf.filter(|shelf| !shelf.landscape).and_then(|_| self.item(i)).and_then(|item| item.resume_frac())
+        self.shelf.filter(|shelf| !shelf.landscape || is_video_shelf(shelf))
+            .and_then(|_| self.item(i))
+            .and_then(|item| item.resume_frac())
     }
-    /// A landscape row's episode still carries its show line (`StillFooter::Shelf`) and keeps the
-    /// caption under the focused still (`shelf_label`: its title and one fact). The Continue Watching
-    /// deck is Home's: the one-line footer on the tile with the cue the deck-press rule picks
-    /// (`tile_facts::deck_overlay`), and no label under it.
+    /// A landscape episode row's still carries its show line (`StillFooter::Shelf`) and keeps the
+    /// caption under the focused still (`shelf_label`: its title and one fact). A personal-video
+    /// row draws clean 16:9 art with no episode scrim (its watched disc and progress bar follow the
+    /// poster vocabulary). The Continue Watching deck is Home's: the one-line footer on the tile
+    /// with the cue the deck-press rule picks (`tile_facts::deck_overlay`), and no label under it.
     fn overlay(&self, p: plx_ui::Painter, i: usize, tile: &Tile, measure: &dyn plx_machine::machine::Measure) {
         let (Some(shelf), Some(facts)) = (self.shelf, self.facts(i)) else { return };
         if is_still_deck(shelf) {
             tile_facts::deck_overlay(p, &facts, tile, measure, self.deck_press, self.footer_alpha);
-        } else if shelf.landscape {
+        } else if shelf.landscape && !is_video_shelf(shelf) {
             plx_ui::widgets::still_overlay(p, &facts, tile.rect, tile.radius, plx_ui::widgets::StillFooter::Shelf, measure);
         }
     }
@@ -1655,6 +1676,7 @@ fn shelf_label_with_policy(shelf: &plx_data::browse::section_hubs::Shelf, col: u
     let Some(item) = shelf.items.get(col) else { return ui_cards::TileLabel::default() };
     // The still deck's footer is on the tile (`HubSrc::overlay`): nothing hangs under it.
     if is_still_deck(shelf) { return ui_cards::TileLabel::default(); }
+    if is_video_shelf(shelf) { return crate::registry::captions::video_label(item, ""); }
     if shelf.landscape { return crate::registry::captions::still_label(item, ""); }
     crate::registry::captions::shelf_label(policy, item, shelf.is_continue)
 }

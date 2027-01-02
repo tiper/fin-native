@@ -488,15 +488,15 @@ fn the_rooms_are_read_one_at_a_time_and_published_on_the_view() {
     rig.request(1000, WatchPartyReq::SearchAgain);
     rig.request(1000, WatchPartyReq::SearchAgain);
     assert_eq!(rig.sent(), [Request::List], "one read in flight");
-    assert_eq!(rig.view(1000).rooms, Rooms::Loading);
+    assert_eq!(rig.view(1000).rooms, Some(Rooms::Loading));
     rig.answer(1100, 1, Answer::Groups(Some(vec![group()])));
-    assert_eq!(rig.view(1100).rooms, Rooms::Ready(vec![Room { id: "g1".into(), name: "Ana".into(), people: 2 }].into()));
+    assert_eq!(rig.view(1100).rooms, Some(Rooms::Ready(vec![Room { id: "g1".into(), name: "Ana".into(), people: 2 }].into())));
     rig.request(1200, WatchPartyReq::SearchAgain);
-    assert!(matches!(rig.view(1200).rooms, Rooms::Ready(_)), "the last list stands while it is read again");
+    assert!(matches!(rig.view(1200).rooms, Some(Rooms::Ready(_))), "the last list stands while it is read again");
     rig.answer(1300, 2, Answer::Groups(None));
-    assert_eq!(rig.view(1300).rooms, Rooms::Failed);
+    assert_eq!(rig.view(1300).rooms, Some(Rooms::Failed));
     rig.request(1400, WatchPartyReq::SearchAgain);
-    assert_eq!(rig.view(1400).rooms, Rooms::Failed, "a failed read still says so while it is tried again");
+    assert_eq!(rig.view(1400).rooms, Some(Rooms::Failed), "a failed read still says so while it is tried again");
 }
 
 #[test]

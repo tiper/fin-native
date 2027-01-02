@@ -91,6 +91,7 @@ pub enum Asked {
     Decline,
     SearchAgain,
     Notice,
+    Relay,
     Press,
 }
 
@@ -126,6 +127,7 @@ pub enum WatchPartyReq {
     DeclineMismatch,
     SearchAgain,
     AcceptNotice,
+    UseRelay { base: Option<String> },
     Rejoin { code: String },
 }
 
@@ -143,6 +145,7 @@ impl WatchPartyReq {
             WatchPartyReq::DeclineMismatch => Asked::Decline,
             WatchPartyReq::SearchAgain => Asked::SearchAgain,
             WatchPartyReq::AcceptNotice => Asked::Notice,
+            WatchPartyReq::UseRelay { .. } => Asked::Relay,
         }
     }
 }
@@ -203,12 +206,13 @@ pub struct PartyView {
     pub waiting_on: Vec<String>,
     pub failure: Option<Failure>,
     pub name: String,
+    pub relay: Option<String>,
     pub notice_due: bool,
     pub offered: bool,
     pub line: Option<RoomLine>,
     pub attached: bool,
     pub gone: bool,
-    pub rooms: finnative::Rooms,
+    pub rooms: Option<finnative::Rooms>,
 }
 
 pub fn speed_text(permille: i64) -> String {

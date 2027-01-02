@@ -1205,7 +1205,7 @@ pub mod test_ca_bundle {
 mod loopback_pms {
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Arc, Once};
+    use std::sync::Arc;
 
     /// A minted self-signed certificate, the key rustls needs to terminate TLS with it, and its
     /// PEM form for `test_ca_bundle::set`.
@@ -1340,19 +1340,20 @@ mod loopback_pms {
         }
     }
 
-    fn ring_provider_once() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        });
+    /// Test-only rustls crypto provider backed by `ring` (deprecated in rustls 0.23.48 for
+    /// lacking post-quantum key exchange; loopback test doubles keep `ring`).
+    #[allow(deprecated)]
+    pub(crate) fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+        Arc::new(rustls::crypto::ring::default_provider())
     }
 
     fn tls_config(cert: &TestCert) -> Arc<rustls::ServerConfig> {
-        ring_provider_once();
         let mut certs = vec![cert.cert_der.clone()];
         certs.extend(cert.chain_tail.iter().cloned());
         let key = cert.key_der.clone_key();
-        let cfg = rustls::ServerConfig::builder()
+        let cfg = rustls::ServerConfig::builder_with_provider(ring_provider())
+            .with_safe_default_protocol_versions()
+            .expect("test tls versions")
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .expect("test tls server config");
@@ -1865,6 +1866,8 @@ mod loopback_pms {
 pub use loopback_pms::{dead_port, mint_ca_issued_cert, mint_cert, spawn_dual_protocol, spawn_observed, spawn_observed_keepalive, spawn_plain_only, spawn_redirecting, spawn_scripted, spawn_streaming, StreamStep, ymd_from_now, Observed, Reply, TestCaGuard, TestCert};
 #[cfg(any(test, feature = "test-support"))]
 pub use loopback_pms::{curl_ready, expired_leaf, identity_request, key_of_port, leaf_pin, remember};
+#[cfg(test)]
+pub(crate) use loopback_pms::ring_provider;
 
 /// **How the peer is verified.** Three modes, and they are an enum rather than an
 /// `Option<&str>` for one reason: the pinned one turns CA verification OFF, so "pinned" and

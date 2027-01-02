@@ -1,6 +1,7 @@
 //! The Player HUD page: its rows from a published list, the prompt before an unreviewed install, the
 //! commands each row sends, and that every row fits its column in every shipped language.
 use super::*;
+use plx_machine::machine::{InputOwner, Key, TextEdit};
 use plx_ui::theme;
 use plx_base::fontcov::advances::ShippedMeasure;
 use plx_data::hudpacks::{Meta, Source};
@@ -515,7 +516,7 @@ fn the_address_row_types_into_its_detail_line_and_ok_sends_the_parsed_address() 
     let key = key_of(&page, &HudId::Address);
     let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
     assert_eq!(keyboards(&emitted), [true], "OK on the row raises the keyboard");
-    assert!(huds(&emitted).is_empty() && page.state.editing);
+    assert!(huds(&emitted).is_empty() && page.state.field.is_open());
 
     drive(&mut page, typed("gh:owner/repo@v1.2"), key);
     assert_eq!(address_row(&page).1, "gh:owner/repo@v1.2|", "the detail line shows the draft");
@@ -531,7 +532,7 @@ fn the_address_row_types_into_its_detail_line_and_ok_sends_the_parsed_address() 
         [HudCmd::Fetch(address)] => assert_eq!(address.url(), "https://github.com/owner/repo/releases/download/v1.2/hud.plxhud"),
         other => panic!("one fetch, got {}", other.len()),
     }
-    assert!(!page.state.editing);
+    assert!(!page.state.field.is_open());
     assert_eq!(address_row(&page).1, plx_os::i18n::msg::settings_hud_address_hint());
 }
 
@@ -557,11 +558,11 @@ fn a_refused_address_is_said_under_the_title_and_back_sends_nothing() {
     drive(&mut page, ScreenEvent::Activate(key), key);
     assert_eq!(page.copy, plx_os::i18n::msg::settings_hud_copy(), "raising the field again clears the refusal");
     let emitted = drive(&mut page, press(Key::Back), key);
-    assert!(huds(&emitted).is_empty() && keyboards(&emitted) == [false] && !page.state.editing, "BACK lowers the keyboard and sends nothing");
+    assert!(huds(&emitted).is_empty() && keyboards(&emitted) == [false] && !page.state.field.is_open(), "BACK lowers the keyboard and sends nothing");
 
     drive(&mut page, ScreenEvent::Activate(key), key);
     let emitted = drive(&mut page, input(InputKind::SystemKeyboard(false)), key);
-    assert!(huds(&emitted).is_empty() && keyboards(&emitted).is_empty() && !page.state.editing, "the television's own close is not echoed back");
+    assert!(huds(&emitted).is_empty() && keyboards(&emitted).is_empty() && !page.state.field.is_open(), "the television's own close is not echoed back");
 }
 
 /// While a fetch is in flight the row is dimmed, says so, and OK on it does nothing: no second request, no keyboard.
@@ -574,7 +575,7 @@ fn the_address_row_is_busy_while_a_fetch_runs() {
     assert!(address_row(&page).2, "dimmed");
     let key = key_of(&page, &HudId::Address);
     let emitted = drive(&mut page, ScreenEvent::Activate(key), key);
-    assert!(keyboards(&emitted).is_empty() && huds(&emitted).is_empty() && !page.state.editing);
+    assert!(keyboards(&emitted).is_empty() && huds(&emitted).is_empty() && !page.state.field.is_open());
 }
 
 fn offered() -> OfferView {
@@ -752,7 +753,7 @@ fn play_on_a_dev_source_row_fetches_its_recorded_address() {
             [HudCmd::Fetch(address)] => assert_eq!((address.url(), address.dev_source()), (url, true), "{id}"),
             other => panic!("{id}: one fetch, got {} commands", other.len()),
         }
-        assert!(!page.state.editing && !page.prompt.is_open(), "nothing else opens: the offer arrives with the next listing");
+        assert!(!page.state.field.is_open() && !page.prompt.is_open(), "nothing else opens: the offer arrives with the next listing");
     }
 }
 
@@ -818,7 +819,7 @@ fn play_waits_for_a_free_page() {
         if busy == "editing" {
             let address = key_of(&page, &HudId::Address);
             drive(&mut page, ScreenEvent::Activate(address), address);
-            assert!(page.state.editing);
+            assert!(page.state.field.is_open());
         }
         assert_eq!(page.prompt.is_open(), busy == "prompt");
         // The dev row keeps the focus in every case, so the prompt's own hold on the key (not an empty focus) is what stops it.

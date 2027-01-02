@@ -172,11 +172,40 @@ fn the_watched_tick_reads_the_veil_token_and_no_literal_alpha() {
     assert!(tick.contains("corner_mark(") && tick.contains("Icon::Check"), "the watched tick is the shared corner mark:\n{tick}");
     let start = src.find("pub fn corner_mark(").expect("corner_mark is in widgets.rs");
     let rest = &src[start..];
-    let body = &rest[..rest.find("\n}\n").expect("corner_mark closes") + 2];
+    let corner = &rest[..rest.find("\n}\n").expect("corner_mark closes") + 2];
+    assert!(corner.contains("corner_mark_sized("), "corner_mark delegates to corner_mark_sized:\n{corner}");
+    let start = src.find("pub fn corner_mark_sized(").expect("corner_mark_sized is in widgets.rs");
+    let rest = &src[start..];
+    let body = &rest[..rest.find("\n}\n").expect("corner_mark_sized closes") + 2];
     assert!(body.contains("crate::theme::TILE_MARK_VEIL") || body.contains("theme::TILE_MARK_VEIL"),
         "the corner mark's veil must be the role token:\n{body}");
     assert!(body.contains("theme::TILE_MARK_SHADOW") && body.contains("theme::TILE_MARK_INK"));
     for literal in ["0.55", "0.40", ".55", ".40"] {
-        assert!(!body.contains(literal), "corner_mark spells an alpha ({literal}) instead of the token");
+        assert!(!body.contains(literal), "corner_mark_sized spells an alpha ({literal}) instead of the token");
     }
+}
+
+/// A 420×236 16:9 personal-video tile scales its watched mark from `CARD_W` (250 px) rather than
+/// the 420 px tile width, matching `versions_mark` so the veil does not cover 74% of the tile height.
+#[test]
+fn video_tile_watched_mark_scales_from_poster_width_not_tile_width() {
+    let _guard = plx_base::testlock::serial();
+    let frame = Rect::new(0.0, 0.0, crate::card_row::RowStyle::VIDEO.w, crate::card_row::RowStyle::VIDEO.h);
+    let unit_rest = watched_mark_unit_w(true, frame.w, false, 1.08);
+    assert!((unit_rest - crate::consts::CARD_W).abs() < 1e-3);
+    let unit_focused = watched_mark_unit_w(true, frame.w * 1.08, true, 1.08);
+    assert!((unit_focused - crate::consts::CARD_W * 1.08).abs() < 1e-3);
+    assert!((watched_mark_unit_w(false, 250.0, false, 1.08) - 250.0).abs() < 1e-3);
+
+    let inks = crate::draw_census::capture_inks(|| {
+        corner_mark_sized(Painter::recording(), frame, 12.0, unit_rest, crate::icons::Icon::Check);
+    });
+    let (expected_tick, expected_inset) = tick_box(crate::consts::CARD_W);
+    let shadows: Vec<Rect> = inks.iter().filter(|(tag, _, _)| *tag == 4).map(|(_, r, _)| *r).collect();
+    assert_eq!(shadows.len(), 1, "corner_mark_sized emits one shadow rect: {inks:?}");
+    assert!((shadows[0].w - expected_tick).abs() < 1e-3,
+        "tick width should match CARD_W ({expected_tick}px), not 420px-scaled ({}px)", shadows[0].w);
+    assert!((shadows[0].x - (frame.x + frame.w - expected_inset - expected_tick)).abs() < 1e-3,
+        "tick stays anchored to the top-right corner of the 420px card: {:?}", shadows[0]);
+    assert!(shadows[0].w < 30.0, "must not inflate to 44px on a 420px tile: {:?}", shadows[0]);
 }

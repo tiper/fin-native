@@ -168,7 +168,7 @@ impl Initial {
         movies(items, w);
         w.u64(hubs.len() as u64);
         for h in hubs {
-            let HubRow { title, hub_id, key, source, total, start, len, offset, more, landscape: _, epoch: _ } = h;
+            let HubRow { title, hub_id, key, source, total, start, len, offset, more, landscape: _, video: _, epoch: _ } = h;
             for text in [title, hub_id, key, source] { w.text(text); }
             w.u64(*total as u64); w.u64(*start as u64); w.u64(*len as u64); w.u64(*offset as u64); w.boolean(*more);
         }

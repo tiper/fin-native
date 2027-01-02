@@ -1616,7 +1616,8 @@ class Library:
             rows = [it for it in rows if any(str(t["id"]) == c for t in it.get("Collection", []))]
         # Range terms (`BAND_FIELDS`, the module's "band queries"); any other key is ignored.
         episodes = Episodes(self.items)
-        for values, suffix, edge in band_terms(kind, q):
+        ranges = list(band_terms(kind, q))
+        for values, suffix, edge in ranges:
             rows = [it for it in rows if band_keeps(values(it, episodes), suffix, edge)]
         sort = q.get("sort")
         if self.band_fixture and kind in ("season", "episode") and (sort is None or sort.startswith(BAND_TV_TITLE)):
@@ -1624,6 +1625,30 @@ class Library:
         field, _, rest = (sort or "titleSort").partition(":")
         direction, _, modifier = rest.partition(":")
         desc = direction == "desc"
+        # `includeCollections=1` applies the library's `collection_mode` (0 = disabled,
+        # 1 = hide items in collections, 2 = show collections and their items). As verified
+        # against PMS 1.43.6: untyped movie queries (`t is None`, how Plyn fetches Movies)
+        # still return inline collections even on non-title sorts or filters (which is why
+        # the client must omit `includeCollections=1` itself); explicit `type=1`/`type=2`
+        # queries only include them on unfiltered title-sorted listings.
+        untyped_movies = t is None and kind == "movie"
+        title_unfiltered = (
+            field == "titleSort"
+            and not (q.get("unwatched") == "1" or q.get("unwatchedLeaves") == "1"
+                     or g or a or c or ranges)
+        )
+        if (q.get("includeCollections") == "1"
+                and self.collection_mode in (1, 2)
+                and t in (None, "1", "2")
+                and kind in ("movie", "show")
+                and (untyped_movies or title_unfiltered)):
+            cols = [col for col in self.collection_metadata(key) if col.get("childCount", 0) > 0]
+            if cols:
+                if self.collection_mode == 1:
+                    hidden = {int(col["index"]) for col in cols}
+                    rows = [it for it in rows if not any(
+                        int(tag["id"]) in hidden for tag in it.get("Collection", []))]
+                rows = rows + cols
         band = BAND_FIELDS.get(field) or BAND_SORT_ONLY.get(field)
         if band is not None and kind in band[0]:
             return band_order(rows, lambda it: band[1](it, episodes), desc,
@@ -1850,6 +1875,11 @@ class Library:
         rows.extend(self._smart_collection_rows(section))
         return rows
 
+    # Opt-in (`--collection-mode=1|2`, or set on an instance): mirrors PMS's per-library
+    # `collectionMode` setting when `includeCollections=1` is sent on an unfiltered primary title
+    # listing — 0 = disabled (default, so recorded scenes keep their item set), 1 = hide items in
+    # collections, 2 = show collections and their items.
+    collection_mode = 0
     # Opt-in (`--smart-collections`, or set on an instance): a SMART collection is a saved filter,
     # so PMS lists it among the section's collections with `smart="1"` and a `childCount` that is the
     # filter's current match count, while the members are not tagged. It stays out of the default
@@ -2683,6 +2713,15 @@ class DiscoverFixture:
     fixture's order, in the wire shape probed live on 2026-12-28 (one `SearchResults` group, its
     `SearchResult[]` of `{score, Metadata}`, absolute `thumb` URLs, `limit` counted in total with a
     floor of 10, no paging). `POST /_mock/discover {"search": "fail"}` makes it answer 503.
+
+    And a title's related hubs, a catalog page's Related shelves (discussion #1659), in the shape probed
+    live on 2026-12-30: `GET /library/metadata/<hex>/related` lists hubs with no titles of their own
+    (`size` 0, each with a `key`), and without a token, as the service does; each hub's `key` is read
+    for its titles, with a token only (401 without). Every title has an `extras`, a `more-from-credits`
+    and a `similarTitles` hub; Harbor Lights, Marrow Road and The Last Ferryman (titles 1, 10 and 12:
+    one held by this mock PMS, two held nowhere) are one collection, `HARBOR_SAGA`, whose hub they
+    also list. A title's similar titles are six others picked by a fixed stride (`similar_of`), held
+    and unheld mixed, with absolute posters on the mock.
     """
 
     # (kind, title, year, date, released, held_by_pms). A future date is far enough out to stay
@@ -2707,6 +2746,10 @@ class DiscoverFixture:
     )
     LISTED = 14
     BASE_ADDED_AT = 1_760_000_000  # synthetic; entry i was added i days before it
+    # The fixture's one collection: its name and its members, by their place in TITLES.
+    HARBOR_SAGA = ("Harbor Saga Collection", (0, 9, 11))
+    # `similar_of(i)`: the titles at these offsets after i, wrapping.
+    SIMILAR_STRIDE = (3, 5, 7, 9, 11, 13)
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -2754,6 +2797,44 @@ class DiscoverFixture:
 
     def by_hex(self, hx):
         return next((c for c in self.catalog if c["hex"] == hx), None)
+
+    def collection_id(self):
+        return hashlib.md5(b"catalog-collection-harbor-saga").hexdigest()[:24]
+
+    def similar_of(self, c):
+        """The similar titles of `c` (see the class doc): six other titles by a fixed stride."""
+        i = self.catalog.index(c)
+        n = len(self.TITLES)
+        return [self.catalog[(i + k) % n] for k in self.SIMILAR_STRIDE]
+
+    def _related(self, c):
+        """`/library/metadata/<hex>/related`: the hub list, no titles in it."""
+        base = f"/library/metadata/{c['hex']}"
+        hubs = [("extras", "Extras", "clip"), ("similarTitles", "Titles You Might Like on Plex", "mixed"),
+                ("more-from-credits", "More From This Cast & Crew", "mixed")]
+        name, members = self.HARBOR_SAGA
+        if self.catalog.index(c) in members:
+            hubs.insert(2, (f"collection-{self.collection_id()}", name, "mixed"))
+        return self._container(size=len(hubs), identifier="tv.plex.provider.discover", Hub=[
+            {"hubIdentifier": h, "title": t, "type": kind, "size": 0, "more": True, "placeholder": True,
+             "context": f"hub.{h}", "key": f"{base}/{h}"} for h, t, kind in hubs])
+
+    def _hub(self, c, hub):
+        """One related hub's titles, or None for a hub this title does not list."""
+        name, members = self.HARBOR_SAGA
+        if hub == "similarTitles":
+            rows = self.similar_of(c)
+        elif hub == f"collection-{self.collection_id()}" and self.catalog.index(c) in members:
+            rows = [self.catalog[i] for i in members]
+        else:
+            return None
+        items = []
+        for r in rows:
+            e = self._entry(r)
+            e["thumb"] = f"{self.art_base}/library/metadata/{r['hex']}/thumb/1"
+            items.append(e)
+        return self._container(size=len(items), totalSize=len(items), offset=0, Metadata=items,
+                               title=name if hub.startswith("collection-") else "You Might Also Like")
 
     def bind(self, lib):
         """Give the held titles a PMS twin: the first movies/shows of `lib` take the fixture guid,
@@ -2847,6 +2928,17 @@ class DiscoverFixture:
             if len(segs) == 5 and segs[3] == "thumb":
                 return (200, "image/png", flat_png(q.get("width", 250), q.get("height", 375),
                                                    colour_for(segs[2])))
+            if len(segs) == 4 and segs[3] == "related":
+                if method != "GET":
+                    return j({"error": "method not allowed"}, 405)
+                return j(self._related(c))
+            if len(segs) == 4 and (segs[3] == "similarTitles" or segs[3].startswith("collection-")):
+                if method != "GET":
+                    return j({"error": "method not allowed"}, 405)
+                if not (headers.get("X-Plex-Token") or q.get("X-Plex-Token")):
+                    return j({"error": "Unauthorized", "message": "You must provide a token!"}, 401)
+                hub = self._hub(c, segs[3])
+                return j(hub) if hub is not None else j({"Error": {"message": "Not Found"}}, 404)
             if len(segs) == 4 and segs[3] == "userState":
                 with self.lock:
                     added = dict(self.order).get(segs[2])
@@ -4955,7 +5047,7 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           home_hubs=0, home_seasons=False, section_hubs=0, section_hubs_linked=0, decision_delay_ms=0,
           home_users=1, second_account=False, link=(), link_faults=(), shows=6, seasons=2, episodes=6,
           resume_fixture=False, media_next_episode=False, next_episode_remux=False,
-          media_forced_subtitle=False, smart_collections=False,
+          media_forced_subtitle=False, smart_collections=False, collection_mode=0,
           caption_edge_cases=False, multi_version=False, band_fixture=False, extra_media_audio=None,
           extra_media_subtitle=None, cw_art_fixture=None, cw_art_twin=(), extra_media_video_only=False,
           livetv_fixture=False,
@@ -5023,6 +5115,7 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
                       extra_media_video_only=extra_media_video_only,
                       theme_fixture=theme_fixture)
     lib.smart_collections = smart_collections
+    lib.collection_mode = collection_mode
     pms = MockPms(lib)
     if cw_art_fixture:
         add_cw_art_fixture(pms, cw_art_fixture)
@@ -6083,6 +6176,9 @@ def main():
     ap.add_argument("--smart-collections", action="store_true",
                     help="list one SMART collection (smart=\"1\", a filter match count as childCount) "
                          "among the movie section's collections")
+    ap.add_argument("--collection-mode", type=int, choices=(0, 1, 2), default=0,
+                    help="PMS library collectionMode for includeCollections=1: 0=disabled (default), "
+                         "1=hide items in collections, 2=show collections and their items")
     ap.add_argument("--multi-version", action="store_true",
                     help="give the first movie and the first episode a second, 4K version (seeded "
                          "library only), for the item menu's Play Version row. Default off")
@@ -6209,6 +6305,7 @@ def main():
                          next_episode_remux=a.media_next_episode_remux,
                          media_forced_subtitle=a.media_forced_subtitle,
                          smart_collections=a.smart_collections,
+                         collection_mode=a.collection_mode,
                          caption_edge_cases=a.caption_edge_cases, multi_version=a.multi_version,
                          band_fixture=a.band_fixture, cw_art_fixture=a.cw_art_fixture,
                          cw_art_twin=a.cw_art_twin, livetv_fixture=a.livetv_fixture,

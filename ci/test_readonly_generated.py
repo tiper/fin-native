@@ -346,9 +346,10 @@ class GeneratedProofTests(unittest.TestCase):
         self.change_root_release('4.5.6')
         path = self.root / 'Cargo.lock'
         original = path.read_text(encoding='utf-8')
-        old = 'name = "serde_json"\nversion = "1.0.154"'
+        v = dependency._load_certificate()['package']['version']
+        old = f'name = "serde_json"\nversion = "{v}"'
         self.assertIn(old, original)
-        path.write_text(original.replace(old, 'name = "serde_json"\nversion = "1.0.155"'), encoding='utf-8')
+        path.write_text(original.replace(old, f'name = "serde_json"\nversion = "{v}-mutated"'), encoding='utf-8')
         self.assertFalse(self.evidence() is not None)
 
     def test_lf_and_crlf_producer_inputs_keep_identity(self):

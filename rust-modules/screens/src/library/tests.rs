@@ -1813,3 +1813,64 @@ fn the_grid_damages_the_page_when_the_under_posters_setting_moved_under_a_cover(
     assert!(uncover_under(UnderPosters { sort_value: !FIXTURE_TITLE_ON.sort_value, ..FIXTURE_TITLE_ON }),
         "the sort value line is not part of the policy, and is drawn under every card");
 }
+
+#[test]
+fn other_videos_library_screen_uses_landscape_grid_for_primary_and_posters_for_collections() {
+    use plx_data::browse::LibraryType;
+    use plx_ui::art_fit::ArtFit;
+    let _guard = plx_base::testlock::serial();
+    let mut fixture = Fixture::new();
+    let mut page = LibraryScreen::new(ENTRY, InstanceId(19), SecKind::Video);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.layout.cols(), 4, "Other Videos primary grid uses 4 landscape columns");
+    assert!(page.layout.is_videos() && !page.layout.is_episodes());
+    assert_eq!(page.layout.style().fit, ArtFit::ContainOnBlur);
+    assert!(page.grid_policy().is_none(), "Other Videos primary grid uses legacy band so titles always show");
+
+    fixture.listing = fixture.listing.clone().with_library_type(LibraryType::Collections);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.layout.cols(), 6, "Other Videos Collections view keeps 6 portrait poster columns");
+    assert!(!page.layout.is_videos() && !page.layout.is_episodes());
+    assert_eq!(page.layout.style().fit, ArtFit::Cover);
+    assert!(page.grid_policy().is_some(), "Collections view follows Under posters");
+}
+
+#[test]
+fn switching_library_screen_between_movies_and_other_videos_updates_grid_layout_on_same_sync() {
+    use plx_ui::art_fit::ArtFit;
+    let _guard = plx_base::testlock::serial();
+    let sid = plx_plex::plex::ServerId::from_raw(0);
+    let sections = |current: usize| {
+        plx_data::browse::view::DirectorySnapshot::fixture(1, current, vec![
+            plx_data::browse::view::SectionView { sid: Some(sid), key: 1, kind: SecKind::Movie,
+                row: plx_data::browse::SrcRow { section: 0, title: "Movies".into(), pinned: true, current: current == 0, ..Default::default() } },
+            plx_data::browse::view::SectionView { sid: Some(sid), key: 3, kind: SecKind::Video,
+                row: plx_data::browse::SrcRow { section: 1, title: "Clips".into(), pinned: true, current: current == 1, ..Default::default() } },
+        ])
+    };
+    let mut fixture = Fixture::new();
+    fixture.directory = sections(0);
+    let mut page = LibraryScreen::new(ENTRY, InstanceId(19), SecKind::Movie);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.layout.cols(), 6);
+    assert!(!page.layout.is_videos());
+    assert_eq!(page.layout.style().fit, ArtFit::Cover);
+
+    // Switch directory current to the Other Videos section: layout must adopt 4-col Video on THAT sync.
+    fixture.directory = sections(1);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.kind, SecKind::Video);
+    assert_eq!(page.layout.cols(), 4, "switching to Other Videos updates layout immediately");
+    assert!(page.layout.is_videos());
+    assert_eq!(page.layout.style().fit, ArtFit::ContainOnBlur);
+    assert!(page.grid_policy().is_none());
+
+    // Switch back to Movies: layout returns to 6-col portrait posters on the same sync.
+    fixture.directory = sections(0);
+    page.sync(&fixture.cx(None));
+    assert_eq!(page.kind, SecKind::Movie);
+    assert_eq!(page.layout.cols(), 6, "switching back to Movies restores 6 portrait columns immediately");
+    assert!(!page.layout.is_videos());
+    assert_eq!(page.layout.style().fit, ArtFit::Cover);
+    assert!(page.grid_policy().is_some());
+}

@@ -15,11 +15,11 @@ catalog id name the same film in two unrelated id spaces; the only join between 
 
 | piece | module | role |
 |---|---|---|
-| client | `plex::watchlist` (`impl AccountClient`) | paged list, `released` list, `user_state`, `catalog_item`, add/remove `PUT`; injectable request closure |
+| client | `plex::watchlist` (`impl AccountClient`) | paged list, `released` list, `user_state`, `catalog_item`, `catalog_related` and `catalog_hub`, add/remove `PUT`; injectable request closure |
 | guid lookup | `Client::find_by_guids` (`plex/library.rs`) | which guids does this server hold |
 | ids and ledger | `data::watchlist` (`model`, `ledger`, `order`) | rows, match table, `TileState`, intent ledger, comparator |
 | store | `stores::watchlist::WatchlistStore` | main-thread state plus a mailbox adapter; `StoreId::Watchlist` |
-| catalog | `data::catalog`, `stores::catalog::CatalogStore` | one Discover-only item; `StoreId::Catalog`, appended last |
+| catalog | `data::catalog`, `stores::catalog::CatalogStore` | one Discover-only item and its Related shelves (`data::catalog::read_related`: the collection and similar-titles hubs, matched against the servers); `StoreId::Catalog`, appended last |
 | screens | `screens::watchlist`, `screens::catalog`, the Detail and Home hero discs, `item_menu/watchlist.rs` | the page, the catalog page, the disc, the menu rows |
 | app | `app/watchlist.rs`, `app/input.rs`, `app/chrome.rs` | feed, presses, the tab pulse, the routes |
 

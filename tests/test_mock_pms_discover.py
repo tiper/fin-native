@@ -365,6 +365,39 @@ class CatalogSearch(unittest.TestCase):
         self.assertEqual(call(pms, "PUT", "/library/search?query=harbor&searchProviders=discover")[0], 405)
 
 
+class RelatedHubs(unittest.TestCase):
+    """A title's related hubs (discussion #1659): the list names them with no titles, anonymously; a
+    hub's titles need a token; the fixture's one collection lists its members in order."""
+
+    def test_the_list_names_the_hubs_and_carries_no_titles(self):
+        pms = make()
+        marrow = pms.discover.catalog[9]
+        mc = jcall(pms, "GET", f"/library/metadata/{marrow['hex']}/related")
+        ids = [h["hubIdentifier"] for h in mc["Hub"]]
+        self.assertEqual(ids, ["extras", "similarTitles", f"collection-{pms.discover.collection_id()}", "more-from-credits"])
+        self.assertTrue(all(h["size"] == 0 and h["key"] == f"/library/metadata/{marrow['hex']}/{h['hubIdentifier']}"
+                            for h in mc["Hub"]))
+        other = pms.discover.catalog[1]
+        ids = [h["hubIdentifier"] for h in jcall(pms, "GET", f"/library/metadata/{other['hex']}/related")["Hub"]]
+        self.assertNotIn(f"collection-{pms.discover.collection_id()}", ids, "a title in no collection lists none")
+
+    def test_a_hub_needs_a_token_and_lists_its_titles(self):
+        pms = make()
+        marrow = pms.discover.catalog[9]
+        base = f"/library/metadata/{marrow['hex']}"
+        self.assertEqual(call(pms, "GET", f"{base}/similarTitles")[0], 401, "anonymous, as the service answers")
+        tok = "?X-Plex-Token=t"
+        similar = jcall(pms, "GET", f"{base}/similarTitles{tok}")["Metadata"]
+        self.assertEqual([m["ratingKey"] for m in similar], [c["hex"] for c in pms.discover.similar_of(marrow)])
+        self.assertTrue(any(c["held"] for c in pms.discover.similar_of(marrow))
+                        and not all(c["held"] for c in pms.discover.similar_of(marrow)), "held and unheld mixed")
+        self.assertTrue(all(m["thumb"].startswith("http") for m in similar), "absolute posters")
+        saga = jcall(pms, "GET", f"{base}/collection-{pms.discover.collection_id()}{tok}")
+        self.assertEqual([m["title"] for m in saga["Metadata"]], ["Harbor Lights", "Marrow Road", "The Last Ferryman"])
+        other = pms.discover.catalog[1]["hex"]
+        self.assertEqual(call(pms, "GET", f"/library/metadata/{other}/collection-{pms.discover.collection_id()}{tok}")[0], 404)
+
+
 class CwArtDiscover(unittest.TestCase):
     """`--cw-art-fixture`'s half of the stand-in: Continue Watching titles it knows by catalog id, off the
     list, with a `coverArt` where the fixture says so. Without the flag nothing is added."""

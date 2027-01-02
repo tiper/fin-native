@@ -134,6 +134,43 @@ fn a_library_card_is_not_answered_by_the_home_or_content_builders() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+/// **On a catalog page (a title no server holds) a Related card a server holds opens its item menu,
+/// and a card no server holds opens none** (discussion #1659): the held copy is an ordinary card of
+/// its own server, while a catalog card has no server item for any row of the menu to act on. The page
+/// itself has no hero menu, season or episode to answer for.
+#[test]
+fn a_catalog_pages_held_card_opens_its_menu_and_a_card_no_server_holds_opens_none() {
+    let _guard = plx_base::testlock::serial();
+    plx_plex::plex::reset_servers_for_test();
+    let sid = plx_plex::plex::register_for_test("opener-route-catalog", "127.0.0.1", 9, "synthetic", "fixture");
+    let hex = plx_data::watchlist::decode_hex("0123456789abcdef01234567").unwrap();
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+    let mut rig = owner.bridge();
+    let item = plx_plex::plex::watchlist::CatalogItem {
+        item: plx_plex::plex::watchlist::WatchItem { hex: "0123456789abcdef01234567".into(),
+            kind: Some(plx_plex::plex::watchlist::WatchKind::Movie), title: Some("Catalog".into()), ..Default::default() },
+        ..Default::default()
+    };
+    let mut record = plx_data::catalog::record_of(&item, None);
+    let held = plx_data::pms::PmsMovie { sid, rk: "held".into(), sec: 1, ..Default::default() };
+    let catalog = plx_data::pms::PmsMovie { sid: plx_plex::plex::ServerId::UNSET, rk: "bbbbbbbbbbbbbbbbbbbbbb01".into(), ..Default::default() };
+    record.set_related(plx_data::metadata::RelatedRows { related: vec![catalog, held], ..Default::default() });
+    rig.stores.catalog.install_for_test(hex, record);
+    d.request(MachineId::Nav, NavOp::Root(AppArg::Content(ContentArg::Catalog { hex })));
+    for now in 0..6 { d.frame_with(&mut rig, tick(now), Vec::new(), Vec::new(), &mut NoTap, false); }
+    let entry = d.nav.top_page().unwrap().id;
+    let interned = 1u32 << 31;
+    let mut answered = Vec::new();
+    for elem in (0..4096u32 + 2048).chain(interned..interned + 256) {
+        let focus = Some(FocusKey { entry, elem });
+        let Some(arg) = rig.content_menu_arg(&d, entry, &ReturnState { focus, ..Default::default() }) else { continue };
+        assert!(matches!(arg.kind, ItemMenuKind::Card { from_deck: false, .. }), "only a card answers on a catalog page");
+        answered.push((arg.sid, arg.rk));
+    }
+    assert_eq!(answered, [(sid, "held".to_string())], "the held copy's menu, and none for the card no server holds");
+}
+
 #[test]
 fn a_detail_related_card_opens_its_menu_at_the_drawn_rect_and_other_shelves_open_none() {
     let _guard = plx_base::testlock::serial();

@@ -152,13 +152,14 @@ impl Default for Stores {
 impl Stores {
     /// Hand [`Stores::view_ledger`] to every store that reads, once, at construction. A store built
     /// afterwards takes the ledger as a constructor argument instead (`HubsStore::from_parts`).
-    fn share_view_ledger(&mut self) {
+    pub(crate) fn share_view_ledger(&mut self) {
         let ledger = &self.view_ledger;
         self.browse.borrow_mut().share_ledger(ledger);
         self.hubs.share_ledger(ledger);
         self.metadata.share_ledger(ledger);
         self.person.share_ledger(ledger);
         self.collection.share_ledger(ledger);
+        self.catalog.share_ledger(ledger);
         self.search.share_ledger(ledger);
         self.viewstate.borrow_mut().share_ledger(ledger);
         self.reconcile.share_ledger(ledger);
@@ -470,11 +471,12 @@ pub fn person_pump(&mut self, input: &crate::person::PersonInput<'_>) -> bool {
         let search = &mut self.search;
         let metadata = &mut self.metadata;
         let watchlist = &mut self.watchlist;
+        let catalog = &mut self.catalog;
         self.viewstate.borrow_mut().run(
             cmd,
             clients,
             profile,
-            &mut |cmd| watchlist_tee(watchlist, cmd, |cmd| browse.borrow_mut().run(cmd, clients)),
+            &mut |cmd| watchlist_tee(watchlist, catalog, cmd, |cmd| browse.borrow_mut().run(cmd, clients)),
             &mut |hubcmd| hubs.run_with_directory(hubcmd, directory, clients),
             &mut |cmd| person.run(cmd),
             &mut |cmd| view_edit_collection(collection, cmd),
@@ -500,11 +502,12 @@ pub fn person_pump(&mut self, input: &crate::person::PersonInput<'_>) -> bool {
         let search = &mut self.search;
         let metadata = &mut self.metadata;
         let watchlist = &mut self.watchlist;
+        let catalog = &mut self.catalog;
         self.viewstate.borrow_mut().pump_with_gate(
             &self.landgate,
             clients,
             profile,
-            &mut |cmd| watchlist_tee(watchlist, cmd, |cmd| browse.borrow_mut().run(cmd, clients)),
+            &mut |cmd| watchlist_tee(watchlist, catalog, cmd, |cmd| browse.borrow_mut().run(cmd, clients)),
             &mut |hubcmd| hubs.run_with_directory(hubcmd, directory, clients),
             &mut |cmd| person.run(cmd),
             &mut |cmd| view_edit_collection(collection, cmd),
@@ -643,6 +646,7 @@ pub fn person_pump(&mut self, input: &crate::person::PersonInput<'_>) -> bool {
     fn publish(&mut self, change: crate::viewstate::ViewChange, directory: browse::DirectoryView<'_>,
         clients: &plx_plex::plex::ClientKeys) -> EndpointRefreshSet {
         self.watchlist.apply_view(&change);
+        self.catalog.apply_edit(&change.at(), change.edit());
         let browse = std::rc::Rc::clone(&self.browse);
         let hubs = &mut self.hubs;
         let person = &mut self.person;
@@ -687,9 +691,10 @@ pub fn person_pump(&mut self, input: &crate::person::PersonInput<'_>) -> bool {
         let search = &mut self.search;
         let metadata = &mut self.metadata;
         let watchlist = &mut self.watchlist;
+        let catalog = &mut self.catalog;
         let mut endpoints = EndpointRefreshSet::default();
         let changed = self.reconcile.pump_with_gate(&self.landgate, idle, clients, &mut |change| endpoints.merge(crate::viewstate::publish_view(
-            { watchlist.apply_view(&change); change },
+            { watchlist.apply_view(&change); catalog.apply_edit(&change.at(), change.edit()); change },
             &mut |cmd| browse.borrow_mut().run(cmd, clients),
             &mut |hubcmd| hubs.run_with_directory(hubcmd, directory, clients),
             &mut |cmd| person.run(cmd),
@@ -882,6 +887,11 @@ pub enum StoreJob {
     /// the request id. It names no server and no client: a plex.tv read as the captured identity.
     /// One is out at a time.
     Catalog(plx_machine::job::Job<catalog::CatalogReq>, catalog::CatalogPort),
+    /// The Related shelves of the title the catalog page is about (discussion #1659): the plex.tv
+    /// related list and its collection and similar-titles hubs, then the guid lookup on the servers of
+    /// the Watchlist's snapshot it carries. Emitted by `read_related` (and the pump's retry) and
+    /// addressed by its own request id. One is out at a time.
+    CatalogRelated(plx_machine::job::Job<catalog::CatalogRelatedReq>, catalog::CatalogRelatedPort),
     /// One subtitle search, download or install poll, emitted by the subtitle-search pump and
     /// addressed by the search generation. One is out at a time. Not on the tape.
     SubtitleSearch(plx_machine::job::Job<crate::subsearch::SubSearchReq>, crate::subsearch::SubSearchPort),
@@ -997,7 +1007,7 @@ impl StoreJob {
             Self::LiveTv(..)
             | Self::WatchlistList(..) | Self::WatchlistRematch(..) | Self::WatchlistDelta(..)
             | Self::WatchlistResolve(..) | Self::WatchlistWrite(..) | Self::NotifyStream(..)
-            | Self::Catalog(..)
+            | Self::Catalog(..) | Self::CatalogRelated(..)
             | Self::SubtitleSearch(..)
             | Self::ViewReconcile(..)
             | Self::Search(..)
@@ -1024,7 +1034,7 @@ impl StoreJob {
             Self::NotifyStream(..) => StoreId::Notify,
             Self::WatchlistList(..) | Self::WatchlistRematch(..) | Self::WatchlistDelta(..)
             | Self::WatchlistResolve(..) | Self::WatchlistWrite(..) => StoreId::Watchlist,
-            Self::Catalog(..) => StoreId::Catalog,
+            Self::Catalog(..) | Self::CatalogRelated(..) => StoreId::Catalog,
             Self::SubtitleSearch(..) => StoreId::SubtitleSearch,
             Self::ViewReconcile(..) => StoreId::ViewReconcile,
             Self::Hubs(..) => StoreId::Hubs,
@@ -1611,16 +1621,18 @@ mod notify_map_tests;
 mod held_keys_tests;
 
 /// ViewState publishes a press (and each fan-out copy) through `publish_view`, whose first
-/// consumer is Browse's `ApplyView`. The Watchlist is patched from that same command, so the user's
-/// own watched/unwatched press reaches a matched tile at the press frame like every other surface
-/// rather than waiting for the read-back.
+/// consumer is Browse's `ApplyView`. The Watchlist and the catalog page's shelves are patched from
+/// that same command, so the user's own watched/unwatched press reaches a matched tile at the press
+/// frame like every other surface rather than waiting for the read-back.
 fn watchlist_tee(
     watchlist: &mut watchlist::WatchlistStore,
+    catalog: &mut catalog::CatalogStore,
     cmd: browse::BrowseCmd,
     run: impl FnOnce(browse::BrowseCmd) -> bool,
 ) -> bool {
     if let browse::BrowseCmd::ApplyView { at, edit } = &cmd {
         watchlist.apply_edit(at.sid, &at.rk, *edit, None);
+        catalog.apply_edit(at, *edit);
     }
     run(cmd)
 }
