@@ -127,6 +127,18 @@ fn a_refused_join_says_why_under_the_list_and_another_room_can_be_chosen() {
 }
 
 #[test]
+fn a_refusal_from_an_earlier_visit_is_not_said_when_the_page_opens() {
+    let earlier = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..listed() };
+    let mut page = RoomsPage::new(EntryId(0));
+    tick(&mut page, earlier.clone());
+    assert_eq!(page.message(), None);
+    step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), earlier.clone());
+    tick(&mut page, PartyView { failure: None, ..listed() });
+    tick(&mut page, earlier);
+    assert_eq!(page.message(), Some(msg::watch_party_refused_not_found()), "a refusal of this visit's own join is");
+}
+
+#[test]
 fn every_row_fits_its_column_in_every_language() {
     use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
     let frame_w = RouteLayout::screen().sectioned_table().w;
