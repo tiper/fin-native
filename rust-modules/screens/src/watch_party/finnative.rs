@@ -89,6 +89,9 @@ pub struct RoomsPage {
     /// Whether this visit has asked to join: a refusal from an earlier one is not its to say.
     asked: bool,
     shown: Option<Failure>,
+    /// The refusal the view still held when the join was sent: it answers the join before, and goes
+    /// on being published until the join sent now reaches the view.
+    stale: Option<Failure>,
     joining: bool,
     left: bool,
 }
@@ -107,7 +110,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, asked: false, shown: None, joining: false, left: false }
+        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, asked: false, shown: None, stale: None, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -137,11 +140,15 @@ impl RoomsPage {
             return;
         }
         let failure = view.failure.filter(|failure| failure.asked == Asked::Join && self.asked);
+        if failure != self.stale {
+            self.stale = None;
+        }
+        let failure = failure.filter(|failure| Some(*failure) != self.stale);
         if failure.is_some() && failure != self.shown {
             self.sent = false;
         }
         self.shown = failure;
-        self.joining = self.sent && view.phase == Phase::Connecting;
+        self.joining = self.sent && (view.phase == Phase::Connecting || self.stale.is_some());
     }
 
     fn message(&self) -> Option<&'static str> {
@@ -176,7 +183,7 @@ impl RoomsPage {
         if let Some(Activation::Action(group)) = self.form.activate(index) {
             self.sent = true;
             self.asked = true;
-            self.shown = None;
+            self.stale = self.shown.take();
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code: group })));
         }
     }

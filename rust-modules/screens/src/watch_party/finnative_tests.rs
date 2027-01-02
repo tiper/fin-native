@@ -139,6 +139,21 @@ fn a_refusal_from_an_earlier_visit_is_not_said_when_the_page_opens() {
 }
 
 #[test]
+fn a_join_after_a_refusal_says_joining_and_is_sent_once_while_the_old_refusal_is_still_published() {
+    let mut page = RoomsPage::new(EntryId(0));
+    tick(&mut page, listed());
+    step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), listed());
+    let refused = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..listed() };
+    tick(&mut page, refused.clone());
+    let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(1).key().0), refused.clone());
+    assert_eq!(joins(&out), ["g2"]);
+    tick(&mut page, refused.clone());
+    assert_eq!(page.message(), Some(msg::watch_party_joining()), "the refusal before this join is not this join's answer");
+    let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(1).key().0), refused);
+    assert!(joins(&out).is_empty(), "one join at a time");
+}
+
+#[test]
 fn every_row_fits_its_column_in_every_language() {
     use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
     let frame_w = RouteLayout::screen().sectioned_table().w;
